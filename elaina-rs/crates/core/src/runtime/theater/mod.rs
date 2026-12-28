@@ -3976,49 +3976,95 @@ impl TheaterManager {
         budget_tier: Option<TheaterBudgetTier>,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
+        let card_ruby_cfg = catalog
+            .sessions
+            .summary(session_id)
+            .map(|s| s.card_id.clone())
+            .and_then(|cid| catalog.cards.get(&cid).and_then(|c| c.ruby_analyzer_config.clone()));
+        let is_card_ruby_cfg = |cfg: &crate::domain::stage::TheaterPersonaAnalyzerConfig| -> bool {
+            let tpl = cfg
+                .template_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_builtin_tpl = matches!(
+                tpl.as_str(),
+                "living_mind_four" | "living_mind_deep" | "living_mind_lite" | "universal"
+            );
+            !is_builtin_tpl
+                && (tpl == "ruby"
+                    || cfg.tasks.iter().any(|t| !t.prompt_key.trim().is_empty())
+                    || !cfg.source_label.trim().is_empty())
+        };
         let (card_id, eff_mode, eff_tier, consciousness_pref, updated) = catalog
             .sessions
             .try_mutate(session_id, |session| -> Result<_> {
                 let mut mode_changed = false;
                 let mut next_consciousness_pref: Option<TheaterCardConsciousnessPref> = None;
+                let active_is_ruby = session
+                    .persona_analyzer_config
+                    .as_ref()
+                    .is_some_and(&is_card_ruby_cfg);
                 if let Some(mode) = play_mode {
                     session.play_mode = mode;
                     mode_changed = true;
                     match mode {
                         TheaterPlayMode::Original => {
                             session.world_inference_enabled = false;
-                            session.persona_analyzer_enabled = false;
-                            next_consciousness_pref = Some(TheaterCardConsciousnessPref {
-                                enabled: false,
-                                config: session.persona_analyzer_config.clone(),
-                            });
+                            if active_is_ruby {
+                                // Preserve card-native RUBY analyzer state on Original mode.
+                                let keep_enabled = card_ruby_cfg
+                                    .as_ref()
+                                    .is_some_and(|c| c.enabled_by_default || !c.tasks.is_empty());
+                                session.persona_analyzer_enabled = keep_enabled;
+                                next_consciousness_pref = Some(TheaterCardConsciousnessPref {
+                                    enabled: keep_enabled,
+                                    config: session.persona_analyzer_config.clone(),
+                                });
+                            } else {
+                                session.persona_analyzer_enabled = false;
+                                next_consciousness_pref = Some(TheaterCardConsciousnessPref {
+                                    enabled: false,
+                                    config: session.persona_analyzer_config.clone(),
+                                });
+                            }
                         }
                         TheaterPlayMode::Immersive | TheaterPlayMode::DeepSim => {
                             session.world_inference_enabled = true;
                             session.persona_analyzer_enabled = true;
-                            let prev_provider = session
-                                .persona_analyzer_config
-                                .as_ref()
-                                .and_then(|c| c.provider_override.clone());
-                            let prev_model = session
-                                .persona_analyzer_config
-                                .as_ref()
-                                .and_then(|c| c.model_override.clone());
-                            let mut cfg =
-                                crate::domain::stage::living_mind_four_persona_analyzer_config();
-                            cfg.provider_override = prev_provider;
-                            cfg.model_override = prev_model;
-                            let cycle = mode.default_consciousness_cycle();
-                            cfg.cycle_length = cycle;
-                            for t in &mut cfg.tasks {
-                                t.cycle_positions = vec![cycle];
-                                t.manual_only = false;
+                            if active_is_ruby {
+                                // Never wipe card-native RUBY tasks (which often power embedded HTML widgets);
+                                // keep the RUBY config intact while activating World Details + target budget tier.
+                                next_consciousness_pref = Some(TheaterCardConsciousnessPref {
+                                    enabled: true,
+                                    config: session.persona_analyzer_config.clone(),
+                                });
+                            } else {
+                                let prev_provider = session
+                                    .persona_analyzer_config
+                                    .as_ref()
+                                    .and_then(|c| c.provider_override.clone());
+                                let prev_model = session
+                                    .persona_analyzer_config
+                                    .as_ref()
+                                    .and_then(|c| c.model_override.clone());
+                                let mut cfg =
+                                    crate::domain::stage::living_mind_four_persona_analyzer_config();
+                                cfg.provider_override = prev_provider;
+                                cfg.model_override = prev_model;
+                                let cycle = mode.default_consciousness_cycle();
+                                cfg.cycle_length = cycle;
+                                for t in &mut cfg.tasks {
+                                    t.cycle_positions = vec![cycle];
+                                    t.manual_only = false;
+                                }
+                                session.persona_analyzer_config = Some(cfg.clone());
+                                next_consciousness_pref = Some(TheaterCardConsciousnessPref {
+                                    enabled: true,
+                                    config: Some(cfg),
+                                });
                             }
-                            session.persona_analyzer_config = Some(cfg.clone());
-                            next_consciousness_pref = Some(TheaterCardConsciousnessPref {
-                                enabled: true,
-                                config: Some(cfg),
-                            });
                         }
                     }
                     if budget_tier.is_none() {

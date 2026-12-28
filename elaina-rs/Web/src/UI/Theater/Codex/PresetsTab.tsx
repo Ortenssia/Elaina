@@ -2805,7 +2805,7 @@ export default function PresetsTab({
                                       仅影响提示词（promptOnly）
                                     </label>
                                     <div className="flex items-center gap-1.5">
-                                      <span className="text-[12px] text-[#7A664C]">minDepth</span>
+                                      <span className="text-[12px] text-[#7A664C]">最小深度 (minDepth)</span>
                                       <input
                                         type="number"
                                         min="0"
@@ -2818,7 +2818,7 @@ export default function PresetsTab({
                                           })
                                         }
                                       />
-                                      <span className="text-[12px] text-[#7A664C]">maxDepth</span>
+                                      <span className="text-[12px] text-[#7A664C]">最大深度 (maxDepth)</span>
                                       <input
                                         type="number"
                                         min="0"

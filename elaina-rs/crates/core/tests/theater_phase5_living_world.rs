@@ -2331,4 +2331,76 @@ async fn phase51_play_mode_inheritance_budget_tiers_and_inspector_runtime_status
     assert_eq!(laws_payload["preview"]["eligibleEntryCount"].as_u64(), Some(1));
     assert_eq!(laws_payload["preview"]["includedEntryCount"].as_u64(), Some(1));
     assert_eq!(laws_payload["preview"]["coveragePct"].as_u64(), Some(100));
+
+    // 6. Card-native RUBY tasks MUST NOT be overwritten when switching Play Modes.
+    let mut ruby_card = make_card(
+        "card_ruby_protect",
+        "RUBY 保护测试卡",
+        "带内嵌 RUBY 面板的角色卡",
+        "初始场景",
+        vec![],
+    );
+    let mut ruby_cfg = elaina_core::domain::stage::default_universal_persona_analyzer_config();
+    ruby_cfg.template_id = None;
+    ruby_cfg.enabled_by_default = true;
+    ruby_cfg.source_label = "自定义 RUBY 方案".into();
+    ruby_cfg.tasks = vec![elaina_core::domain::stage::TheaterPersonaAnalyzerTask {
+        id: "ruby_task_28".into(),
+        enabled: true,
+        display_name: "关系台账".into(),
+        cycle_positions: vec![4],
+        prompt_key: "【关系台账分析】".into(),
+        prompt_template: String::new(),
+        output_key: "关系台账".into(),
+        extra_keys: vec![],
+        output_var_name: "task_28_Output".into(),
+        output_constant: true,
+        position: 0,
+        depth: 4,
+        order: 140,
+        manual_only: false,
+        read_chat_vars: true,
+        read_tag_mode: String::new(),
+        read_tags: vec![],
+    }];
+    ruby_card.ruby_analyzer_config = Some(ruby_cfg);
+    let saved_ruby = mgr
+        .save_authored_card(ruby_card, None)
+        .expect("save ruby card");
+    let ruby_sess = mgr
+        .create_session(&saved_ruby.id, Some("RUBY 保护会话"), None)
+        .expect("create ruby session");
+    assert!(ruby_sess.persona_analyzer_enabled);
+
+    let ruby_immersive = mgr
+        .update_session_play_mode_and_budget(
+            &ruby_sess.id,
+            Some(elaina_core::domain::stage::TheaterPlayMode::Immersive),
+            None,
+        )
+        .expect("switch ruby session to immersive");
+    assert!(ruby_immersive.world_inference_enabled);
+    assert!(ruby_immersive.persona_analyzer_enabled);
+    assert_eq!(
+        ruby_immersive
+            .persona_analyzer_config
+            .as_ref()
+            .and_then(|c| c.tasks.first())
+            .map(|t| t.id.as_str()),
+        Some("ruby_task_28"),
+        "switching to Immersive must preserve card-native RUBY tasks"
+    );
+
+    let ruby_back_orig = mgr
+        .update_session_play_mode_and_budget(
+            &ruby_sess.id,
+            Some(elaina_core::domain::stage::TheaterPlayMode::Original),
+            None,
+        )
+        .expect("switch ruby session back to original");
+    assert!(!ruby_back_orig.world_inference_enabled);
+    assert!(
+        ruby_back_orig.persona_analyzer_enabled,
+        "switching RUBY card back to Original must keep its native RUBY analyzer enabled"
+    );
 }

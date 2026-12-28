@@ -1605,9 +1605,16 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         className="rounded-xl border border-[#C5A265]/75 bg-[#FBF6EA] p-3 space-y-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-[12.5px] text-[#2F231D]">
-            游玩模式 · 统一入口
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-[12.5px] text-[#2F231D]">
+              游玩模式 · 统一入口
+            </span>
+            {rubyActive && config && (
+              <span className="rounded-full border border-[#9E3B49]/35 bg-[#F8E7E2] px-2 py-0.5 text-[10.5px] font-medium text-[#7A2A34]">
+                已自动保护本卡 RUBY 任务（{config.tasks.length} 项）
+              </span>
+            )}
+          </div>
           <span className="text-[11px] text-[#7D6A50]">
             同卡新开存档自动继承 · 既有存档保持原配置
           </span>

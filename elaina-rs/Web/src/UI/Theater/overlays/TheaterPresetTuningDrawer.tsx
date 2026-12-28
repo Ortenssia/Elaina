@@ -32,12 +32,33 @@ interface TheaterPresetTuningDrawerProps {
 const ROLE_MERGE_OPTIONS: Array<{
   value: TheaterRoleMergeStrategy;
   label: string;
+  shortDesc: string;
   desc: string;
 }> = [
-  { value: "native", label: "原生 Native", desc: "保留各条原始 system/user/assistant 角色" },
-  { value: "merge_consecutive", label: "Semi-Strict", desc: "保留首段 system，中后段 system 转 user 并合并连续同角色" },
-  { value: "strict_alternating", label: "Strict", desc: "中后段 system 标 [System Note] 并严格交替角色" },
-  { value: "single_user", label: "Single-User", desc: "将全部中后段指令与对话折入单条 user" },
+  {
+    value: "native",
+    label: "原生多角色 · Native",
+    shortDesc: "保留全部 system 与尾部破甲（推荐）",
+    desc: "原样保留各条 system / user / assistant 角色，兼容猫神/SPreset 等多角色预设",
+  },
+  {
+    value: "merge_consecutive",
+    label: "合并同角色 · Semi-Strict",
+    shortDesc: "尾部 system 转 user，合并相邻同角色",
+    desc: "保留首段 system，中后段 system 转 user 并合并连续同角色（会降级尾部 system 破甲）",
+  },
+  {
+    value: "strict_alternating",
+    label: "严格交替 · Strict",
+    shortDesc: "强制 user / assistant 一问一答交替",
+    desc: "中后段 system 标 [System Note] 并严格交替角色，仅在接口报 roles must alternate 时启用",
+  },
+  {
+    value: "single_user",
+    label: "单用户拍平 · Single-User",
+    shortDesc: "全部中后段与历史折入单条 user",
+    desc: "除开头 system 外将全部历史与指令压平为单条 user 消息，仅适合极少数特殊接口或玩法",
+  },
 ];
 
 /**
@@ -229,26 +250,49 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
         {/* Post-Processing + SPreset Quick Controls */}
         <div className="space-y-3 border-b border-[#E4D3B3] bg-[#F7F0E0]/75 px-4 py-3.5 text-[12.5px]">
           <div>
-            <div className="mb-2 text-[12.5px] font-semibold text-[#6E5434]">
-              Prompt 后处理（角色合并策略）
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12.5px] font-semibold text-[#6E5434]">
+                Prompt 后处理（消息角色合并策略）
+              </span>
+              {preset.spresetEnabled !== false &&
+                preset.spreset?.forcedPostProcessing?.enabled && (
+                  <span
+                    title={`SPreset 已开启强制后处理（mode=${preset.spreset.forcedPostProcessing.mode || "none"}），发包时将优先生效`}
+                    className="rounded-full border border-[#38487E]/30 bg-[#EEF1F8] px-2 py-0.5 text-[10.5px] font-medium text-[#38487E]"
+                  >
+                    已由 SPreset 强制接管
+                  </span>
+                )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {ROLE_MERGE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleChangeRoleMerge(opt.value)}
-                  title={opt.desc}
-                  className={`rounded-md border px-3 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
-                    preset.roleMerge === opt.value
-                      ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE] font-semibold"
-                      : "border-[#D5C2A0] bg-[#FFFDF8] text-[#5C4426] hover:bg-[#F3E8D0]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              {ROLE_MERGE_OPTIONS.map((opt) => {
+                const selected = preset.roleMerge === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleChangeRoleMerge(opt.value)}
+                    title={opt.desc}
+                    className={`rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE]"
+                        : "border-[#D5C2A0] bg-[#FFFDF8] text-[#5C4426] hover:bg-[#F3E8D0]"
+                    }`}
+                  >
+                    <div className="text-[12px] font-semibold leading-tight">
+                      {opt.label}
+                    </div>
+                    <div
+                      className={`mt-1 text-[10.5px] leading-snug ${
+                        selected ? "text-[#FBF7EE]/85" : "text-[#85725C]"
+                      }`}
+                    >
+                      {opt.shortDesc}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
