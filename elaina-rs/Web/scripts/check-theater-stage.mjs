@@ -4844,6 +4844,97 @@ try {
     );
   }
 
+  // 57. Display regex ordering ([Global, Card, Preset]) & full scrollable error toast
+  {
+    assert.match(
+      windowSrc,
+      /const mergedDisplayRegexScripts = useMemo\(\s*\(\) => \[\s*\.\.\.\(theaterSnapshot\?\.regexScripts \?\? \[\]\),\s*\.\.\.\(activeCard\?\.regexScripts \?\? \[\]\),\s*\.\.\.\(activePreset\?\.regexScripts \?\? \[\]\),\s*\]/,
+      "mergedDisplayRegexScripts must execute [Global, Card, Preset] so card HTML widgets are captured before preset prose cleanup regexes",
+    );
+    assert.match(
+      windowSrc,
+      /const tavernDisplayRegexScripts = useMemo\([\s\S]*?\.\.\.\(theaterSnapshot\?\.regexScripts \?\? \[\]\),\s*\.\.\.\(activeCard\?\.regexScripts \?\? \[\]\),\s*\.\.\.presetScripts,/,
+      "tavernDisplayRegexScripts must execute [Global, Card, Preset] before preset cleanup regexes",
+    );
+    assert.match(
+      windowSrc,
+      /isErrorNotice\s*\?\s*"min-w-0 flex-1 max-h-\[42vh\] overflow-y-auto whitespace-pre-wrap break-words select-text"/,
+      "Error toast in TheaterWindow must render full scrollable selectable error text without line-clamp-2",
+    );
+    assert.match(
+      windowSrc,
+      /navigator\.clipboard\?\.writeText\(notice\)/,
+      "Error toast in TheaterWindow must offer a 1-click Copy button for full error details",
+    );
+
+    const cardStatusScript57 = {
+      id: "card_sb_57",
+      name: "<user>状态栏",
+      enabled: true,
+      findRegex: "/<StatusBlock>([\\s\\S]*)<\\/StatusBlock>/",
+      replaceString:
+        "<!DOCTYPE html><html><body><div id=\"raw\">$1</div><script>window.__sb = document.getElementById('raw').innerText;</script></body></html>",
+      placement: ["ai_output"],
+      markdownOnly: true,
+    };
+    const presetCleanupScripts57 = [
+      {
+        id: "ny_strip_square_57",
+        name: "Ny预设一步正则",
+        enabled: true,
+        findRegex: "/■/g",
+        replaceString: "",
+        placement: ["ai_output"],
+        markdownOnly: true,
+      },
+      {
+        id: "ny_strip_small_57",
+        name: "Ny-去除之前的四个选项",
+        enabled: true,
+        findRegex: "/<small>[\\s\\S]*?<\\/small>/g",
+        replaceString: "",
+        placement: ["ai_output"],
+        markdownOnly: true,
+      },
+    ];
+    const sample57 = [
+      "■ 正文前的装饰符号会被预设清理。",
+      "<small>正文外的四个选项</small>",
+      "<StatusBlock>",
+      "<small>『22026-02-02 星期一 05:05 - 宗主府寝殿』",
+      "■ 周围地点：内区长廊",
+      "■ 叶婉君：正在门外候命</small>",
+      "</StatusBlock>",
+    ].join("\n");
+
+    const oldBroken57 = tavernPipeline.prepareTavernCompatPageContent({
+      rawSource: sample57,
+      scripts: [...presetCleanupScripts57, cardStatusScript57],
+      statData: null,
+    });
+    const newFixed57 = tavernPipeline.prepareTavernCompatPageContent({
+      rawSource: sample57,
+      scripts: [cardStatusScript57, ...presetCleanupScripts57],
+      statData: null,
+    });
+    const oldHtml57 = [...oldBroken57.inlineWidgets, ...oldBroken57.statusWidgets][0]?.html || "";
+    const newHtml57 = [...newFixed57.inlineWidgets, ...newFixed57.statusWidgets][0]?.html || "";
+    assert.ok(
+      !oldHtml57.includes("22026-02-02"),
+      "Control check: preset-before-card wipes <small> inside <StatusBlock>",
+    );
+    assert.ok(
+      newHtml57.includes("22026-02-02 星期一 05:05") &&
+        newHtml57.includes("■ 周围地点：内区长廊") &&
+        newHtml57.includes("■ 叶婉君：正在门外候命"),
+      "Card-before-preset must preserve full <small> and ■ payload inside captured <StatusBlock> widget",
+    );
+    assert.ok(
+      !newFixed57.prose.includes("■") && !newFixed57.prose.includes("正文外的四个选项"),
+      "Preset cleanup regexes must still clean ■ and <small> in remaining prose outside protected widgets",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

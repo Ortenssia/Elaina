@@ -1337,13 +1337,17 @@ export default function TheaterWindow() {
   // Users can still explicitly opt in to raw preset HTML skins via `show` ("含预设皮肤").
   const effectiveHidePresetHtmlSkins = presetHtmlSkinMode !== "show";
 
+  // Run character card scoped regexes BEFORE preset regexes so card-owned HTML widgets
+  // (e.g. `<StatusBlock>` containing `<small>` or `■` glyphs) are extracted into protected
+  // widget sentinels before third-party preset cleanup regexes (like Ny-Gemini's
+  // `<small>[\s\S]*?</small>` or `■` stripper) run on remaining prose.
   const mergedDisplayRegexScripts = useMemo(
     () => [
       ...(theaterSnapshot?.regexScripts ?? []),
-      ...(activePreset?.regexScripts ?? []),
       ...(activeCard?.regexScripts ?? []),
+      ...(activePreset?.regexScripts ?? []),
     ],
-    [theaterSnapshot?.regexScripts, activePreset?.regexScripts, activeCard?.regexScripts],
+    [theaterSnapshot?.regexScripts, activeCard?.regexScripts, activePreset?.regexScripts],
   );
 
   const tavernDisplayRegexScripts = useMemo(() => {
@@ -1354,16 +1358,16 @@ export default function TheaterWindow() {
     );
     return [
       ...(theaterSnapshot?.regexScripts ?? []),
-      ...presetScripts,
       ...(activeCard?.regexScripts ?? []),
+      ...presetScripts,
     ];
   }, [
     effectiveHidePresetHtmlSkins,
     presetHtmlSkinMode,
     mergedDisplayRegexScripts,
     theaterSnapshot?.regexScripts,
-    activePreset?.regexScripts,
     activeCard?.regexScripts,
+    activePreset?.regexScripts,
   ]);
 
   const activeFloorDepth = Math.max(0, totalPages - 1 - activePageIndex);
@@ -6054,7 +6058,32 @@ export default function TheaterWindow() {
                       : "bg-[#FBF7EE]/98 border-[#C5A265]/75 text-[#2F231D]"
               }`}
             >
-              <span className="min-w-0 flex-1 line-clamp-2 break-words">{notice}</span>
+              <span
+                className={
+                  isErrorNotice
+                    ? "min-w-0 flex-1 max-h-[42vh] overflow-y-auto whitespace-pre-wrap break-words select-text"
+                    : "min-w-0 flex-1 line-clamp-2 break-words"
+                }
+              >
+                {notice}
+              </span>
+              {isErrorNotice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(notice).catch(() => {});
+                  }}
+                  aria-label="复制完整报错"
+                  title="复制完整报错"
+                  className={`-mt-0.5 inline-flex h-5 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] leading-none transition-colors cursor-pointer ${
+                    isDarkResolvedSurface
+                      ? "text-[#FDE8EA]/80 hover:bg-white/12 hover:text-white"
+                      : "text-[#8B3A42] hover:bg-[#9E3B49]/12 hover:text-[#5B1820]"
+                  }`}
+                >
+                  复制
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => theaterOverlayStore.dismissNotice()}

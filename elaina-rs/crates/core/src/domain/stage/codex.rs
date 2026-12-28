@@ -349,7 +349,9 @@ fn default_regex_placement() -> Vec<RegexPlacement> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptBlock {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
     /// Stable identifier (e.g. `main`, `worldInfoBefore`, `charDescription`, `chatHistory`,
     /// `postHistory`, or custom block identifier).
@@ -1702,6 +1704,31 @@ mod tests {
         let applied_chars = apply_model_profile_to_preset(&preset, &prof_chars);
         assert_eq!(applied_chars.sampling.context_budget_chars, 48_000);
         assert_eq!(applied_chars.sampling.context_budget_tokens, None);
+    }
+
+    #[test]
+    fn prompt_block_missing_id_or_name_deserializes_without_dropping_preset() {
+        let mut preset = default_direct_narrative_preset();
+        let mut val = serde_json::to_value(&preset).unwrap();
+        val["prompts"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "identifier": "custom-without-id",
+                "role": "system",
+                "content": "hello",
+                "enabled": true,
+                "marker": false,
+                "injectionPosition": "relative",
+                "injectionDepth": 4,
+                "injectionOrder": 100
+            }));
+        let decoded: TheaterPreset = serde_json::from_value(val).unwrap();
+        assert_eq!(decoded.prompts.len(), preset.prompts.len() + 1);
+        assert_eq!(decoded.prompts.last().unwrap().identifier, "custom-without-id");
+        assert_eq!(decoded.prompts.last().unwrap().id, "");
+        preset.prompts.clear();
+        assert!(preset.prompts.is_empty());
     }
 
     #[test]
