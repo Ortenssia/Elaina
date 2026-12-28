@@ -325,6 +325,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
     {},
   );
   const hydratedFragmentsCacheRef = useRef<Map<string, string>>(new Map());
+  const hydrationUnchangedRetriesRef = useRef<Set<string>>(new Set());
   const [hydratedRenderTick, setHydratedRenderTick] = useState<number>(0);
 
   useEffect(() => {
@@ -343,6 +344,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
 
   useEffect(() => {
     hydratedFragmentsCacheRef.current.clear();
+    hydrationUnchangedRetriesRef.current.clear();
     setHydratedRenderTick((v) => v + 1);
   }, [sessionId]);
 
@@ -717,37 +719,59 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
     if (uncachedCount === 0) return;
 
     let cancelled = false;
-    void onHydrateLightHtmlFragments(uncached, widgetSeedContext.currentMessageId)
-      .then((hydratedMap) => {
-        if (cancelled) return;
-        let anyChanged = false;
-        for (const [fragHash, origHtml] of Object.entries(uncached)) {
-          const nextHtml =
-            hydratedMap && typeof hydratedMap[fragHash] === "string"
-              ? hydratedMap[fragHash]
-              : origHtml;
-          const cacheKey = `${hydrationSessionKey}:${hydrationFloorScope}:${sessionHydrationRevision}:${fragHash}`;
-          if (cache.has(cacheKey)) {
-            cache.delete(cacheKey);
-          } else if (cache.size >= MAX_HYDRATED_FRAGMENT_CACHE) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey !== undefined) cache.delete(oldestKey);
+    let retryTimer: number | null = null;
+    const runBatch = (batch: Record<string, string>, isRetry: boolean) => {
+      void onHydrateLightHtmlFragments(batch, widgetSeedContext.currentMessageId)
+        .then((hydratedMap) => {
+          if (cancelled) return;
+          let anyChanged = false;
+          const retryBatch: Record<string, string> = {};
+          let retryCount = 0;
+          for (const [fragHash, origHtml] of Object.entries(batch)) {
+            const nextHtml =
+              hydratedMap && typeof hydratedMap[fragHash] === "string"
+                ? hydratedMap[fragHash]
+                : origHtml;
+            const cacheKey = `${hydrationSessionKey}:${hydrationFloorScope}:${sessionHydrationRevision}:${fragHash}`;
+            if (nextHtml === origHtml && !isRetry && !hydrationUnchangedRetriesRef.current.has(cacheKey)) {
+              // Avoid permanently poisoning the cache if the session script host was still booting
+              // or hit its RPC timeout on the first pass; retry once after a short settle delay.
+              hydrationUnchangedRetriesRef.current.add(cacheKey);
+              retryBatch[fragHash] = origHtml;
+              retryCount += 1;
+              continue;
+            }
+            if (cache.has(cacheKey)) {
+              cache.delete(cacheKey);
+            } else if (cache.size >= MAX_HYDRATED_FRAGMENT_CACHE) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey !== undefined) cache.delete(oldestKey);
+            }
+            cache.set(cacheKey, nextHtml);
+            if (nextHtml !== origHtml) {
+              anyChanged = true;
+            }
           }
-          cache.set(cacheKey, nextHtml);
-          if (nextHtml !== origHtml) {
-            anyChanged = true;
+          if (anyChanged) {
+            setHydratedRenderTick((v) => v + 1);
           }
-        }
-        if (anyChanged) {
-          setHydratedRenderTick((v) => v + 1);
-        }
-      })
-      .catch(() => {
-        // Non-fatal: keep original static light HTML rendered via Shadow DOM.
-      });
+          if (retryCount > 0 && !cancelled) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled) runBatch(retryBatch, true);
+            }, 700);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: keep original static light HTML rendered via Shadow DOM.
+        });
+    };
+
+    runBatch(uncached, false);
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [
     onHydrateLightHtmlFragments,

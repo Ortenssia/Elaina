@@ -806,7 +806,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
                     pendingHydrateRef.current.delete(reqId);
                     entry.resolve(entry.fallback);
                   }
-                }, 600);
+                }, 1800);
                 pendingHydrateRef.current.set(reqId, {
                   resolve,
                   timerId,

@@ -4456,6 +4456,17 @@ export function bootSandboxHost(): void {
       scanNode(bodyChildren[i], 0, false);
       if (fullViewport) break;
     }
+    // Some session scripts (e.g. `HD.documentElement.appendChild(fab)`) attach floating FABs
+    // and overlays directly onto `<html>` (`document.documentElement`) rather than `<body>`.
+    if (!fullViewport && document.documentElement) {
+      const rootChildren = document.documentElement.children;
+      for (let i = 0; i < rootChildren.length; i += 1) {
+        const child = rootChildren[i];
+        if (child === document.head || child === document.body) continue;
+        scanNode(child, 0, false);
+        if (fullViewport) break;
+      }
+    }
 
     const merged = fullViewport ? [] : mergeOverlayRects(rawRects, 12);
     const hasVisibleUi = fullViewport || merged.length > 0;
@@ -5230,7 +5241,9 @@ export function bootSandboxHost(): void {
     onContentHeightVisible = () => {
       maybeRecoverHealthOnLateContent();
     };
-    const mutationObserveTarget = document.body ?? postMountRoot;
+    const mutationObserveTarget = isSessionScriptHostMode
+      ? (document.documentElement ?? document.body ?? postMountRoot)
+      : (document.body ?? postMountRoot);
     if (typeof MutationObserver !== "undefined" && !mutationObserver && mutationObserveTarget) {
       mutationObserver = new MutationObserver((mutations) => {
         let shouldReportHeight = false;

@@ -662,10 +662,23 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
       // Route `<img src>` through unified persistent proxy/local gallery router with
       // automatic 1-time direct fallback, click-to-lightbox, and bypass_cache manual retry.
       for (const img of Array.from(shadow.querySelectorAll("img"))) {
-        const rawSrc = stripInternalRetryParams(img.getAttribute("src") || "");
+        const rawAttrSrc = stripInternalRetryParams(img.getAttribute("src") || "");
+        let unwrappedDirectSrc = rawAttrSrc;
+        if (isTheaterProxyUrl(rawAttrSrc)) {
+          try {
+            const parsedProxy = new URL(rawAttrSrc, window.location.origin);
+            const innerUrl = parsedProxy.searchParams.get("url");
+            if (innerUrl && /^https?:\/\//i.test(innerUrl)) {
+              unwrappedDirectSrc = innerUrl;
+            }
+          } catch {
+            // keep rawAttrSrc
+          }
+        }
+        const rawSrc = unwrappedDirectSrc;
         const localOverride = resolveLocalGalleryOverride(rawSrc);
         const resolvedSrc = resolveTheaterImageUrl(rawSrc, mediaRewriteOpts);
-        if (resolvedSrc && resolvedSrc !== rawSrc) {
+        if (resolvedSrc && resolvedSrc !== rawAttrSrc) {
           img.setAttribute("src", resolvedSrc);
         }
         if (!localOverride && /^https?:\/\//i.test(rawSrc)) {

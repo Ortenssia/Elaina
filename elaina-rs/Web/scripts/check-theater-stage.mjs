@@ -5098,6 +5098,20 @@ try {
       /createPortal\([\s\S]*?data-testid="theater-session-script-overlay"[\s\S]*?viewportOverlayMode/,
       "TheaterSessionScriptHost must mount its persistent iframe in a document.body portal with viewportOverlayMode",
     );
+    assert.match(
+      sandboxHostSrc,
+      /document\.documentElement\.children[\s\S]*?child === document\.head \|\| child === document\.body/,
+      "Sandbox/host.ts overlay scanner must also inspect floating overlays mounted directly on document.documentElement",
+    );
+    const wideModalSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "overlays", "TheaterWideStatusModal.tsx"),
+      "utf8",
+    );
+    assert.match(
+      wideModalSrc,
+      /max-h-\[92vh\][\s\S]*?isDarkModalSurface/,
+      "TheaterWideStatusModal must use adaptive max-h-[92vh] height and stage-theme-aware light/dark surface",
+    );
   }
 
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
