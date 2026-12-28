@@ -3692,7 +3692,7 @@ pub(super) async fn build_turn_assembly_with_world_context(
     // Build ONE authoritative effective scene visibility scope BEFORE composing persona
     // dossiers, universal world state, memory table, chronicle/summary, and History RAG.
     let branch_leaf_id = state_leaf_id_override.or_else(|| ordered_stage_ids.last().copied());
-    let active_stat_data = resolve_branch_stat_data(context_turns, card);
+    let active_stat_data = resolve_branch_stat_data_with_macros(context_turns, card, &persona.name);
     let branch_universal_state = session
         .universal_status_config
         .as_ref()
@@ -4729,6 +4729,18 @@ pub(super) fn resolve_branch_stat_data(context_turns: &[TheaterTurn], card: &Cha
         return Some(latest);
     }
     extract_init_stat_data(&card.lorebook)
+}
+
+/// Resolve active branch `stat_data` with non-destructive read-time `{{user}}`/`{{char}}`
+/// macro expansion so both fresh sessions and legacy persisted saves self-heal immediately.
+pub(super) fn resolve_branch_stat_data_with_macros(
+    context_turns: &[TheaterTurn],
+    card: &CharacterCard,
+    user_name: &str,
+) -> Option<Value> {
+    let mut stat = resolve_branch_stat_data(context_turns, card)?;
+    expand_stat_data_macros(&mut stat, &card.name, user_name);
+    Some(stat)
 }
 
 fn text_references_named_outlet_ci(text: &str, normalized_outlet_key: &str) -> bool {

@@ -789,7 +789,8 @@ impl TheaterManager {
         // context so SPreset scripts (e.g. Meowssiah CatGod Oracle) see live conversation history,
         // the pending current user turn, persisted per-message `extra`, KV-cache ledgers, prompt
         // switches, and MVU variables instead of empty stubs.
-        let active_stat_data = resolve_branch_stat_data(&context_turns, &card);
+        let active_stat_data =
+            resolve_branch_stat_data_with_macros(&context_turns, &card, &persona.name);
         let mut st_chat: Vec<Value> = context_turns
             .iter()
             .enumerate()
@@ -806,6 +807,8 @@ impl TheaterManager {
                             .join("\n\n")
                     })
                 };
+                let mut turn_stat = t.stat_data.clone().unwrap_or_else(|| json!({}));
+                expand_stat_data_macros(&mut turn_stat, &card.name, &persona.name);
                 json!({
                     "message_id": floor_idx,
                     "turn_id": t.id,
@@ -816,7 +819,7 @@ impl TheaterManager {
                     "message": mes,
                     "send_date": t.created_at,
                     "variables": [
-                        { "stat_data": t.stat_data.clone().unwrap_or_else(|| json!({})) }
+                        { "stat_data": turn_stat }
                     ],
                     "extra": Value::Object(t.extra.clone()),
                 })
@@ -1710,7 +1713,8 @@ impl TheaterManager {
         let next_idx = root_count % all_greetings.len();
         let raw_greeting = &all_greetings[next_idx];
         let now = Utc::now().to_rfc3339();
-        let init_stat_data = extract_init_stat_data(&card.lorebook);
+        let init_stat_data =
+            extract_init_stat_data_with_macros(&card.lorebook, &card.name, &persona.name);
         let voice_lang = card
             .voice_binding
             .as_ref()

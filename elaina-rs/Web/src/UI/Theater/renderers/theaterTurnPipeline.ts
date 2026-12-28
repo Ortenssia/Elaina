@@ -38,6 +38,7 @@ export type { TheaterPresetMetaKind, TheaterPresetMetaNote };
 import {
   dedupeStatusWidgets,
   expandNestedWidgetSentinels,
+  expandStatDataMacroStrings,
   findBalancedBlockEnd,
   isHtmlUiString,
   isPureStylesheetFragment,
@@ -2321,8 +2322,12 @@ export function buildCanonicalTheaterTurn(
       ? Math.floor(input.floorDepth)
       : 0;
 
-  const hasMvuStatData = Boolean(input.statData && Object.keys(input.statData).length > 0);
-  const mvuBlocks = hasMvuStatData ? convertStatDataToStatusBlocks(input.statData) : [];
+  const effectiveStatData =
+    expandStatDataMacroStrings(input.statData, charName, userName) ?? input.statData;
+  const hasMvuStatData = Boolean(
+    effectiveStatData && Object.keys(effectiveStatData).length > 0,
+  );
+  const mvuBlocks = hasMvuStatData ? convertStatDataToStatusBlocks(effectiveStatData) : [];
   const staleMvu =
     (input.currentMessageId ?? 0) > 0 &&
     hasMvuStatData &&
@@ -2513,7 +2518,7 @@ export function buildCanonicalTheaterTurn(
       floorDepth,
       charName,
       userName,
-      statData: input.statData,
+      statData: effectiveStatData,
       normalizeStaticLightHtml: normalizeStaticLightHtmlFragment,
     });
 
@@ -2535,7 +2540,7 @@ export function buildCanonicalTheaterTurn(
             floorDepth,
             charName,
             userName,
-            statData: input.statData,
+            statData: effectiveStatData,
             normalizeStaticLightHtml: normalizeStaticLightHtmlFragment,
           });
         } else {
@@ -2547,7 +2552,7 @@ export function buildCanonicalTheaterTurn(
               floorDepth,
               charName,
               userName,
-              statData: input.statData,
+              statData: effectiveStatData,
             },
           );
         }

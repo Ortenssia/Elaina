@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–7 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Tracks 1–8 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
 
 ## Scope
 
@@ -209,3 +209,40 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Problems encountered**: None.
 - **Remaining risks/follow-up**: Monitor third-party card scripts that re-open custom overlays immediately on backdrop click; 400 ms promotion cooldown prevents loops.
 - **Commit**: `fix(theater): center sandbox card image zoom and host Lightbox magnification`
+
+---
+
+## Track 8 Planning Record: MVU `[InitVar]` & `stat_data` Macro Expansion
+
+- **Scope**: Eliminate unexpanded `{{user}}`/`<user>` and `{{char}}`/`<char>` placeholders in MVU `[InitVar]` initialization and already-persisted `stat_data` saves without requiring users to restart sessions:
+  1. **Rust initialization & read-time expansion (`crates/core/src/service/performance/mvu_engine.rs`, `crates/core/src/runtime/theater/{mod.rs,helpers.rs}`, `crates/core/src/runtime/theater_bridge.rs`)**:
+     - Add recursive `expand_stat_data_macros(&mut Value, char_name, user_name)` and `extract_init_stat_data_with_macros(...)` in `mvu_engine.rs` so new sessions and greeting initializations expand `{{user}}`/`<user>` and `{{char}}`/`<char>` (case-insensitive) across nested JSON objects and arrays at `[InitVar]` load time.
+     - Apply non-destructive read-time macro expansion when formatting/injecting `stat_data` into prompts (`helpers.rs`) and when returning `stat_data` through `TavernBridge` `getVariables` (`theater_bridge.rs`) so existing saves self-heal immediately without mutating historical nodes or restarting sessions.
+  2. **Web read-time display expansion (`elaina-rs/Web/src/UI/Theater/renderers/theaterDisplayRegex.ts`, `elaina-rs/Web/src/UI/Theater/TheaterHtmlWidget.tsx`)**:
+     - Apply lightweight read-time `{{user}}`/`<user>` and `{{char}}`/`<char>` expansion to `statData` string values forwarded into sandbox status widgets and `expandMvuCbsMacros` so already-loaded sessions render resolved character and player names immediately.
+- **Affected surfaces**: `elaina-rs/crates/core/src/service/performance/{mvu_engine.rs,mod.rs}`, `elaina-rs/crates/core/src/runtime/theater/{mod.rs,helpers.rs}`, `elaina-rs/crates/core/src/runtime/theater_bridge.rs`, `elaina-rs/Web/src/UI/Theater/renderers/theaterDisplayRegex.ts`, `elaina-rs/Web/src/UI/Theater/TheaterHtmlWidget.tsx`.
+- **Path/OS compatibility check**: Pure Rust JSON value traversal and TypeScript string replacement; zero OS-specific code or hard-coded paths; identical behavior on desktop and Android.
+- **Implementation steps**:
+  1. Implement `expand_stat_data_macros` and `extract_init_stat_data_with_macros` in `mvu_engine.rs`, wire them into `[InitVar]` loading in `runtime/theater/mod.rs`, and apply read-time expansion in `runtime/theater/helpers.rs` and `runtime/theater_bridge.rs` with unit tests.
+  2. Add lightweight read-time `statData` macro expansion in `theaterDisplayRegex.ts` and `TheaterHtmlWidget.tsx` before sandbox widget hydration and `expandMvuCbsMacros`.
+  3. Run Rust unit tests (`mvu_engine`, `runtime::theater`, `theater_bridge`), Web `npm run build` + `check:theater-compat`, Debug `cargo build -p elaina-tauri`, and atomic deploy to `Startup/elaina-tauri-debug.exe` (Release untouched).
+- **Verification**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --no-default-features --lib service::performance::mvu_engine`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --no-default-features --lib runtime::theater`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --no-default-features --lib runtime::theater_bridge`
+  - `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:theater-unit` & `check:docs`, `vite build`)
+  - `npm --prefix elaina-rs/Web run check:theater-compat`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug)
+- **Real-run plan**: Deterministic Rust unit tests verifying recursive `[InitVar]` expansion (nested objects/arrays, case-insensitive `{{user}}`/`<user>`/`{{char}}`/`<char>`), read-time prompt & `TavernBridge` `getVariables` self-healing on legacy saves, plus Web build, Playwright compat checks, and Windows Debug compilation.
+- **Startup sync plan**: Deploy verified Debug build to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+- **Rollback/follow-up risks**: Recursive expansion should transform string values only (never rewriting object keys that card scripts may address by literal path) and preserve non-macro tokens unchanged.
+
+### Track 8 Result Record
+
+- **Changed**: Added `expand_stat_data_macros` and `extract_init_stat_data_with_macros` in `crates/core/src/service/performance/{mvu_engine.rs,mod.rs}`, wired them across all 4 `[InitVar]` initialization sites (`runtime/theater/{mod.rs,turn_engine.rs}`, `runtime/theater_bridge.rs`), and added non-destructive read-time expansion for prompt assembly, SPreset context, and `TavernBridge` (`runtime/theater/{helpers.rs,turn_engine.rs}`, `runtime/theater_bridge.rs`); added read-time frontend `statData` macro expansion in `Web/src/UI/Theater/{TheaterHtmlWidget.tsx,renderers/theaterDisplayRegex.ts,renderers/theaterTurnPipeline.ts}`.
+- **Verified**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` [249 links / 57 files], `check:protocol`, `check:core-boundaries` [0 violations], `check:release-gate` [v1.0.0], `check:theater-unit`), `npm --prefix elaina-rs/Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), `cargo check --workspace --all-targets` (0 warnings in `elaina-core` lib & `elaina-theater-android`), `cargo test -p elaina-core --no-default-features --lib` (920 passed, 0 failed, 7 ignored), Theater integration suites (`theater_episodic_continuity` 4/4, `theater_long_rp_regression` 18/18, `theater_preset_compat` 10/10), and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Rust unit/integration suites (incl. `[InitVar]` & legacy `stat_data` self-healing tests), Web build, pure-Node checks, headless Chromium Playwright compat suite, and Windows Debug compilation passed; live desktop verification of existing saved sessions remains for user confirmation.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 76.0 MB, SHA-256 `29DC85EC3208D874A4A2CDCC30DC2E6627FC9E9CD150B7F942E3FDF463850673`; no running copy stopped; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Remaining risks/follow-up**: Monitor cards that use dynamic keys containing macro placeholders; non-destructive read-time expansion preserves historical nodes untouched while rendering resolved names.
+- **Commit**: `fix(theater): expand {{user}} and {{char}} macros in MVU InitVar and legacy stat_data`

@@ -51,8 +51,9 @@ use crate::service::performance::{
     chatu8_preset, clean_opening_speech_text, combine_thinking_texts,
     compile_empty_stage_backdrop_prompt,
     default_theater_memory_tables, detect_proxy_error,
-    expand_cbs_macros_stateful, export_preset_to_st_json, export_sillytavern_worldbook_json,
-    extract_and_apply_memory_table_updates, extract_and_apply_mvu_updates, extract_init_stat_data,
+    expand_cbs_macros_stateful, expand_stat_data_macros, export_preset_to_st_json,
+    export_sillytavern_worldbook_json, extract_and_apply_memory_table_updates,
+    extract_and_apply_mvu_updates, extract_init_stat_data, extract_init_stat_data_with_macros,
     extract_thinking_blocks, import_sillytavern_preset_json,
     import_worldbook_or_gvu_bundle_json,
     infer_weather_from_context, parse_direct_narrative_output, parse_imported_card_bytes,
@@ -3750,7 +3751,8 @@ impl TheaterManager {
             inherited_persona_id.as_deref(),
             inherited_name_override.as_deref(),
         );
-        let init_stat_data = extract_init_stat_data(&card.lorebook);
+        let init_stat_data =
+            extract_init_stat_data_with_macros(&card.lorebook, &card.name, &active_persona.name);
         let mut init_local_vars = BTreeMap::new();
         let initial_global_vars_snapshot = catalog.global_vars.clone();
         let card_vars_snapshot = catalog.card_vars.get(&card.id).cloned();

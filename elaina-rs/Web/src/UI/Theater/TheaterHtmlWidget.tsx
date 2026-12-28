@@ -39,7 +39,73 @@ import {
 } from "../../Sandbox/themeTokens";
 import { isTheaterProxyUrl, stripInternalRetryParams } from "../../Service/theaterMediaProxy";
 import { dispatchOpenTheaterLightbox, resolveLocalGalleryOverride } from "./cardGallery";
+import { expandStatDataMacroStrings } from "./renderers/theaterDisplayRegex";
 export { isMvuVariableUpdateDebugScript as isMvuVariableUpdateDebugRegex } from "./renderers/theaterDisplayRegex";
+
+function normalizeSeedStatMacros(seed: SandboxSeedContext): SandboxSeedContext {
+  const charName = seed.charData?.name;
+  const userName = seed.personaName;
+  if (!charName?.trim() && !userName?.trim()) return seed;
+
+  const nextStat =
+    (expandStatDataMacroStrings(seed.statData, charName, userName) as
+      | Record<string, unknown>
+      | undefined) ?? seed.statData;
+  const nextPrevStat =
+    seed.previousStatData !== undefined
+      ? ((expandStatDataMacroStrings(seed.previousStatData, charName, userName) as
+          | Record<string, unknown>
+          | undefined) ?? seed.previousStatData)
+      : undefined;
+
+  let chatChanged = false;
+  let nextChatMessages = seed.chatMessages;
+  if (Array.isArray(seed.chatMessages) && seed.chatMessages.length > 0) {
+    let copied: typeof seed.chatMessages | null = null;
+    for (let i = 0; i < seed.chatMessages.length; i++) {
+      const msg = seed.chatMessages[i];
+      const msgStat = msg?.data?.stat_data;
+      if (msgStat && typeof msgStat === "object" && !Array.isArray(msgStat)) {
+        const expanded = expandStatDataMacroStrings(
+          msgStat as Record<string, unknown>,
+          charName,
+          userName,
+        );
+        if (expanded !== msgStat) {
+          if (!copied) {
+            copied = seed.chatMessages.slice(0, i);
+            chatChanged = true;
+          }
+          copied.push({
+            ...msg,
+            data: {
+              ...msg.data,
+              stat_data: (expanded as Record<string, unknown> | undefined) ?? (msgStat as Record<string, unknown>),
+            },
+          });
+          continue;
+        }
+      }
+      if (copied) copied.push(msg);
+    }
+    if (copied) nextChatMessages = copied;
+  }
+
+  if (
+    nextStat === seed.statData &&
+    nextPrevStat === seed.previousStatData &&
+    !chatChanged
+  ) {
+    return seed;
+  }
+
+  return {
+    ...seed,
+    statData: nextStat,
+    ...(seed.previousStatData !== undefined ? { previousStatData: nextPrevStat } : {}),
+    chatMessages: nextChatMessages,
+  };
+}
 
 function unwrapSandboxProxyImageUrl(raw: string): string {
   const trimmed = (raw || "").trim();
@@ -475,8 +541,9 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     [instanceId, htmlHash, reloadVersion, localRetryNonce],
   );
 
-  const seedRef = useRef(seed);
-  seedRef.current = seed;
+  const normalizedSeed = useMemo(() => normalizeSeedStatMacros(seed), [seed]);
+  const seedRef = useRef(normalizedSeed);
+  seedRef.current = normalizedSeed;
   const htmlRef = useRef(effectiveHtml);
   htmlRef.current = effectiveHtml;
   const sessionIdRef = useRef(sessionId);
@@ -1183,10 +1250,16 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
                   result && typeof result === "object"
                     ? (result as { activeStatData?: Record<string, unknown> })
                     : null;
-                const nextStatData =
+                const rawNextStatData =
                   resObj?.activeStatData && typeof resObj.activeStatData === "object"
                     ? resObj.activeStatData
                     : prevStatData;
+                const nextStatData =
+                  (expandStatDataMacroStrings(
+                    rawNextStatData,
+                    seedRef.current.charData?.name,
+                    seedRef.current.personaName,
+                  ) as Record<string, unknown> | undefined) ?? rawNextStatData;
                 const unifiedVars = {
                   ...(effects.session?.variables ?? {}),
                   stat_data: nextStatData,
@@ -1397,14 +1470,14 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
 
   useEffect(() => {
     if (!mountedRef.current) return;
-    const heavySig = computeHeavySeedSignature(seed);
+    const heavySig = computeHeavySeedSignature(normalizedSeed);
     if (heavySig !== lastHeavySeedSigRef.current) {
       lastHeavySeedSigRef.current = heavySig;
       postToSandbox({
         channel: SANDBOX_CHANNEL,
         instanceId,
         type: "elaina_sandbox_patch_state",
-        seed: { ...seed, sessionId: sessionId ?? seed.sessionId ?? null },
+        seed: { ...normalizedSeed, sessionId: sessionId ?? normalizedSeed.sessionId ?? null },
         partial: false,
       });
     } else {
@@ -1415,26 +1488,32 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         instanceId,
         type: "elaina_sandbox_patch_state",
         seed: {
-          sessionId: sessionId ?? seed.sessionId ?? null,
-          statData: seed.statData,
-          ...(seed.previousStatData !== undefined ? { previousStatData: seed.previousStatData } : {}),
-          variables: seed.variables,
-          globalVars: seed.globalVars,
-          charVars: seed.charVars,
-          chatMessages: seed.chatMessages,
-          currentMessageId: seed.currentMessageId,
-          lastMessageId: seed.lastMessageId,
-          personaName: seed.personaName,
-          ...(seed.personaAvatarPath ? { personaAvatarPath: seed.personaAvatarPath } : {}),
-          ...(seed.charAvatarPath ? { charAvatarPath: seed.charAvatarPath } : {}),
-          stageTheme: seed.stageTheme,
-          cardAccent: seed.cardAccent,
-          charData: seed.charData,
+          sessionId: sessionId ?? normalizedSeed.sessionId ?? null,
+          statData: normalizedSeed.statData,
+          ...(normalizedSeed.previousStatData !== undefined
+            ? { previousStatData: normalizedSeed.previousStatData }
+            : {}),
+          variables: normalizedSeed.variables,
+          globalVars: normalizedSeed.globalVars,
+          charVars: normalizedSeed.charVars,
+          chatMessages: normalizedSeed.chatMessages,
+          currentMessageId: normalizedSeed.currentMessageId,
+          lastMessageId: normalizedSeed.lastMessageId,
+          personaName: normalizedSeed.personaName,
+          ...(normalizedSeed.personaAvatarPath
+            ? { personaAvatarPath: normalizedSeed.personaAvatarPath }
+            : {}),
+          ...(normalizedSeed.charAvatarPath
+            ? { charAvatarPath: normalizedSeed.charAvatarPath }
+            : {}),
+          stageTheme: normalizedSeed.stageTheme,
+          cardAccent: normalizedSeed.cardAccent,
+          charData: normalizedSeed.charData,
         } as Partial<SandboxSeedContext>,
         partial: true,
       });
     }
-  }, [seed, sessionId, instanceId]);
+  }, [normalizedSeed, sessionId, instanceId]);
 
   const diagSummary = useMemo(() => {
     const failedUrls = diagnostics?.failedUrls ?? [];
@@ -1771,10 +1850,20 @@ export function buildWidgetSeedContext(params: {
   memoryTables?: TheaterMemoryTable[];
   quickReplySets?: QuickReplySet[];
 }): TheaterHtmlWidgetSeedContext {
-  const safeStat =
-    params.statData && typeof params.statData === "object" ? params.statData : {};
   const personaName = params.personaName || "旅人";
   const charName = params.card?.name ?? "";
+  const rawSafeStat =
+    params.statData && typeof params.statData === "object" ? params.statData : {};
+  const safeStat =
+    (expandStatDataMacroStrings(rawSafeStat, charName, personaName) as
+      | Record<string, unknown>
+      | undefined) ?? rawSafeStat;
+  const expandedPreviousStat =
+    params.previousStatData && typeof params.previousStatData === "object"
+      ? ((expandStatDataMacroStrings(params.previousStatData, charName, personaName) as
+          | Record<string, unknown>
+          | undefined) ?? params.previousStatData)
+      : undefined;
   const expandBasicMacros = (raw: string) =>
     raw
       .replace(/\{\{user\}\}/gi, personaName)
@@ -1816,8 +1905,14 @@ export function buildWidgetSeedContext(params: {
           .map((b) => b.displayText)
           .filter(Boolean)
           .join("\n\n");
-    const turnStat =
+    const rawTurnStat =
       turn.statData && typeof turn.statData === "object" ? turn.statData : safeStat;
+    const turnStat =
+      rawTurnStat === safeStat
+        ? safeStat
+        : ((expandStatDataMacroStrings(rawTurnStat, charName, personaName) as
+            | Record<string, unknown>
+            | undefined) ?? rawTurnStat);
     const isOpeningStage = idx === 0 && !isUser && openingSwipes.length > 0;
     let swipeId: number | undefined;
     let swipes: string[] | undefined;
@@ -1928,9 +2023,7 @@ export function buildWidgetSeedContext(params: {
 
   return {
     statData: safeStat,
-    ...(params.previousStatData && typeof params.previousStatData === "object"
-      ? { previousStatData: params.previousStatData }
-      : {}),
+    ...(expandedPreviousStat ? { previousStatData: expandedPreviousStat } : {}),
     variables: params.variables ?? {},
     globalVars: params.globalVars ?? {},
     charVars: params.charVars ?? {},

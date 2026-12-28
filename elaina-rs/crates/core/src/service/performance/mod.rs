@@ -62,9 +62,10 @@ pub use memory_table::{
     upgrade_memory_tables_to_six_sheet_template, MemoryTableUpdateResult, TheaterMemoryTable,
 };
 pub use mvu_engine::{
-    compute_mvu_delta, extract_and_apply_mvu_updates, extract_init_stat_data,
-    format_stat_data_for_prompt, get_stat_data_path, set_stat_data_path,
-    strip_mvu_tags_for_display_and_history, MvuUpdateResult,
+    compute_mvu_delta, expand_stat_data_macros, extract_and_apply_mvu_updates,
+    extract_init_stat_data, extract_init_stat_data_with_macros, format_stat_data_for_prompt,
+    get_stat_data_path, set_stat_data_path, strip_mvu_tags_for_display_and_history,
+    MvuUpdateResult,
 };
 pub use output_sanitizer::{
     detect_proxy_error, sanitize_output, trim_partial_streaming_tail, ProxyErrorKind,

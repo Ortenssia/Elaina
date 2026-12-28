@@ -256,6 +256,57 @@ fn active_branch_stat_data(session: &TheaterSession, message_id: Option<i64>) ->
     json!({})
 }
 
+fn resolve_session_char_and_user_names(
+    catalog: &TheaterCatalog,
+    session: &TheaterSession,
+) -> (String, String) {
+    let char_name = catalog
+        .cards
+        .get_hot(&session.card_id)
+        .map(|c| c.name.clone())
+        .or_else(|| {
+            catalog
+                .cards
+                .summary(&session.card_id)
+                .map(|s| s.name.clone())
+        })
+        .unwrap_or_default();
+    let user_name = session
+        .user_name_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            session
+                .persona_id
+                .as_deref()
+                .and_then(|pid| catalog.personas.iter().find(|p| p.id == pid))
+                .map(|p| p.name.clone())
+        })
+        .or_else(|| {
+            catalog
+                .default_persona_id
+                .as_deref()
+                .and_then(|pid| catalog.personas.iter().find(|p| p.id == pid))
+                .map(|p| p.name.clone())
+        })
+        .or_else(|| catalog.personas.first().map(|p| p.name.clone()))
+        .unwrap_or_default();
+    (char_name, user_name)
+}
+
+fn active_branch_stat_data_expanded(
+    session: &TheaterSession,
+    message_id: Option<i64>,
+    char_name: &str,
+    user_name: &str,
+) -> Value {
+    let mut stat = active_branch_stat_data(session, message_id);
+    crate::service::performance::expand_stat_data_macros(&mut stat, char_name, user_name);
+    stat
+}
+
 fn write_node_stat_data(
     session: &mut TheaterSession,
     message_id: Option<i64>,
@@ -301,16 +352,25 @@ fn build_scope_envelope(
         )
         .unwrap_or_else(|_| json!({})),
         VariableScope::Message => {
-            json!({ "stat_data": active_branch_stat_data(session, message_id) })
+            let (char_name, user_name) = resolve_session_char_and_user_names(catalog, session);
+            json!({
+                "stat_data": active_branch_stat_data_expanded(
+                    session,
+                    message_id,
+                    &char_name,
+                    &user_name,
+                )
+            })
         }
         VariableScope::Chat => {
+            let (char_name, user_name) = resolve_session_char_and_user_names(catalog, session);
             let mut map = serde_json::Map::new();
             for (k, v) in &session.variables {
                 map.insert(k.clone(), Value::String(v.clone()));
             }
             map.insert(
                 "stat_data".into(),
-                active_branch_stat_data(session, message_id),
+                active_branch_stat_data_expanded(session, message_id, &char_name, &user_name),
             );
             Value::Object(map)
         }
@@ -318,7 +378,7 @@ fn build_scope_envelope(
 }
 
 fn format_floor_messages(session: &TheaterSession, char_name: &str, persona_name: &str) -> Vec<Value> {
-    let fallback_stat = active_branch_stat_data(session, None);
+    let fallback_stat = active_branch_stat_data_expanded(session, None, char_name, persona_name);
     session
         .turns
         .iter()
@@ -338,10 +398,17 @@ fn format_floor_messages(session: &TheaterSession, char_name: &str, persona_name
                 })
             };
             let hidden = session.hidden_turn_ids.iter().any(|id| id == &turn.id);
-            let stat = turn
-                .stat_data
-                .clone()
-                .unwrap_or_else(|| fallback_stat.clone());
+            let stat = match turn.stat_data.clone() {
+                Some(mut sd) => {
+                    crate::service::performance::expand_stat_data_macros(
+                        &mut sd,
+                        char_name,
+                        persona_name,
+                    );
+                    sd
+                }
+                None => fallback_stat.clone(),
+            };
             json!({
                 "message_id": idx,
                 "turn_id": turn.id,
@@ -1050,7 +1117,11 @@ impl TheaterManager {
                                 let sd = catalog
                                     .sessions
                                     .get_hot(session_id)
-                                    .map(|s| active_branch_stat_data(s, op.message_id))
+                                    .map(|s| {
+                                        let (cn, un) =
+                                            resolve_session_char_and_user_names(&catalog, s);
+                                        active_branch_stat_data_expanded(s, op.message_id, &cn, &un)
+                                    })
                                     .unwrap_or_else(|| json!({}));
                                 sd.get(key).map(value_to_scalar_string).unwrap_or_default()
                             }
@@ -1238,7 +1309,9 @@ impl TheaterManager {
             .get(&session_clone.card_id)
             .cloned()
             .unwrap_or_default();
-        let active_stat = active_branch_stat_data(&session_clone, None);
+        let (char_name, user_name) = resolve_session_char_and_user_names(&catalog, &session_clone);
+        let active_stat =
+            active_branch_stat_data_expanded(&session_clone, None, &char_name, &user_name);
         drop(catalog);
 
         if mutated {
@@ -1344,9 +1417,12 @@ impl TheaterManager {
                                     .filter(|s| !s.trim().is_empty())
                             };
                             if let Some(raw_greeting) = raw_greeting_opt {
-                                let init_stat = crate::service::performance::extract_init_stat_data(
-                                    &card.lorebook,
-                                );
+                                let init_stat =
+                                    crate::service::performance::extract_init_stat_data_with_macros(
+                                        &card.lorebook,
+                                        &card.name,
+                                        &persona_name,
+                                    );
                                 let mut init_local_vars = BTreeMap::new();
                                 let prev_globals = catalog.global_vars.clone();
                                 let sid_str = session_id.to_string();
@@ -1829,7 +1905,11 @@ impl TheaterManager {
                                 .collect();
 
                             let init_stat =
-                                crate::service::performance::extract_init_stat_data(&card.lorebook);
+                                crate::service::performance::extract_init_stat_data_with_macros(
+                                    &card.lorebook,
+                                    &card.name,
+                                    &persona_name,
+                                );
                             let mut init_local_vars = BTreeMap::new();
                             let prev_globals = catalog.global_vars.clone();
                             let (expanded, cleaned, speech) =
@@ -5762,6 +5842,160 @@ mod tests {
             Some(crate::runtime::theater::PERSONA_CARD_NATIVE_ID)
         );
         assert_eq!(pref.user_name_override.as_deref(), Some("小林"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn initvar_and_legacy_persisted_stat_data_expand_user_and_char_macros_in_session_prompt_and_bridge() {
+        use crate::domain::stage::{
+            CharacterCard, CharacterVisualKind, LorebookEntry, MemoryScope, UserPersona,
+        };
+        use crate::infra::database::sqlite_memory::SqliteMemoryRepository;
+        use crate::infra::database::MemoryRepo;
+        use crate::infra::embedding::local_e5::LocalE5Embedder;
+        use crate::infra::loader::config::RuntimeConfig;
+        use crate::runtime::theater::TheaterManager;
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_stat_macro_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+
+        let persona = UserPersona {
+            id: "persona_macro_user".into(),
+            name: "沈舟".into(),
+            description: "测试玩家".into(),
+            avatar_path: None,
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let saved_p = mgr.save_persona(persona).unwrap();
+        mgr.set_default_persona(&saved_p.id).unwrap();
+
+        let card = CharacterCard {
+            id: "card_initvar_macro".into(),
+            name: "林晚".into(),
+            description: "茶楼主事人。状态：{{get_message_variable::stat_data.基本信息.玩家姓名.0}} / {{get_message_variable::stat_data.基本信息.同伴}}".into(),
+            first_mes: "欢迎来到茶楼，{{user}}。".into(),
+            visual_kind: CharacterVisualKind::CardAvatar,
+            memory_scope: MemoryScope::Isolated,
+            lorebook: vec![LorebookEntry {
+                id: "lb_initvar".into(),
+                name: "[InitVar] 状态初始化".into(),
+                keys: Vec::new(),
+                secondary_keys: Vec::new(),
+                content: r#"{"stat_data":{"基本信息":{"玩家姓名":["{{user}}","玩家"],"同伴":"<char>"}}}"#
+                    .into(),
+                priority: 10,
+                order: 100,
+                position: crate::domain::stage::LorebookPosition::BeforeChar,
+                depth: 2,
+                role: crate::domain::stage::PromptRole::System,
+                enabled: false,
+                constant: false,
+                selective: false,
+                use_regex: false,
+                recursive: false,
+                prevent_recursion: false,
+                case_sensitive: false,
+                match_whole_words: false,
+                scan_depth: None,
+                selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+                exclude_recursion: false,
+                sticky: None,
+                cooldown: None,
+                delay: None,
+                use_probability: false,
+                probability: 100,
+                group: String::new(),
+                group_weight: 100,
+                outlet_name: None,
+                delay_until_recursion: None,
+                extensions: None,
+            }],
+            ..Default::default()
+        };
+        mgr.save_authored_card(card, None).unwrap();
+
+        // 1. Newly initialized session expands `[InitVar]` macros immediately.
+        let session = mgr
+            .create_session("card_initvar_macro", None, None)
+            .unwrap();
+        let leaf_stat = session
+            .story_nodes
+            .first()
+            .and_then(|n| n.stat_data.as_ref())
+            .expect("init stat_data persisted");
+        assert_eq!(leaf_stat["基本信息"]["玩家姓名"][0], json!("沈舟"));
+        assert_eq!(leaf_stat["基本信息"]["同伴"], json!("林晚"));
+
+        // 2. Legacy persisted session still containing literal `{{user}}`/`<char>` self-heals
+        //    on BOTH prompt assembly AND TavernBridge `getVariables` reads without restarting.
+        {
+            let mut s = mgr.get_session(&session.id).unwrap();
+            let legacy_stat = json!({
+                "基本信息": {
+                    "玩家姓名": ["{{user}}", "旧存档字段"],
+                    "同伴": "<char>"
+                }
+            });
+            s.story_nodes[0].stat_data = Some(legacy_stat.clone());
+            s.story_nodes[0].stage_turn.stat_data = Some(legacy_stat);
+            s.rebuild_active_turns();
+            let _ = mgr.delete_session(&s.id);
+            mgr.merge_and_save_sync_session(s).unwrap();
+        }
+
+        let repo: Arc<dyn MemoryRepo> =
+            Arc::new(SqliteMemoryRepository::open_in_memory().unwrap());
+        let trace = mgr
+            .preview_prompt(
+                &session.id,
+                "你好",
+                &RuntimeConfig::default(),
+                LocalE5Embedder::new(),
+                &repo,
+            )
+            .await
+            .unwrap();
+        let combined_prompt = trace
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            combined_prompt.contains("状态：沈舟 / 林晚"),
+            "prompt assembly must self-heal legacy {{user}}/<char> in stat_data, got: {combined_prompt}"
+        );
+
+        let res = mgr
+            .bridge_variables_batch(
+                &session.id,
+                vec![VariableBatchOp {
+                    op: "get".into(),
+                    scope: Some("message".into()),
+                    message_id: Some(0),
+                    key: None,
+                    value: None,
+                    vars: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            res["results"][0]["stat_data"]["基本信息"]["玩家姓名"][0],
+            json!("沈舟")
+        );
+        assert_eq!(
+            res["results"][0]["stat_data"]["基本信息"]["同伴"],
+            json!("林晚")
+        );
+        assert_eq!(
+            res["activeStatData"]["基本信息"]["玩家姓名"][0],
+            json!("沈舟")
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

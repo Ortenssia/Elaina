@@ -408,6 +408,101 @@ function formatMvuCbsMacroValue(rawVal: unknown): string | undefined {
   }
 }
 
+const STAT_DATA_MACRO_USER_RE = /(?:\{\{\s*user\s*\}\}|<\s*user\s*>)/gi;
+const STAT_DATA_MACRO_CHAR_RE = /(?:\{\{\s*char\s*\}\}|<\s*char\s*>)/gi;
+
+function expandStatMacroString(
+  raw: string,
+  trimmedChar: string,
+  trimmedUser: string,
+): string {
+  if (!raw || (!raw.includes("{{") && !raw.includes("<"))) return raw;
+  let out = raw;
+  if (trimmedUser) {
+    out = out.replace(STAT_DATA_MACRO_USER_RE, trimmedUser);
+  }
+  if (trimmedChar) {
+    out = out.replace(STAT_DATA_MACRO_CHAR_RE, trimmedChar);
+  }
+  return out;
+}
+
+function expandStatValueRecursive(
+  val: unknown,
+  trimmedChar: string,
+  trimmedUser: string,
+  depth: number,
+): unknown {
+  if (depth > 24 || val === null || val === undefined) return val;
+  if (typeof val === "string") {
+    return expandStatMacroString(val, trimmedChar, trimmedUser);
+  }
+  if (Array.isArray(val)) {
+    let changed = false;
+    let out: unknown[] | null = null;
+    for (let i = 0; i < val.length; i++) {
+      const orig = val[i];
+      const next = expandStatValueRecursive(orig, trimmedChar, trimmedUser, depth + 1);
+      if (next !== orig && !changed) {
+        out = val.slice(0, i);
+        changed = true;
+      }
+      if (out) out.push(next);
+    }
+    return out ?? val;
+  }
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    const keys = Object.keys(rec);
+    let changed = false;
+    let out: Record<string, unknown> | null = null;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const origV = rec[k];
+      const nextK = expandStatMacroString(k, trimmedChar, trimmedUser);
+      const nextV = expandStatValueRecursive(origV, trimmedChar, trimmedUser, depth + 1);
+      if ((nextK !== k || nextV !== origV) && !changed) {
+        out = {};
+        for (let j = 0; j < i; j++) {
+          const pk = keys[j];
+          out[pk] = rec[pk];
+        }
+        changed = true;
+      }
+      if (out) {
+        out[nextK] = nextV;
+      }
+    }
+    return out ?? rec;
+  }
+  return val;
+}
+
+/**
+ * Non-destructively expands case-insensitive `{{user}}` / `<user>` and `{{char}}` / `<char>`
+ * macros inside MVU `statData` string values and object keys for read-time self-healing of
+ * legacy saves. Returns the original object reference untouched (zero extra allocation) when
+ * neither name is non-empty or when no string/key contains a matching macro.
+ */
+export function expandStatDataMacroStrings(
+  statData: Record<string, unknown> | null | undefined,
+  charName?: string,
+  userName?: string,
+): Record<string, unknown> | null | undefined {
+  if (!statData || typeof statData !== "object" || Array.isArray(statData)) {
+    return statData;
+  }
+  const trimmedChar = (charName ?? "").trim();
+  const trimmedUser = (userName ?? "").trim();
+  if (!trimmedChar && !trimmedUser) return statData;
+  return expandStatValueRecursive(
+    statData,
+    trimmedChar,
+    trimmedUser,
+    0,
+  ) as Record<string, unknown>;
+}
+
 /**
  * Expands MVU CBS variable macros (`{{format_message_variable::path}}`,
  * `{{get_message_variable::path}}`, and `{{getvar::path}}` when resolving against `statData` /
@@ -419,10 +514,14 @@ function formatMvuCbsMacroValue(rawVal: unknown): string | undefined {
 export function expandMvuCbsMacros(
   text: string,
   statData?: Record<string, unknown> | null,
+  charName?: string,
+  userName?: string,
 ): string {
   if (!text || !text.includes("{{") || !MVU_CBS_MACRO_PROBE_RE.test(text)) {
     return text;
   }
+
+  const effectiveStatData = expandStatDataMacroStrings(statData, charName, userName);
 
   const expandSpan = (span: string): string =>
     span.replace(
@@ -433,7 +532,7 @@ export function expandMvuCbsMacros(
         const path = (parts[0] ?? "").trim();
         const hasFallback = parts.length > 1;
         const fallback = hasFallback ? parts.slice(1).join("::") : "";
-        const resolved = resolveMvuStatPath(statData, path);
+        const resolved = resolveMvuStatPath(effectiveStatData, path);
         const formatted = formatMvuCbsMacroValue(resolved);
         if (formatted !== undefined) {
           return formatted;
@@ -594,7 +693,7 @@ export function formatDisplayRegexCallbackArgs(
   };
 
   if (!/<script\b/i.test(normalizedReplace)) {
-    return expandMvuCbsMacros(expandSpan(normalizedReplace, false), statData);
+    return expandMvuCbsMacros(expandSpan(normalizedReplace, false), statData, charName, userName);
   }
 
   const scriptSpanRe = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
@@ -611,7 +710,7 @@ export function formatDisplayRegexCallbackArgs(
   if (cursor < normalizedReplace.length) {
     out += expandSpan(normalizedReplace.slice(cursor), false);
   }
-  return expandMvuCbsMacros(out, statData);
+  return expandMvuCbsMacros(out, statData, charName, userName);
 }
 
 /**
@@ -1725,9 +1824,13 @@ export function runTheaterDisplayRegexScripts(
   const statusWidgets: CapturedTheaterHtmlWidget[] = [];
   const sharedStyles: string[] = [];
 
+  const charName = options?.macroNames?.charName ?? options?.charName;
+  const userName = options?.macroNames?.userName ?? options?.userName;
+  const effectiveStatData = expandStatDataMacroStrings(options?.statData, charName, userName);
+
   if (!scripts || scripts.length === 0) {
     return {
-      text: expandMvuCbsMacros(text ?? "", options?.statData),
+      text: expandMvuCbsMacros(text ?? "", effectiveStatData, charName, userName),
       inlineWidgets,
       consumedInlineSlots,
       statusWidgets,
@@ -1736,15 +1839,13 @@ export function runTheaterDisplayRegexScripts(
   }
 
   const widgetPolicy = options?.widgetPolicy ?? "strip";
-  const charName = options?.macroNames?.charName ?? options?.charName;
-  const userName = options?.macroNames?.userName ?? options?.userName;
   const floorDepth =
     typeof options?.floorDepth === "number" &&
     Number.isFinite(options.floorDepth) &&
     options.floorDepth >= 0
       ? Math.floor(options.floorDepth)
       : 0;
-  const hasStatData = Boolean(options?.statData && Object.keys(options.statData).length > 0);
+  const hasStatData = Boolean(effectiveStatData && Object.keys(effectiveStatData).length > 0);
   const normalizeStatic = options?.normalizeStaticLightHtml ?? normalizeStaticLightHtmlFragment;
 
   let working = text ?? "";
@@ -1817,7 +1918,7 @@ export function runTheaterDisplayRegexScripts(
                 script.trimStrings,
                 charName,
                 userName,
-                options?.statData,
+                effectiveStatData,
               ),
             );
           } else if (staticCardBodyTemplate) {
@@ -1828,7 +1929,7 @@ export function runTheaterDisplayRegexScripts(
                 script.trimStrings,
                 charName,
                 userName,
-                options?.statData,
+                effectiveStatData,
               );
               const plain = htmlToPlainTextForGrimoireStrip(rendered);
               return plain ? `\n\n${plain}\n\n` : "";
@@ -1844,7 +1945,7 @@ export function runTheaterDisplayRegexScripts(
               script.trimStrings,
               charName,
               userName,
-              options?.statData,
+              effectiveStatData,
             ),
           );
         }
@@ -1886,7 +1987,7 @@ export function runTheaterDisplayRegexScripts(
                 script.trimStrings,
                 charName,
                 userName,
-                options?.statData,
+                effectiveStatData,
               ),
             );
           } else {
@@ -2003,7 +2104,7 @@ export function runTheaterDisplayRegexScripts(
                       script.trimStrings,
                       charName,
                       userName,
-                      options?.statData,
+                      effectiveStatData,
                     );
                     const cleaned = isWidget ? unwrapHtmlCodeFence(replaced) : replaced;
                     innerMatches += 1;
@@ -2149,7 +2250,7 @@ export function runTheaterDisplayRegexScripts(
                 script.trimStrings,
                 charName,
                 userName,
-                options?.statData,
+                effectiveStatData,
               )
             : "";
           // For status regexes whose replacement has no capture backrefs (`$1`/`$&`/`{{match}}`),
@@ -2164,7 +2265,7 @@ export function runTheaterDisplayRegexScripts(
             script.trimStrings,
             charName,
             userName,
-            options?.statData,
+            effectiveStatData,
           );
           const rawCleanedHtml = unwrapHtmlCodeFence(replacedFragment);
           matchedCount += 1;
@@ -2230,7 +2331,7 @@ export function runTheaterDisplayRegexScripts(
             script.trimStrings,
             charName,
             userName,
-            options?.statData,
+            effectiveStatData,
           );
           const cleanedHtml = unwrapHtmlCodeFence(synthetic);
           if (cleanedHtml) {
@@ -2261,7 +2362,7 @@ export function runTheaterDisplayRegexScripts(
           script.trimStrings,
           charName,
           userName,
-          options?.statData,
+          effectiveStatData,
         ),
       );
     } catch {
@@ -2270,7 +2371,7 @@ export function runTheaterDisplayRegexScripts(
   }
 
   return {
-    text: expandMvuCbsMacros(working, options?.statData),
+    text: expandMvuCbsMacros(working, effectiveStatData, charName, userName),
     inlineWidgets,
     consumedInlineSlots,
     statusWidgets: dedupeStatusWidgets(statusWidgets),

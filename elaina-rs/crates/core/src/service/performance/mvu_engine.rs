@@ -40,6 +40,91 @@ pub fn extract_init_stat_data(lorebook: &[LorebookEntry]) -> Option<Value> {
     None
 }
 
+fn expand_stat_macro_str(s: &str, char_name: &str, user_name: &str) -> Option<String> {
+    if !s.contains("{{") && !s.contains('<') {
+        return None;
+    }
+    static USER_MACRO_RE: OnceLock<Regex> = OnceLock::new();
+    static CHAR_MACRO_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut current: Option<String> = None;
+    if !user_name.is_empty() {
+        let re = USER_MACRO_RE.get_or_init(|| {
+            Regex::new(r"(?i)\{\{user\}\}|<user>").expect("valid user macro regex")
+        });
+        let src = current.as_deref().unwrap_or(s);
+        if re.is_match(src) {
+            current = Some(re.replace_all(src, regex::NoExpand(user_name)).into_owned());
+        }
+    }
+    if !char_name.is_empty() {
+        let re = CHAR_MACRO_RE.get_or_init(|| {
+            Regex::new(r"(?i)\{\{char\}\}|<char>").expect("valid char macro regex")
+        });
+        let src = current.as_deref().unwrap_or(s);
+        if re.is_match(src) {
+            current = Some(re.replace_all(src, regex::NoExpand(char_name)).into_owned());
+        }
+    }
+    current
+}
+
+/// Recursively expand case-insensitive `{{user}}` / `<user>` and `{{char}}` / `<char>` macros
+/// inside `Value::String` leaves and `Value::Object` keys of an MVU `stat_data` JSON tree.
+///
+/// Zero-allocation fast-path on strings containing neither `{{` nor `<`, and no-op when both
+/// `char_name` and `user_name` are blank.
+pub fn expand_stat_data_macros(val: &mut Value, char_name: &str, user_name: &str) {
+    let char_trimmed = char_name.trim();
+    let user_trimmed = user_name.trim();
+    if char_trimmed.is_empty() && user_trimmed.is_empty() {
+        return;
+    }
+    match val {
+        Value::String(s) => {
+            if let Some(expanded) = expand_stat_macro_str(s, char_trimmed, user_trimmed) {
+                *s = expanded;
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                expand_stat_data_macros(item, char_trimmed, user_trimmed);
+            }
+        }
+        Value::Object(map) => {
+            let needs_key_rewrite = map
+                .keys()
+                .any(|k| expand_stat_macro_str(k, char_trimmed, user_trimmed).is_some());
+            if needs_key_rewrite {
+                let old_map = std::mem::take(map);
+                for (k, mut v) in old_map {
+                    expand_stat_data_macros(&mut v, char_trimmed, user_trimmed);
+                    let next_key =
+                        expand_stat_macro_str(&k, char_trimmed, user_trimmed).unwrap_or(k);
+                    map.insert(next_key, v);
+                }
+            } else {
+                for v in map.values_mut() {
+                    expand_stat_data_macros(v, char_trimmed, user_trimmed);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extract initial `stat_data` from `[InitVar]` lorebook entries and expand `{{user}}`/`<user>`
+/// and `{{char}}`/`<char>` macros using the active card and user persona names.
+pub fn extract_init_stat_data_with_macros(
+    lorebook: &[LorebookEntry],
+    char_name: &str,
+    user_name: &str,
+) -> Option<Value> {
+    let mut val = extract_init_stat_data(lorebook)?;
+    expand_stat_data_macros(&mut val, char_name, user_name);
+    Some(val)
+}
+
 fn unwrap_stat_data_root(val: Value) -> Value {
     if let Value::Object(mut map) = val {
         if map.len() == 1 {
@@ -1716,5 +1801,82 @@ _.insert('旅伴.日志', `与她同行, 经过石桥`);
             get_stat_data_path(&res.updated_stat_data, "旅伴.日志.0"),
             Some(&Value::String("与她同行, 经过石桥".into()))
         );
+    }
+
+    #[test]
+    fn extract_init_stat_data_with_macros_expands_nested_user_and_char_case_insensitively() {
+        let lorebook = vec![LorebookEntry {
+            id: "initvar_1".into(),
+            name: "[InitVar] 初始化变量".into(),
+            keys: Vec::new(),
+            secondary_keys: Vec::new(),
+            content: r#"```json
+{
+  "stat_data": {
+    "基本信息": {
+      "玩家姓名": ["{{user}}", "主角名字"],
+      "同伴": "<CHAR>",
+      "关系备注": "{{USER}}与{{Char}}在<user>的庄园初遇"
+    },
+    "{{char}}的秘密": {
+      "好感": 10,
+      "纯文本": "无宏字段"
+    }
+  }
+}
+```"#
+            .into(),
+            priority: 10,
+            order: 100,
+            position: crate::domain::stage::LorebookPosition::BeforeChar,
+            depth: 2,
+            role: crate::domain::stage::PromptRole::System,
+            enabled: false,
+            constant: false,
+            selective: false,
+            use_regex: false,
+            recursive: false,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth: None,
+            selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
+            extensions: None,
+        }];
+
+        let expanded = extract_init_stat_data_with_macros(&lorebook, "伊蕾娜", "旅人$1")
+            .expect("init stat data extracted");
+        assert_eq!(expanded["基本信息"]["玩家姓名"][0], serde_json::json!("旅人$1"));
+        assert_eq!(expanded["基本信息"]["玩家姓名"][1], serde_json::json!("主角名字"));
+        assert_eq!(expanded["基本信息"]["同伴"], serde_json::json!("伊蕾娜"));
+        assert_eq!(
+            expanded["基本信息"]["关系备注"],
+            serde_json::json!("旅人$1与伊蕾娜在旅人$1的庄园初遇")
+        );
+        assert_eq!(expanded["伊蕾娜的秘密"]["好感"], serde_json::json!(10));
+        assert_eq!(expanded["伊蕾娜的秘密"]["纯文本"], serde_json::json!("无宏字段"));
+
+        // Empty names or macro-free values remain untouched no-ops.
+        let mut raw = serde_json::json!({
+            "基本信息": { "玩家姓名": ["{{user}}", "描述"], "普通": "clean" }
+        });
+        let snapshot = raw.clone();
+        expand_stat_data_macros(&mut raw, "", "   ");
+        assert_eq!(raw, snapshot);
+
+        let mut clean = serde_json::json!({ "普通": "无宏文本", "数值": 42 });
+        let clean_snap = clean.clone();
+        expand_stat_data_macros(&mut clean, "伊蕾娜", "旅人");
+        assert_eq!(clean, clean_snap);
     }
 }
