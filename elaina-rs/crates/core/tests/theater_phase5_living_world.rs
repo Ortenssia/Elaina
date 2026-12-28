@@ -2226,3 +2226,109 @@ async fn p0_tail_fix_unconsumed_outlet_update_variable_does_not_trigger_mvu_drif
         "consumed Outlet <UpdateVariable> entry SHOULD trigger maybe_build_mvu_drift_reminder when latest turn drifted"
     );
 }
+
+#[tokio::test]
+async fn phase51_play_mode_inheritance_budget_tiers_and_inspector_runtime_status() {
+    let ws = TempWorkspaceGuard::new("phase51_play_mode_runtime");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let debt_entry = make_lore(
+        "lore_debt_1",
+        "债务规则",
+        &["酒庄"],
+        "银行每月十五日核查30万G遗留到期债务。",
+        LorebookPosition::AfterChar,
+        None,
+    );
+    let card = mgr
+        .save_authored_card(
+            make_card(
+                "card_phase51_manor",
+                "庄园测试卡",
+                "中世纪酒庄背景",
+                "静谧账房。",
+                vec![debt_entry],
+            ),
+            None,
+        )
+        .expect("save phase51 card");
+
+    // 1. Existing session starts in Original mode with Standard budget.
+    let existing = mgr
+        .create_session(&card.id, Some("既有存档"), None)
+        .expect("create existing session");
+    assert_eq!(existing.play_mode, elaina_core::domain::stage::TheaterPlayMode::Original);
+    assert_eq!(existing.budget_tier, elaina_core::domain::stage::TheaterBudgetTier::Standard);
+    assert!(!existing.world_inference_enabled);
+
+    // 2. Switch a second session to Immersive mode -> enables world & 4-part consciousness (cycle 4)
+    //    and persists per-card inheritance without mutating `existing`.
+    let active = mgr
+        .create_session(&card.id, Some("新开体验"), None)
+        .expect("create second session");
+    let updated = mgr
+        .update_session_play_mode_and_budget(
+            &active.id,
+            Some(elaina_core::domain::stage::TheaterPlayMode::Immersive),
+            None,
+        )
+        .expect("switch to immersive");
+    assert_eq!(updated.play_mode, elaina_core::domain::stage::TheaterPlayMode::Immersive);
+    assert_eq!(updated.budget_tier, elaina_core::domain::stage::TheaterBudgetTier::Standard);
+    assert!(updated.world_inference_enabled);
+    assert!(updated.persona_analyzer_enabled);
+    assert_eq!(
+        updated
+            .persona_analyzer_config
+            .as_ref()
+            .and_then(|c| c.template_id.as_deref()),
+        Some("living_mind_four")
+    );
+    assert_eq!(
+        updated.persona_analyzer_config.as_ref().map(|c| c.cycle_length),
+        Some(4)
+    );
+
+    // Existing session MUST remain untouched!
+    let existing_after = mgr.get_session(&existing.id).expect("reload existing");
+    assert_eq!(existing_after.play_mode, elaina_core::domain::stage::TheaterPlayMode::Original);
+    assert!(!existing_after.world_inference_enabled);
+
+    // 3. A brand-new session on the same card automatically inherits Immersive + Standard!
+    let inherited = mgr
+        .create_session(&card.id, Some("继承新档"), None)
+        .expect("create inherited session");
+    assert_eq!(inherited.play_mode, elaina_core::domain::stage::TheaterPlayMode::Immersive);
+    assert_eq!(inherited.budget_tier, elaina_core::domain::stage::TheaterBudgetTier::Standard);
+    assert!(inherited.world_inference_enabled);
+    assert!(inherited.persona_analyzer_enabled);
+
+    // 4. `preview_prompt` populates `trace.runtime_status` and `trace.output_reserve_tokens`.
+    let trace = mgr
+        .preview_prompt(&inherited.id, "今天账房情况如何？", &config, local_e5, &repo)
+        .await
+        .expect("preview prompt with runtime_status");
+    let rs = trace
+        .runtime_status
+        .as_ref()
+        .expect("runtime_status must be populated");
+    assert_eq!(rs.play_mode, elaina_core::domain::stage::TheaterPlayMode::Immersive);
+    assert_eq!(rs.budget_tier, elaina_core::domain::stage::TheaterBudgetTier::Standard);
+    assert!(rs.world_enabled);
+    assert!(rs.consciousness_enabled);
+    assert_eq!(rs.consciousness_cycle, 4);
+    assert_eq!(rs.extra_model_calls, 0);
+    assert!(rs.context_budget_tokens >= 64_000);
+    assert!(rs.output_reserve_tokens >= 1_024);
+
+    // 5. `get_card_world_laws_with_options` returns zero-cost distillation preview.
+    let laws_payload = mgr
+        .get_card_world_laws_with_options(&card.id, Some(&inherited.id), None)
+        .expect("get_card_world_laws_with_options");
+    assert_eq!(laws_payload["preview"]["eligibleEntryCount"].as_u64(), Some(1));
+    assert_eq!(laws_payload["preview"]["includedEntryCount"].as_u64(), Some(1));
+    assert_eq!(laws_payload["preview"]["coveragePct"].as_u64(), Some(100));
+}

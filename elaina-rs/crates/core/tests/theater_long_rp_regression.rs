@@ -3641,9 +3641,13 @@ async fn consciousness_a1_t01_sectioned_lore_grounding_preserves_traits_and_red_
     let four_req = flatten_request_messages(&server.captured()[1]);
     let four_lore = extract_markdown_section(&four_req, "### 角色与世界书设定");
     let four_lore_chars = four_lore.chars().count();
+    let standard_lore_cap =
+        (elaina_core::domain::stage::TheaterBudgetTier::Standard.profile().consciousness_lore_tokens
+            * 3)
+            / 2;
     assert!(
-        four_lore_chars > 0 && four_lore_chars <= 9_600,
-        "4-actor grounding context MUST stay within <= 9,600 Unicode chars, got {four_lore_chars}"
+        four_lore_chars > 0 && four_lore_chars <= standard_lore_cap,
+        "4-actor grounding context MUST stay within Standard tier budget (<= {standard_lore_cap} Unicode chars), got {four_lore_chars}"
     );
     let represented_actors = [
         ("林霜", "TRAIT_林霜", "REDLINE_林霜"),

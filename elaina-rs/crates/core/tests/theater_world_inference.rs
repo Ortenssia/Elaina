@@ -1805,9 +1805,9 @@ async fn runtime_w2a_zero_history_eviction_d2_isolation_and_worldinfo_exclusion(
         .save_authored_card(make_synth_archive_card("card_wi_budget", "史官艾琳"), None)
         .expect("save archive card");
 
-    // Verify <= 8 rules/card cap via `set_card_world_rules` + catalog snapshot export!
+    // Verify <= WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD cap via `set_card_world_rules` + catalog snapshot export!
     let mut ten_rules = vec![build_archive_war_rule()];
-    for i in 1..10 {
+    for i in 1..(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD + 4) {
         let mut r = build_archive_war_rule();
         r.id = format!("s2_extra_rule_{i:02}");
         r.title = format!("附加规则{i:02}");

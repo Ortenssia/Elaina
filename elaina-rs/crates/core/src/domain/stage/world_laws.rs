@@ -17,24 +17,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::budget::{estimate_domain_tokens, TheaterBudgetTier, TheaterTokenBudgetProfile};
 use super::character::{CharacterCard, LorebookEntry};
 use super::world_inference::{
     estimate_world_cue_tokens, WorldAudienceScope, WorldCuratedPremise, WorldCuratedRule,
     WorldCuratedRuleScope, WORLD_INFERENCE_MAX_CUE_CHARS, WORLD_INFERENCE_MAX_CUE_TOKENS,
 };
 
-pub const WORLD_LAWS_SCHEMA_VERSION: u32 = 1;
-pub const WORLD_LAWS_MAX_PER_CARD: usize = 6;
+pub const WORLD_LAWS_SCHEMA_VERSION: u32 = 2;
+pub const WORLD_LAWS_MAX_PER_CARD: usize = 12;
 
 const WORLD_LAWS_MAX_KEYWORDS: usize = 8;
 const WORLD_LAWS_MAX_SOURCE_IDS: usize = 6;
-const WORLD_LAWS_MAX_TITLE_CHARS: usize = 48;
-const WORLD_LAWS_MAX_PREMISE_CHARS: usize = 160;
-const WORLD_LAWS_MAX_CONSEQUENCE_CHARS: usize = 140;
+const WORLD_LAWS_MAX_TITLE_CHARS: usize = 56;
+const WORLD_LAWS_MAX_PREMISE_CHARS: usize = 220;
+const WORLD_LAWS_MAX_CONSEQUENCE_CHARS: usize = 360;
 const WORLD_LAWS_MAX_KEYWORD_CHARS: usize = 32;
-const WORLD_LAWS_CURATED_CONSEQUENCE_MAX_CHARS: usize = 110;
-const WORLD_LAWS_DISTILL_MAX_CARD_CHARS: usize = 4_000;
-const WORLD_LAWS_DISTILL_MAX_LORE_CHARS: usize = 10_000;
+const WORLD_LAWS_CURATED_CONSEQUENCE_MAX_CHARS: usize = 360;
 
 const PRIVATE_SECRECY_MARKERS_ZH: &[&str] = &[
     "暗中",
@@ -87,6 +86,21 @@ pub struct WorldLawItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorldLawsDistillationPreview {
+    pub budget_tier: TheaterBudgetTier,
+    pub eligible_entry_count: usize,
+    pub included_entry_count: usize,
+    pub skipped_noise_count: usize,
+    pub estimated_input_tokens: usize,
+    pub budget_tokens: usize,
+    pub output_max_tokens: u32,
+    pub target_laws_min: usize,
+    pub target_laws_max: usize,
+    pub coverage_pct: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TheaterCardWorldLawsCache {
     #[serde(default = "default_world_laws_schema_version")]
     pub schema_version: u32,
@@ -97,6 +111,12 @@ pub struct TheaterCardWorldLawsCache {
     pub model_used: Option<String>,
     #[serde(default)]
     pub laws: Vec<WorldLawItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eligible_entry_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included_entry_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_input_tokens: Option<usize>,
 }
 
 fn hash_str_field(hasher: &mut Sha256, tag: &str, value: &str) {
@@ -316,29 +336,215 @@ pub fn sanitize_world_law_items(items: Vec<WorldLawItem>) -> Vec<WorldLawItem> {
     out
 }
 
-/// Build the cross-genre sidecar distillation prompt messages for extracting 3–6
-/// structural World Laws grounded strictly in the provided card & eligible lorebook snippets.
-pub fn build_world_laws_distillation_messages(
+fn strip_tag_block_case_insensitive(input: &str, tag: &str) -> String {
+    let mut out = input.to_string();
+    let open_pat = format!("<{}", tag.to_ascii_lowercase());
+    let close_pat = format!("</{}>", tag.to_ascii_lowercase());
+    loop {
+        let lower = out.to_ascii_lowercase();
+        let Some(start) = lower.find(&open_pat) else {
+            break;
+        };
+        let after_open = start + open_pat.len();
+        if let Some(next_ch) = lower[after_open..].chars().next() {
+            if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '-' {
+                break;
+            }
+        }
+        if let Some(rel_close) = lower[after_open..].find(&close_pat) {
+            let end = after_open + rel_close + close_pat.len();
+            out.replace_range(start..end, "\n");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
+}
+
+/// Remove HTML/CSS/JS/MVU-protocol noise while keeping natural-language world lore intact.
+pub fn clean_text_for_world_laws(raw: &str) -> String {
+    let mut text = raw.to_string();
+    for tag in ["script", "style", "svg", "updatevariable", "statusplaceholderimpl", "openingplaceholder"] {
+        text = strip_tag_block_case_insensitive(&text, tag);
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '<' {
+            let mut lookahead = chars.clone();
+            let first = lookahead.next();
+            let looks_like_tag = matches!(first, Some(c) if c.is_ascii_alphabetic() || c == '/' || c == '!');
+            if looks_like_tag {
+                let mut closed = false;
+                let mut consumed = 0usize;
+                for c2 in lookahead {
+                    consumed += 1;
+                    if c2 == '>' {
+                        closed = true;
+                        break;
+                    }
+                    if consumed > 260 {
+                        break;
+                    }
+                }
+                if closed {
+                    for _ in 0..=consumed {
+                        chars.next();
+                    }
+                    plain.push(' ');
+                    continue;
+                }
+            }
+        }
+        plain.push(ch);
+    }
+
+    let mut lines: Vec<&str> = Vec::new();
+    for line in plain.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("```")
+            || trimmed.starts_with("<!DOCTYPE")
+            || trimmed.starts_with("@media ")
+            || trimmed.starts_with("@keyframes ")
+        {
+            continue;
+        }
+        lines.push(trimmed);
+    }
+    lines.join("\n")
+}
+
+fn is_world_laws_ui_or_protocol_noise(title: &str, raw_content: &str) -> bool {
+    let title_lc = title.trim().to_ascii_lowercase();
+    const NOISE_TITLE_TOKENS: &[&str] = &[
+        "输出格式",
+        "输出协议",
+        "变量输出",
+        "变量更新",
+        "状态栏界面",
+        "前端美化",
+        "开局表单",
+        "格式规范",
+        "mvu_update",
+        "updatevariable",
+    ];
+    if NOISE_TITLE_TOKENS.iter().any(|t| title_lc.contains(t)) {
+        return true;
+    }
+    let cleaned = clean_text_for_world_laws(raw_content);
+    cleaned.chars().count() < 12
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoreTopicBucket {
+    WorldRules = 0,
+    EconomyContracts = 1,
+    SpaceTime = 2,
+    CharactersRelations = 3,
+    General = 4,
+}
+
+fn classify_lore_topic_bucket(title: &str, content: &str) -> LoreTopicBucket {
+    let probe = format!("{} {}", title, content.chars().take(480).collect::<String>());
+    let lower = probe.to_ascii_lowercase();
+    if [
+        "经济", "银行", "债务", "借款", "利息", "契约", "合同", "租约", "账单", "商会",
+        "贸易", "产权", "收益权", "质押", "展期", "供货", "灵石", "货币", "税", "资金",
+        "预算", "薪资", "debt", "bank", "contract", "economy", "trade", "lease", "tax",
+    ]
+    .iter()
+    .any(|k| probe.contains(k) || lower.contains(k))
+    {
+        return LoreTopicBucket::EconomyContracts;
+    }
+    if [
+        "历法", "日期", "时间", "节日", "祭典", "礼拜", "周日", "每月", "日程", "周期",
+        "地理", "地图", "城", "镇", "区域", "交通", "季节", "作息", "宵禁", "calendar",
+        "festival", "schedule", "geography", "timeline",
+    ]
+    .iter()
+    .any(|k| probe.contains(k) || lower.contains(k))
+    {
+        return LoreTopicBucket::SpaceTime;
+    }
+    if [
+        "法则", "规则", "制度", "世界观", "魔法", "修仙", "境界", "宗门", "门规", "律法",
+        "等级", "禁忌", "种族", "寿命", "社会", "秩序", "机构", "协议", "法术", "系统",
+        "law", "magic", "rule", "institution", "species", "society", "order",
+    ]
+    .iter()
+    .any(|k| probe.contains(k) || lower.contains(k))
+    {
+        return LoreTopicBucket::WorldRules;
+    }
+    if [
+        "人物", "角色", "势力", "家族", "关系", "阵营", "动机", "背景", "档案", "简介",
+        "character", "faction", "family", "relationship", "profile",
+    ]
+    .iter()
+    .any(|k| probe.contains(k) || lower.contains(k))
+    {
+        return LoreTopicBucket::CharactersRelations;
+    }
+    LoreTopicBucket::General
+}
+
+fn clip_to_token_budget(raw: &str, max_tokens: usize) -> String {
+    if max_tokens == 0 {
+        return String::new();
+    }
+    let trimmed = raw.trim();
+    if estimate_domain_tokens(trimmed) <= max_tokens {
+        return trimmed.to_string();
+    }
+    let mut char_cap = ((max_tokens as f64) * 1.4).round() as usize;
+    let total_chars = trimmed.chars().count();
+    char_cap = char_cap.min(total_chars);
+    let mut candidate = clip_plain_chars(trimmed, char_cap);
+    while !candidate.is_empty() && estimate_domain_tokens(&candidate) > max_tokens {
+        let cur = candidate.chars().count();
+        let next = (cur * 4) / 5;
+        if next < 24 {
+            break;
+        }
+        candidate = clip_plain_chars(trimmed, next);
+    }
+    candidate
+}
+
+/// Build the dedicated sidecar prompt messages and coverage preview for distilling
+/// per-card structural World Laws using the active `TheaterTokenBudgetProfile`.
+pub fn build_world_laws_distillation_request_with_budget(
     card: &CharacterCard,
     eligible_lore_snippets: &[(String /* source_id */, String /* title */, String /* content */)],
-) -> Vec<Value> {
-    let system_prompt = r#"你是一名跨题材的「世界基本规律」提炼助手。你的任务是从给定的角色卡设定与世界书条目中，提炼出 3 至 6 条最具解释力的**结构性世界规律（World Laws）**，供后续剧情在零额外调用的前提下作为轻量级逻辑提醒使用。
+    profile: TheaterTokenBudgetProfile,
+) -> (Vec<Value>, WorldLawsDistillationPreview) {
+    let min_laws = profile.world_laws_min;
+    let max_laws = profile.world_laws_max;
+    let max_consequence_hint = profile.world_cue_max_chars.min(240);
+    let system_prompt = format!(
+        r#"你是一名跨题材的「世界基本规律」提炼助手。你的任务是从给定的角色卡设定、开场情境与全部生效世界书条目中，提炼出 {min_laws} 至 {max_laws} 条最具解释力的**结构性世界规律（World Laws）**，供后续剧情在零额外调用的前提下作为逻辑约束与因果提醒使用。
 
 适用题材示例（不限于以下题材，严格依据给定文本提炼，禁止套用与文本无关的刻板设定）：
 - 仙侠/武侠：宗门门规、灵石/丹药消耗与修为境界限制、天劫与誓言反噬、江湖帮派规矩。
 - 现代日常/都市：租约与账单周期、职场/校园作息与考勤制度、邻里与社交礼仪边界、预算与交通限制。
-- 奇幻/西幻：魔法代价与施法媒介、长生种与短生种时间观差异、行会/契约/财产继承制度、季节祭典规矩。
+- 奇幻/西幻：魔法代价与施法媒介、长生种与短生种时间观差异、行会/契约/财产与收益权分离、季节祭典与债务核查规矩。
 - 科幻/赛博：义体维护与能源配给、公司管辖权与信用评级、轨道通讯延迟、AI 协议限制。
 - 历史/架空：等级礼法禁忌、赋税徭役与宵禁时令、驿传通讯周期、商帮垄断规矩。
 
 严格硬性要求：
-1. **绝对忠实原文**：每条规律必须直接立足于下方提供的资料块，禁止凭空编造未出现的设定、人物或事件。
+1. **绝对忠实原文**：每条规律必须直接立足于下方提供的资料块，优先覆盖不同领域的结构性规则（制度、经济/契约/债务、时空/历法、种族/超自然代价、社会关系边界），禁止凭空编造未出现的设定。
 2. **明确出处**：`sourceIds` 必须从下方 `[sourceId]` 标签中逐字复制 1–3 个最相关的来源 ID。
 3. **保密边界（知情隔离）**：若某条规律涉及「暗中 / 秘密 / 私下 / 隐瞒 / 不公开 / 机密」等非公开内幕，必须将 `audience` 设为 `"restricted"`；仅全社会或公众普遍知晓的常理/制度才设为 `"public"`。
-4. **中性克制的后果表述**：`consequencePattern` 必须用简练、客观、不剧透、不强行推动剧情的陈述（不超过 80 个汉字 / 110 字符），描述在该情境下自然产生的影响、限制或常识性后果。
+4. **中性克制的后果表述**：`consequencePattern` 必须用简练、客观、不剧透、不强行推动剧情的陈述（不超过 {max_consequence_hint} 字符），描述在该情境下自然产生的影响、限制或常识性后果。
 5. **精准触发词**：`triggerKeywords` 提供 2–6 个具体名词或场景关键词（避免「今天」「说话」等宽泛词），用于决定何时激活该规律。
 6. **严格 JSON 输出**：只输出一个合法 JSON 对象，不要附加任何解释文字或思维过程。格式如下：
-{"laws":[{"id":"short_snake_id","title":"简短规律名","premise":"世界设定的前提条件","consequencePattern":"触发该前提时的中性常识性后果（<=80字）","triggerKeywords":["关键词1","关键词2"],"audience":"public","sourceIds":["card:xxx","lore:yyy"]}]}"#;
+{{"laws":[{{"id":"short_snake_id","title":"简短规律名","premise":"世界设定的前提条件","consequencePattern":"触发该前提时的中性常识性后果","triggerKeywords":["关键词1","关键词2"],"audience":"public","sourceIds":["card:xxx","lore:yyy"]}}]}}"#
+    );
 
     let card_source_id = if card.id.trim().is_empty() {
         "card:default".to_string()
@@ -351,65 +557,250 @@ pub fn build_world_laws_distillation_messages(
         card_sections.push(format!("角色/世界标题：{}", card.name.trim()));
     }
     if !card.description.trim().is_empty() {
-        card_sections.push(format!("【描述】\n{}", card.description.trim()));
+        let cleaned = clean_text_for_world_laws(&card.description);
+        if !cleaned.is_empty() {
+            card_sections.push(format!("【描述】\n{cleaned}"));
+        }
     }
     if !card.scenario.trim().is_empty() {
-        card_sections.push(format!("【初始情境】\n{}", card.scenario.trim()));
+        let cleaned = clean_text_for_world_laws(&card.scenario);
+        if !cleaned.is_empty() {
+            card_sections.push(format!("【初始情境】\n{cleaned}"));
+        }
     }
     if !card.personality.trim().is_empty() {
-        card_sections.push(format!("【性格/补充设定】\n{}", card.personality.trim()));
+        let cleaned = clean_text_for_world_laws(&card.personality);
+        if !cleaned.is_empty() {
+            card_sections.push(format!("【性格/补充设定】\n{cleaned}"));
+        }
     }
-    let card_body = clip_plain_chars(&card_sections.join("\n\n"), WORLD_LAWS_DISTILL_MAX_CARD_CHARS);
+    if !card.first_mes.trim().is_empty() {
+        let cleaned_opening = clip_plain_chars(
+            &clean_text_for_world_laws(&card.first_mes),
+            profile.world_distill_opening_chars,
+        );
+        if !cleaned_opening.is_empty() {
+            card_sections.push(format!("【开场情境（已清洗）】\n{cleaned_opening}"));
+        }
+    }
+    let card_body = clip_plain_chars(&card_sections.join("\n\n"), profile.world_distill_card_chars);
 
     let mut user_content = String::new();
-    user_content.push_str("请仅基于以下带 `[sourceId]` 标记的设定资料，提炼 3–6 条结构性世界基本规律并按要求输出 JSON。\n\n");
+    let _ = writeln!(
+        user_content,
+        "请仅基于以下带 `[sourceId]` 标记的设定资料，提炼 {min_laws}–{max_laws} 条结构性世界基本规律并按要求输出 JSON。\n"
+    );
     if !card_body.is_empty() {
         let _ = writeln!(user_content, "[{card_source_id}] 角色卡核心设定");
         user_content.push_str(&card_body);
         user_content.push_str("\n\n");
     }
 
-    if !eligible_lore_snippets.is_empty() {
-        user_content.push_str("=== 生效世界书条目 ===\n");
-        let mut remaining_lore_chars = WORLD_LAWS_DISTILL_MAX_LORE_CHARS;
-        for (source_id, title, content) in eligible_lore_snippets {
-            if remaining_lore_chars < 64 {
-                break;
+    let system_tokens = estimate_domain_tokens(&system_prompt);
+    let base_user_tokens = estimate_domain_tokens(&user_content);
+    let lore_token_budget = profile
+        .world_distill_input_tokens
+        .saturating_sub(system_tokens + base_user_tokens + 256);
+
+    struct CleanLoreItem {
+        orig_idx: usize,
+        source_id: String,
+        title: String,
+        body: String,
+        tokens: usize,
+        bucket: LoreTopicBucket,
+    }
+
+    let mut cleaned_items: Vec<CleanLoreItem> = Vec::new();
+    let mut skipped_noise_count = 0usize;
+    for (orig_idx, (source_id, title, content)) in eligible_lore_snippets.iter().enumerate() {
+        let sid = source_id.trim();
+        if sid.is_empty() || content.trim().is_empty() {
+            continue;
+        }
+        if is_world_laws_ui_or_protocol_noise(title, content) {
+            skipped_noise_count += 1;
+            continue;
+        }
+        let body = clean_text_for_world_laws(content);
+        if body.is_empty() {
+            skipped_noise_count += 1;
+            continue;
+        }
+        let title_trimmed = title.trim().to_string();
+        let header_toks = estimate_domain_tokens(&format!("[{sid}] {title_trimmed}\n"));
+        let body_toks = estimate_domain_tokens(&body);
+        let bucket = classify_lore_topic_bucket(&title_trimmed, &body);
+        cleaned_items.push(CleanLoreItem {
+            orig_idx,
+            source_id: sid.to_string(),
+            title: title_trimmed,
+            body,
+            tokens: header_toks + body_toks + 4,
+            bucket,
+        });
+    }
+
+    let eligible_entry_count = cleaned_items.len();
+    let total_lore_tokens: usize = cleaned_items.iter().map(|it| it.tokens).sum();
+
+    let mut selected_blocks: Vec<(usize, String)> = Vec::new();
+    if !cleaned_items.is_empty() && lore_token_budget >= 64 {
+        if total_lore_tokens <= lore_token_budget {
+            for item in &cleaned_items {
+                let block = if item.title.is_empty() {
+                    format!("[{}]\n{}\n\n", item.source_id, item.body)
+                } else {
+                    format!("[{}] {}\n{}\n\n", item.source_id, item.title, item.body)
+                };
+                selected_blocks.push((item.orig_idx, block));
             }
-            let sid = source_id.trim();
-            let body_trimmed = content.trim();
-            if sid.is_empty() || body_trimmed.is_empty() {
-                continue;
+        } else {
+            const BUCKET_WEIGHTS: [usize; 5] = [28, 24, 18, 18, 12];
+            let mut buckets: [Vec<&CleanLoreItem>; 5] = Default::default();
+            for item in &cleaned_items {
+                buckets[item.bucket as usize].push(item);
             }
-            let title_trimmed = title.trim();
-            let header = if title_trimmed.is_empty() {
-                format!("[{sid}]\n")
-            } else {
-                format!("[{sid}] {title_trimmed}\n")
-            };
-            let header_chars = header.chars().count();
-            if header_chars + 16 >= remaining_lore_chars {
-                break;
+            let active_weight_sum: usize = (0..5)
+                .filter(|&b| !buckets[b].is_empty())
+                .map(|b| BUCKET_WEIGHTS[b])
+                .sum();
+            let mut bucket_budgets = [0usize; 5];
+            let mut bucket_used = [0usize; 5];
+            if active_weight_sum > 0 {
+                for b in 0..5 {
+                    if !buckets[b].is_empty() {
+                        bucket_budgets[b] =
+                            (lore_token_budget * BUCKET_WEIGHTS[b]) / active_weight_sum;
+                    }
+                }
             }
-            let body_budget = remaining_lore_chars
-                .saturating_sub(header_chars)
-                .saturating_sub(2);
-            let clipped_body = clip_plain_chars(body_trimmed, body_budget);
-            if clipped_body.is_empty() {
-                continue;
+
+            let mut included_orig: HashSet<usize> = HashSet::new();
+            let mut total_used = 0usize;
+
+            for b in 0..5 {
+                let cap = bucket_budgets[b];
+                let per_item_soft_cap = (cap / 2).max(1_024);
+                for item in &buckets[b] {
+                    let rem = cap.saturating_sub(bucket_used[b]);
+                    if rem < 48 {
+                        break;
+                    }
+                    let allowed_toks = if item.tokens <= rem && item.tokens <= per_item_soft_cap {
+                        item.tokens
+                    } else if buckets[b].len() == 1 {
+                        rem
+                    } else {
+                        rem.min(per_item_soft_cap)
+                    };
+                    let header = if item.title.is_empty() {
+                        format!("[{}]\n", item.source_id)
+                    } else {
+                        format!("[{}] {}\n", item.source_id, item.title)
+                    };
+                    let header_toks = estimate_domain_tokens(&header);
+                    if header_toks + 16 >= allowed_toks {
+                        continue;
+                    }
+                    let body_budget = allowed_toks.saturating_sub(header_toks + 4);
+                    let clipped = clip_to_token_budget(&item.body, body_budget);
+                    if clipped.is_empty() {
+                        continue;
+                    }
+                    let block = format!("{header}{clipped}\n\n");
+                    let used = estimate_domain_tokens(&block);
+                    bucket_used[b] = bucket_used[b].saturating_add(used);
+                    total_used = total_used.saturating_add(used);
+                    included_orig.insert(item.orig_idx);
+                    selected_blocks.push((item.orig_idx, block));
+                }
             }
-            let used = header_chars + clipped_body.chars().count() + 2;
-            remaining_lore_chars = remaining_lore_chars.saturating_sub(used);
-            user_content.push_str(&header);
-            user_content.push_str(&clipped_body);
-            user_content.push_str("\n\n");
+
+            let mut surplus = lore_token_budget.saturating_sub(total_used);
+            if surplus >= 64 {
+                for b in [0, 1, 2, 3, 4] {
+                    for item in &buckets[b] {
+                        if surplus < 64 {
+                            break;
+                        }
+                        if included_orig.contains(&item.orig_idx) {
+                            continue;
+                        }
+                        let header = if item.title.is_empty() {
+                            format!("[{}]\n", item.source_id)
+                        } else {
+                            format!("[{}] {}\n", item.source_id, item.title)
+                        };
+                        let header_toks = estimate_domain_tokens(&header);
+                        if header_toks + 24 >= surplus {
+                            continue;
+                        }
+                        let body_budget = surplus.saturating_sub(header_toks + 4);
+                        let clipped = clip_to_token_budget(&item.body, body_budget);
+                        if clipped.is_empty() {
+                            continue;
+                        }
+                        let block = format!("{header}{clipped}\n\n");
+                        let used = estimate_domain_tokens(&block);
+                        surplus = surplus.saturating_sub(used);
+                        included_orig.insert(item.orig_idx);
+                        selected_blocks.push((item.orig_idx, block));
+                    }
+                }
+            }
+
+            selected_blocks.sort_by_key(|(idx, _)| *idx);
         }
     }
 
-    vec![
+    let included_entry_count = selected_blocks.len();
+    if !selected_blocks.is_empty() {
+        user_content.push_str("=== 生效世界书条目 ===\n");
+        for (_, block) in selected_blocks {
+            user_content.push_str(&block);
+        }
+    }
+
+    let final_user = user_content.trim_end().to_string();
+    let estimated_input_tokens = system_tokens + estimate_domain_tokens(&final_user);
+    let coverage_pct = if eligible_entry_count == 0 {
+        100
+    } else {
+        ((included_entry_count * 100) / eligible_entry_count).min(100) as u8
+    };
+
+    let preview = WorldLawsDistillationPreview {
+        budget_tier: profile.tier,
+        eligible_entry_count,
+        included_entry_count,
+        skipped_noise_count,
+        estimated_input_tokens,
+        budget_tokens: profile.world_distill_input_tokens,
+        output_max_tokens: profile.world_distill_output_tokens,
+        target_laws_min: min_laws,
+        target_laws_max: max_laws,
+        coverage_pct,
+    };
+
+    let messages = vec![
         json!({ "role": "system", "content": system_prompt }),
-        json!({ "role": "user", "content": user_content.trim_end() }),
-    ]
+        json!({ "role": "user", "content": final_user }),
+    ];
+    (messages, preview)
+}
+
+/// Build the cross-genre sidecar distillation prompt messages using the Standard (96K) budget tier.
+pub fn build_world_laws_distillation_messages(
+    card: &CharacterCard,
+    eligible_lore_snippets: &[(String /* source_id */, String /* title */, String /* content */)],
+) -> Vec<Value> {
+    build_world_laws_distillation_request_with_budget(
+        card,
+        eligible_lore_snippets,
+        TheaterBudgetTier::Standard.profile(),
+    )
+    .0
 }
 
 fn extract_json_object_from_raw(raw: &str) -> Result<Value, String> {
@@ -725,12 +1116,13 @@ fn canonical_source_key(source_id: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn clip_consequence_to_budget(raw: &str, max_chars: usize) -> String {
-    let char_cap = max_chars.min(WORLD_INFERENCE_MAX_CUE_CHARS);
+fn clip_consequence_to_budget(raw: &str, max_chars: usize, max_tokens: usize) -> String {
+    let char_cap = max_chars.max(16);
+    let tok_cap = max_tokens.max(16);
     let mut candidate = collapse_and_clip(raw, char_cap);
     while !candidate.is_empty()
-        && (candidate.chars().count() > WORLD_INFERENCE_MAX_CUE_CHARS
-            || estimate_world_cue_tokens(&candidate) > WORLD_INFERENCE_MAX_CUE_TOKENS)
+        && (candidate.chars().count() > char_cap
+            || estimate_world_cue_tokens(&candidate) > tok_cap)
     {
         let next_cap = candidate.chars().count().saturating_sub(8);
         if next_cap < 8 {
@@ -772,9 +1164,25 @@ pub fn project_world_laws_to_curated_rules(
     laws: &[WorldLawItem],
     scene_context: &str,
 ) -> Vec<WorldCuratedRule> {
+    project_world_laws_to_curated_rules_with_budget(
+        laws,
+        scene_context,
+        WORLD_INFERENCE_MAX_CUE_CHARS,
+        WORLD_INFERENCE_MAX_CUE_TOKENS,
+    )
+}
+
+pub fn project_world_laws_to_curated_rules_with_budget(
+    laws: &[WorldLawItem],
+    scene_context: &str,
+    max_cue_chars: usize,
+    max_cue_tokens: usize,
+) -> Vec<WorldCuratedRule> {
     let scene_lower = scene_context.trim().to_ascii_lowercase();
     let mut matched_rules: Vec<WorldCuratedRule> = Vec::new();
     let mut general_law_used = false;
+    let effective_chars = max_cue_chars.min(WORLD_LAWS_CURATED_CONSEQUENCE_MAX_CHARS).max(40);
+    let effective_tokens = max_cue_tokens.max(40);
 
     for law in laws {
         if matched_rules.len() >= WORLD_LAWS_MAX_PER_CARD {
@@ -788,7 +1196,8 @@ pub fn project_world_laws_to_curated_rules(
         let premise_clean = law.premise.trim();
         let consequence = clip_consequence_to_budget(
             &law.consequence_pattern,
-            WORLD_LAWS_CURATED_CONSEQUENCE_MAX_CHARS,
+            effective_chars,
+            effective_tokens,
         );
         if id_clean.is_empty()
             || title_clean.is_empty()
@@ -1136,7 +1545,7 @@ mod tests {
             },
         ]
         .into_iter()
-        .chain((1..=7).map(|i| WorldLawItem {
+        .chain((1..=(WORLD_LAWS_MAX_PER_CARD + 3)).map(|i| WorldLawItem {
             id: format!("fresh_{i}"),
             title: format!("新规律{i}"),
             premise: format!("新前提{i}"),
@@ -1266,6 +1675,72 @@ mod tests {
         let user_text = msgs[1]["content"].as_str().unwrap_or("");
         assert!(user_text.contains("[card:c_scifi]"));
         assert!(user_text.contains("[lore:o2]"));
-        assert!(user_text.chars().count() <= WORLD_LAWS_DISTILL_MAX_LORE_CHARS + 1_200);
+        assert!(user_text.chars().count() <= 140_000);
+    }
+
+    #[test]
+    fn phase51_topic_stratified_distillation_covers_deep_economy_entries_and_filters_ui_noise() {
+        let mut card = sample_card(
+            "c_manor",
+            "庄园",
+            "简短描述",
+            "庄园继承",
+        );
+        card.first_mes = "<div>装饰框</div>庄园面临30万G遗留到期债务与圣穗酿造节开幕。".into();
+
+        // Simulate a card with a huge lore_0 preface followed by UI noise and deep critical entries
+        // (lore_4 debt/festival, lore_6 70% pledge, lore_20 Howard's motive) far past 10,000 chars.
+        let mut snippets = vec![
+            (
+                "lore:lore_0".to_string(),
+                "序章世界观背景".to_string(),
+                "世界历法与帝国概况说明。".repeat(800),
+            ),
+            (
+                "lore:lore_ui".to_string(),
+                "前端状态栏美化规则".to_string(),
+                "<style>.bar{color:red}</style><script>window.x=1</script>".repeat(50),
+            ),
+            (
+                "lore:lore_4".to_string(),
+                "历法与银行核查".to_string(),
+                "1602年9月15日圣穗酿造节开幕，银行每月核查30万G到期债务与展期利息。".to_string(),
+            ),
+            (
+                "lore:lore_6".to_string(),
+                "酒坊质押与独供契约".to_string(),
+                "七成收益权质押给商会，三年原汁独供协议约束运力。".to_string(),
+            ),
+            (
+                "lore:lore_20".to_string(),
+                "霍华德的人物档案".to_string(),
+                "银行代理人霍华德关注庄园偿债能力与资产清算窗口。".to_string(),
+            ),
+        ];
+        // Add extra filler entries
+        for i in 1..=6 {
+            snippets.push((
+                format!("lore:filler_{i}"),
+                format!("杂项条目{i}"),
+                "一些零散环境背景描述。".repeat(40),
+            ));
+        }
+
+        let std_profile = crate::domain::stage::TheaterBudgetTier::Standard.profile();
+        let (msgs, preview) =
+            build_world_laws_distillation_request_with_budget(&card, &snippets, std_profile);
+        let user_text = msgs[1]["content"].as_str().unwrap_or("");
+
+        // UI/script noise entry excluded from eligible entries; all deep critical entries included!
+        assert!(user_text.contains("[lore:lore_4]"), "deep lore_4 debt/calendar must be included");
+        assert!(user_text.contains("[lore:lore_6]"), "deep lore_6 pledge contract must be included");
+        assert!(user_text.contains("[lore:lore_20]"), "deep lore_20 actor motive must be included");
+        assert!(user_text.contains("庄园面临30万G遗留到期债务"), "cleaned first_mes must be included");
+        assert!(!user_text.contains("window.x=1"), "script UI noise must be filtered out");
+        assert_eq!(preview.target_laws_min, 6);
+        assert_eq!(preview.target_laws_max, 12);
+        assert_eq!(preview.output_max_tokens, 8_192);
+        assert_eq!(preview.coverage_pct, 100);
+        assert!(preview.estimated_input_tokens > 0);
     }
 }

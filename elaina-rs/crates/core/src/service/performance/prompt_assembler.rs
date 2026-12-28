@@ -748,6 +748,11 @@ pub struct PromptAssemblyExtras<'a> {
     >,
     pub resolve_evicted_history_rag:
         Option<&'a dyn Fn(&[String]) -> Vec<RecalledHistoryExcerpt>>,
+    /// Optional Phase 5.1 unified Token budget tier (`light` / `standard` / `deep`).
+    /// When `Some(tier)`, governs modern long-context defaults (64K / 256K / 512K) and
+    /// output reserve caps (8K / 16K / 32K) while still honoring explicit preset/model
+    /// `context_budget_tokens` overrides.
+    pub budget_tier: Option<crate::domain::stage::TheaterBudgetTier>,
 }
 
 impl std::fmt::Debug for PromptAssemblyExtras<'_> {
@@ -771,6 +776,7 @@ impl std::fmt::Debug for PromptAssemblyExtras<'_> {
                 "resolve_evicted_history_rag",
                 &self.resolve_evicted_history_rag.as_ref().map(|_| "<fn>"),
             )
+            .field("budget_tier", &self.budget_tier)
             .finish()
     }
 }
@@ -2650,6 +2656,7 @@ pub fn assemble_theater_prompt_with_extras(
             .sum::<usize>()
         + effective_user_tokens
         + prefill_tokens;
+    let tier_profile = extras.budget_tier.map(|t| t.profile());
     let context_budget_tokens = preset
         .sampling
         .context_budget_tokens
@@ -2659,13 +2666,27 @@ pub fn assemble_theater_prompt_with_extras(
             let chars = preset.sampling.context_budget_chars.max(4_000);
             let derived = (chars / 3).max(1_024);
             if chars >= 200_000 {
-                derived.max(128_000)
+                if let Some(profile) = tier_profile {
+                    if profile.tier == crate::domain::stage::TheaterBudgetTier::Light {
+                        profile.main_context_tokens
+                    } else {
+                        derived.max(profile.main_context_tokens)
+                    }
+                } else {
+                    derived.max(128_000)
+                }
             } else {
                 derived
             }
         });
-    let output_reserve_tokens =
-        compute_output_reserve_tokens(preset.sampling.max_tokens, context_budget_tokens);
+    let output_reserve_cap = tier_profile
+        .map(|p| p.output_reserve_cap_tokens)
+        .unwrap_or(8_192);
+    let output_reserve_tokens = compute_output_reserve_tokens_with_cap(
+        preset.sampling.max_tokens,
+        context_budget_tokens,
+        output_reserve_cap,
+    );
 
     // Fixed-token overflow guard: when `fixed_tokens + output_reserve_tokens > context_budget_tokens`,
     // gracefully shed lower-priority tail injections (`world_inference` FIRST, then
@@ -3516,6 +3537,7 @@ pub fn assemble_theater_prompt_with_extras(
         total_chars,
         estimated_tokens,
         context_budget_tokens,
+        output_reserve_tokens: Some(output_reserve_tokens),
         history_turns_included,
         lorebook_hits: lore_traces,
         applied_regex_names,
@@ -3526,6 +3548,7 @@ pub fn assemble_theater_prompt_with_extras(
         dispatched_meta: None,
         prefix_diff: None,
         world_inference_trace: effective_world_diagnostic,
+        runtime_status: None,
     };
 
     AssembledPrompt {
@@ -3776,15 +3799,25 @@ pub fn attach_card_protocol_guard_after_spreset(
 }
 
 /// Compute bounded output token reserve subtracted from `history_token_budget` so
-/// strict relays never overflow total context while presets with huge `max_tokens` (e.g. 65535)
-/// never starve input history.
+/// presets with huge `max_tokens` (e.g. 65535) never starve input history while still
+/// honoring the active tier's reserve cap (`8K` light / `16K` standard / `32K` deep).
+pub fn compute_output_reserve_tokens_with_cap(
+    max_tokens: Option<u32>,
+    context_budget_tokens: usize,
+    reserve_cap: usize,
+) -> usize {
+    let cap = reserve_cap.max(1_024);
+    (max_tokens.unwrap_or(2_048) as usize)
+        .clamp(1_024, cap)
+        .min(context_budget_tokens / 4)
+}
+
+/// Legacy default wrapper (8,192 cap) kept for backward-compatible unit tests.
 pub fn compute_output_reserve_tokens(
     max_tokens: Option<u32>,
     context_budget_tokens: usize,
 ) -> usize {
-    (max_tokens.unwrap_or(2_048) as usize)
-        .clamp(1_024, 8_192)
-        .min(context_budget_tokens / 4)
+    compute_output_reserve_tokens_with_cap(max_tokens, context_budget_tokens, 8_192)
 }
 
 fn build_protocol_instruction(
@@ -12554,6 +12587,103 @@ mod tests {
             run_budget(240_000, Some(64_000)),
             64_000,
             "explicit context_budget_tokens: Some(...) must stay untouched"
+        );
+    }
+
+    #[test]
+    fn phase51_budget_tiers_govern_modern_context_and_output_reserve_while_honoring_explicit_override() {
+        let card = CharacterCard::default();
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "旅人",
+            session_id: "s_budget_tier",
+            turn_index: 1,
+        };
+        let run_with_tier = |tier: crate::domain::stage::TheaterBudgetTier,
+                             explicit_ctx: Option<usize>,
+                             max_tokens: Option<u32>| {
+            let mut preset = default_direct_narrative_preset();
+            preset.sampling.context_budget_chars = 240_000;
+            preset.sampling.context_budget_tokens = explicit_ctx;
+            preset.sampling.max_tokens = max_tokens;
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "继续",
+                last_char_message: "",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "",
+            };
+            let extras = PromptAssemblyExtras {
+                budget_tier: Some(tier),
+                ..Default::default()
+            };
+            let out = assemble_theater_prompt_with_extras(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history: &[],
+                    current_user_text: "继续",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[],
+                    user_persona_name: "旅人",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                &extras,
+                &ctx,
+                &mut state,
+            );
+            (out.trace.context_budget_tokens, out.trace.output_reserve_tokens)
+        };
+
+        assert_eq!(
+            run_with_tier(crate::domain::stage::TheaterBudgetTier::Light, None, Some(65_535)),
+            (65_536, Some(8_192))
+        );
+        assert_eq!(
+            run_with_tier(crate::domain::stage::TheaterBudgetTier::Standard, None, Some(65_535)),
+            (262_144, Some(16_384))
+        );
+        assert_eq!(
+            run_with_tier(crate::domain::stage::TheaterBudgetTier::Deep, None, Some(65_535)),
+            (524_288, Some(32_768))
+        );
+        // Explicit 1M model override stays untouched!
+        assert_eq!(
+            run_with_tier(
+                crate::domain::stage::TheaterBudgetTier::Deep,
+                Some(1_048_576),
+                Some(65_535)
+            ),
+            (1_048_576, Some(32_768))
         );
     }
 }

@@ -280,7 +280,18 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
                     "theater_get_card_world_laws requires non-empty 'card_id'".into(),
                 )));
             }
-            Some(theater.get_card_world_laws(card_id))
+            let session_id = payload
+                .get("sessionId")
+                .or_else(|| payload.get("session_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let budget_tier = payload
+                .get("budgetTier")
+                .or_else(|| payload.get("budget_tier"))
+                .and_then(Value::as_str)
+                .and_then(TheaterBudgetTier::from_str_opt);
+            Some(theater.get_card_world_laws_with_options(card_id, session_id, budget_tier))
         }
         "theater_get_resource_ledger" => {
             let session_id = payload
@@ -513,7 +524,23 @@ impl crate::runtime::AppRuntime {
                         "theater_get_card_world_laws requires non-empty 'card_id'".into(),
                     )));
                 }
-                Some(self.theater.get_card_world_laws(card_id))
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let budget_tier = command
+                    .payload
+                    .get("budgetTier")
+                    .or_else(|| command.payload.get("budget_tier"))
+                    .and_then(Value::as_str)
+                    .and_then(TheaterBudgetTier::from_str_opt);
+                Some(
+                    self.theater
+                        .get_card_world_laws_with_options(card_id, session_id, budget_tier),
+                )
             }
             "theater_distill_card_world_laws" => {
                 let card_id = command
@@ -541,10 +568,22 @@ impl crate::runtime::AppRuntime {
                     .or_else(|| command.payload.get("force_refresh"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let budget_tier = command
+                    .payload
+                    .get("budgetTier")
+                    .or_else(|| command.payload.get("budget_tier"))
+                    .and_then(Value::as_str)
+                    .and_then(TheaterBudgetTier::from_str_opt);
                 let config = self.current_runtime_config();
                 Some(
                     self.theater
-                        .distill_card_world_laws(card_id, session_id, force_refresh, &config)
+                        .distill_card_world_laws_with_tier(
+                            card_id,
+                            session_id,
+                            force_refresh,
+                            budget_tier,
+                            &config,
+                        )
                         .await,
                 )
             }
@@ -844,6 +883,18 @@ impl crate::runtime::AppRuntime {
                     .payload
                     .get("drawing")
                     .and_then(|v| serde_json::from_value::<TheaterDrawingConfig>(v.clone()).ok());
+                let play_mode = command
+                    .payload
+                    .get("playMode")
+                    .or_else(|| command.payload.get("play_mode"))
+                    .and_then(Value::as_str)
+                    .and_then(TheaterPlayMode::from_str_opt);
+                let budget_tier = command
+                    .payload
+                    .get("budgetTier")
+                    .or_else(|| command.payload.get("budget_tier"))
+                    .and_then(Value::as_str)
+                    .and_then(TheaterBudgetTier::from_str_opt);
                 let title = command
                     .payload
                     .get("title")
@@ -907,6 +958,17 @@ impl crate::runtime::AppRuntime {
                     .and_then(|session| {
                         if let Some(dr) = drawing {
                             self.theater.update_session_drawing(session_id, dr)
+                        } else {
+                            Ok(session)
+                        }
+                    })
+                    .and_then(|session| {
+                        if play_mode.is_some() || budget_tier.is_some() {
+                            self.theater.update_session_play_mode_and_budget(
+                                session_id,
+                                play_mode,
+                                budget_tier,
+                            )
                         } else {
                             Ok(session)
                         }

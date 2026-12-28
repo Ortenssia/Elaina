@@ -34,8 +34,10 @@ pub(crate) fn is_living_mind_four_template(template_id: Option<&str>) -> bool {
     })
 }
 
+#[cfg(test)]
 const MAX_INCREMENTAL_FLOORS: usize = 20;
 const MIN_RECENT_CONTEXT_FLOORS: usize = 4;
+#[cfg(test)]
 const MAX_INCREMENTAL_CHARS: usize = 14_000;
 pub(crate) const DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS: usize = 9_600;
 const MAX_PERSONA_MEMORY_CONTEXT_CHARS: usize = 2_400;
@@ -255,6 +257,7 @@ pub(crate) fn clean_turn_for_persona_analysis(
 ///   `cycle=2` runs still retain smooth causal continuity instead of a single isolated turn.
 /// - Scans **newest-to-oldest** up to `MAX_INCREMENTAL_CHARS` (14,000) and reverses back to
 ///   chronological order so long sessions NEVER drop the latest turns on manual re-runs.
+#[cfg(test)]
 pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterStoryNode>>(
     branch_nodes: &[N],
     bookmark_node_id: Option<&str>,
@@ -323,6 +326,263 @@ pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterSto
     }
     rev_excerpts.reverse();
     rev_excerpts
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IncrementalTurnBatch {
+    pub excerpts: Vec<String>,
+    pub covered_last_node_id: Option<String>,
+    pub total_pending_turns: usize,
+    pub covered_new_turns: usize,
+    pub uncovered_turns: usize,
+    pub estimated_tokens: usize,
+}
+
+fn format_branch_node_for_persona_analysis(
+    node: &TheaterStoryNode,
+    floor_no: usize,
+    task: &TheaterPersonaAnalyzerTask,
+    fp: &TheaterPersonaFormatProtection,
+    card_name: &str,
+    persona_name: &str,
+) -> Option<String> {
+    let mut block_parts = Vec::new();
+    if let Some(u) = node
+        .user_input
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        block_parts.push(format!("【第{floor_no}幕 · {persona_name}】{u}"));
+    }
+    let raw_ai = node
+        .stage_turn
+        .raw_output
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            node.stage_turn
+                .beats
+                .iter()
+                .map(|b| b.display_text.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+    let cleaned_ai = clean_turn_for_persona_analysis(&raw_ai, task, fp);
+    if !cleaned_ai.is_empty() {
+        block_parts.push(format!("【第{floor_no}幕 · {card_name}】{cleaned_ai}"));
+    }
+    if block_parts.is_empty() {
+        None
+    } else {
+        Some(block_parts.join("\n"))
+    }
+}
+
+/// Phase 5.1C token-budgeted zero-silent-drop incremental turn collector.
+///
+/// - When `manual_recent_window == false` (normal incremental run or first-time catch-up):
+///   Collects unanalyzed turns **chronologically from the first unanalyzed turn forward** up to
+///   `delta_token_budget` (always including at least 1 turn so progress never stalls). Advances
+///   `covered_last_node_id` ONLY through the turns actually covered, and reports exact
+///   `uncovered_turns` if any backlog remains. When all unanalyzed turns fit with spare budget,
+///   prepends up to `MIN_RECENT_CONTEXT_FLOORS` preceding context turns for smooth continuity.
+/// - When `manual_recent_window == true` (manual re-run while already caught up at the tip):
+///   Scans newest-to-oldest from the tip up to `delta_token_budget` without rewinding the bookmark.
+pub(crate) fn collect_incremental_branch_turns_with_budget<N: std::borrow::Borrow<TheaterStoryNode>>(
+    branch_nodes: &[N],
+    bookmark_node_id: Option<&str>,
+    task: &TheaterPersonaAnalyzerTask,
+    fp: &TheaterPersonaFormatProtection,
+    card_name: &str,
+    persona_name: &str,
+    delta_token_budget: usize,
+    manual_recent_window: bool,
+) -> IncrementalTurnBatch {
+    let budget = delta_token_budget.max(1_024);
+    if branch_nodes.is_empty() {
+        return IncrementalTurnBatch::default();
+    }
+
+    if manual_recent_window {
+        let mut rev_excerpts = Vec::new();
+        let mut used_tokens = 0usize;
+        for (idx, node_entry) in branch_nodes.iter().enumerate().rev() {
+            let node = node_entry.borrow();
+            let Some(combined) = format_branch_node_for_persona_analysis(
+                node,
+                idx + 1,
+                task,
+                fp,
+                card_name,
+                persona_name,
+            ) else {
+                continue;
+            };
+            let toks = estimate_domain_tokens(&combined);
+            if !rev_excerpts.is_empty() && used_tokens.saturating_add(toks) > budget {
+                break;
+            }
+            used_tokens = used_tokens.saturating_add(toks);
+            rev_excerpts.push(combined);
+        }
+        rev_excerpts.reverse();
+        return IncrementalTurnBatch {
+            excerpts: rev_excerpts,
+            covered_last_node_id: branch_nodes.last().map(|n| n.borrow().id.clone()),
+            total_pending_turns: 0,
+            covered_new_turns: 0,
+            uncovered_turns: 0,
+            estimated_tokens: used_tokens,
+        };
+    }
+
+    let raw_start_idx = bookmark_node_id
+        .and_then(|bm| branch_nodes.iter().position(|n| n.borrow().id == bm))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    if raw_start_idx >= branch_nodes.len() {
+        return IncrementalTurnBatch::default();
+    }
+
+    let total_pending_turns = branch_nodes.len() - raw_start_idx;
+    let mut new_excerpts: Vec<String> = Vec::new();
+    let mut used_tokens = 0usize;
+    let mut covered_last_idx: Option<usize> = None;
+
+    for idx in raw_start_idx..branch_nodes.len() {
+        let node = branch_nodes[idx].borrow();
+        let formatted = format_branch_node_for_persona_analysis(
+            node,
+            idx + 1,
+            task,
+            fp,
+            card_name,
+            persona_name,
+        );
+        if let Some(combined) = formatted {
+            let toks = estimate_domain_tokens(&combined);
+            if !new_excerpts.is_empty() && used_tokens.saturating_add(toks) > budget {
+                break;
+            }
+            used_tokens = used_tokens.saturating_add(toks);
+            new_excerpts.push(combined);
+        }
+        covered_last_idx = Some(idx);
+    }
+
+    let covered_new_turns = covered_last_idx
+        .map(|last_idx| last_idx + 1 - raw_start_idx)
+        .unwrap_or(0);
+    let uncovered_turns = total_pending_turns.saturating_sub(covered_new_turns);
+    let covered_last_node_id = covered_last_idx.map(|i| branch_nodes[i].borrow().id.clone());
+
+    // Prepend up to MIN_RECENT_CONTEXT_FLOORS preceding turns if spare token budget remains,
+    // ensuring smooth causal continuity without ever evicting an unanalyzed turn.
+    let mut prefix_rev: Vec<String> = Vec::new();
+    if uncovered_turns == 0 && raw_start_idx > 0 && used_tokens < budget {
+        let context_start = raw_start_idx.saturating_sub(MIN_RECENT_CONTEXT_FLOORS);
+        for idx in (context_start..raw_start_idx).rev() {
+            let node = branch_nodes[idx].borrow();
+            let Some(combined) = format_branch_node_for_persona_analysis(
+                node,
+                idx + 1,
+                task,
+                fp,
+                card_name,
+                persona_name,
+            ) else {
+                continue;
+            };
+            let toks = estimate_domain_tokens(&combined);
+            if used_tokens.saturating_add(toks) > budget {
+                break;
+            }
+            used_tokens = used_tokens.saturating_add(toks);
+            prefix_rev.push(combined);
+        }
+    }
+    prefix_rev.reverse();
+    prefix_rev.extend(new_excerpts);
+
+    IncrementalTurnBatch {
+        excerpts: prefix_rev,
+        covered_last_node_id,
+        total_pending_turns,
+        covered_new_turns,
+        uncovered_turns,
+        estimated_tokens: used_tokens,
+    }
+}
+
+/// Pure read-only telemetry helper for Phase 5.1C Prompt Assembly Inspector:
+/// returns `(last_analyzed_floor, pending_unanalyzed_turns, uncovered_turns_beyond_single_batch)`.
+pub(crate) fn compute_consciousness_coverage_stats(
+    session: &TheaterSession,
+    card_name: &str,
+    persona_name: &str,
+    leaf_id: Option<&str>,
+) -> (Option<usize>, usize, usize) {
+    let branch_nodes = session.path_node_refs(leaf_id);
+    if branch_nodes.is_empty() {
+        return (None, 0, 0);
+    }
+    let cfg = session
+        .persona_analyzer_config
+        .clone()
+        .unwrap_or_else(default_universal_persona_analyzer_config);
+    let state = session.resolve_branch_persona_state(leaf_id);
+    let enabled_tasks: Vec<&TheaterPersonaAnalyzerTask> =
+        cfg.tasks.iter().filter(|t| t.enabled).collect();
+    let Some(primary_task) = enabled_tasks.first().copied() else {
+        return (None, 0, 0);
+    };
+
+    let mut min_bm_idx: Option<usize> = None;
+    let mut any_unbookmarked = false;
+    for task in &enabled_tasks {
+        match state
+            .task_bookmarks
+            .get(&task.id)
+            .and_then(|bm| branch_nodes.iter().position(|n| n.id == *bm))
+        {
+            Some(idx) => {
+                min_bm_idx = Some(match min_bm_idx {
+                    Some(prev) => prev.min(idx),
+                    None => idx,
+                });
+            }
+            None => {
+                any_unbookmarked = true;
+            }
+        }
+    }
+
+    let last_floor = if any_unbookmarked {
+        min_bm_idx.map(|i| i + 1)
+    } else {
+        min_bm_idx.map(|i| i + 1)
+    };
+    let bookmark_id = if any_unbookmarked {
+        None
+    } else {
+        min_bm_idx.map(|i| branch_nodes[i].id.as_str())
+    };
+    let profile = session.budget_tier.profile();
+    let batch = collect_incremental_branch_turns_with_budget(
+        &branch_nodes,
+        bookmark_id,
+        primary_task,
+        &cfg.format_protection,
+        card_name,
+        persona_name,
+        profile.consciousness_delta_tokens,
+        false,
+    );
+    (last_floor, batch.total_pending_turns, batch.uncovered_turns)
 }
 
 fn is_lore_entry_meta_or_ui_noise(name: &str, raw_content: &str) -> bool {
@@ -2432,13 +2692,18 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
                 present_keys.extend(s.present_actor_names.iter().cloned());
             }
 
+            let cue_max_chars = session
+                .budget_tier
+                .profile()
+                .consciousness_cue_max_chars
+                .max(DEFAULT_LIVING_MIND_CUE_MAX_CHARS);
             let cues = project_living_mind_prompt_cues(
                 journal,
                 &ancestor_ids,
                 restricted,
                 &present_keys,
                 presence_known,
-                DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+                cue_max_chars,
             );
             suppressed_legacy_actor_keys = collect_mind_journal_actor_keys(journal, &cues);
 
@@ -4645,7 +4910,7 @@ impl TheaterManager {
             let (final_content, sanitized_hits) = if analyzer_cfg.sanitize_cliches {
                 sanitize_persona_cliches(clean_text)
             } else {
-                (clean_text.trim().to_string(), 0)
+                (clean_text.trim_matches(['\n', '\r']).to_string(), 0)
             };
             if final_content.trim().is_empty() {
                 return false;
@@ -4698,6 +4963,12 @@ impl TheaterManager {
             true
         };
 
+        let budget_profile = session.budget_tier.profile();
+        let lore_budget_chars = ((budget_profile.consciousness_lore_tokens * 3) / 2)
+            .max(DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS);
+        let delta_token_budget = budget_profile.consciousness_delta_tokens;
+        let analysis_max_output_tokens = budget_profile.consciousness_output_tokens;
+
         // Guarded Single-Call `living_mind_four` Joint Analyzer Pipeline:
         // - Executes AT MOST ONE joint LLM call per due cycle (zero per-actor calls,
         //   zero silent retry loops, zero fallback to another template on parse failure).
@@ -4715,25 +4986,30 @@ impl TheaterManager {
                 .task_bookmarks
                 .get(&task.id)
                 .map(String::as_str);
-            let eff_bm = if !due_only && raw_bm == Some(resolved_leaf_id.as_str()) {
-                None
-            } else {
-                raw_bm
-            };
-            let incremental_turns = collect_incremental_branch_turns(
+            let manual_recent = !due_only && raw_bm == Some(resolved_leaf_id.as_str());
+            let eff_bm = if manual_recent { None } else { raw_bm };
+            let turn_batch = collect_incremental_branch_turns_with_budget(
                 &branch_nodes,
                 eff_bm,
                 task,
                 &analyzer_cfg.format_protection,
                 &card.name,
                 &persona.name,
+                delta_token_budget,
+                manual_recent,
             );
+            let incremental_turns = turn_batch.excerpts;
+            let covered_bookmark_id = turn_batch
+                .covered_last_node_id
+                .unwrap_or_else(|| resolved_leaf_id.clone());
+            let uncovered_turns_remaining = turn_batch.uncovered_turns;
             if incremental_turns.is_empty() {
                 return Ok(json!({
                     "ok": true,
                     "session": serialize_session_for_ipc(&session)?,
                     "ranCount": 0,
                     "updatedEntries": [],
+                    "uncoveredTurns": 0,
                 }));
             }
 
@@ -4741,7 +5017,7 @@ impl TheaterManager {
                 &card,
                 &worldbooks,
                 &incremental_turns,
-                DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
+                lore_budget_chars,
                 Some(&grounding_opts),
             );
             let (seeded_actors, seeded_evidence) = seed_living_mind_actors_and_evidence(
@@ -4793,7 +5069,7 @@ impl TheaterManager {
 
             let mut sampling = crate::domain::stage::SamplingParams::default();
             sampling.temperature = Some(0.25);
-            sampling.max_tokens = Some(4096);
+            sampling.max_tokens = Some(analysis_max_output_tokens);
 
             let record_four_error = |err_msg: &str| {
                 let mut catalog = self.lock_catalog();
@@ -4940,7 +5216,7 @@ impl TheaterManager {
                     for t in &tasks_to_run {
                         latest_bstate
                             .task_bookmarks
-                            .insert(t.id.clone(), resolved_leaf_id.clone());
+                            .insert(t.id.clone(), covered_bookmark_id.clone());
                     }
                     latest_bstate.last_run_at = Some(now_ts);
                     latest_bstate.last_error = journal_last_error;
@@ -4971,6 +5247,7 @@ impl TheaterManager {
                 "ranCount": applied_count,
                 "rejectedActors": rejected_reasons,
                 "updatedEntries": [],
+                "uncoveredTurns": uncovered_turns_remaining,
             }));
         }
 
@@ -5028,20 +5305,23 @@ impl TheaterManager {
                 }
             };
 
-            let incremental_turns = collect_incremental_branch_turns(
+            let turn_batch = collect_incremental_branch_turns_with_budget(
                 &branch_nodes,
                 earliest_bookmark,
                 &remaining_tasks[0],
                 &analyzer_cfg.format_protection,
                 &card.name,
                 &persona.name,
+                delta_token_budget,
+                !due_only && earliest_bookmark.is_none() && !branch_state.task_bookmarks.is_empty(),
             );
+            let incremental_turns = turn_batch.excerpts;
             if !incremental_turns.is_empty() {
                 let lore_context = build_character_lore_context_with_provenance(
                     &card,
                     &worldbooks,
                     &incremental_turns,
-                    DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
+                    lore_budget_chars,
                     Some(&grounding_opts),
                 );
                 let run_label = if is_deep {
@@ -5071,7 +5351,7 @@ impl TheaterManager {
                 apply_sidecar_preset_framing(&mut ontology_messages, &preset_framing);
                 let mut sampling = crate::domain::stage::SamplingParams::default();
                 sampling.temperature = Some(0.45);
-                sampling.max_tokens = Some(4096);
+                sampling.max_tokens = Some(analysis_max_output_tokens);
 
                 match Self::invoke_persona_analyzer_llm(
                     &session,
@@ -5260,20 +5540,25 @@ impl TheaterManager {
                     }
                 };
 
-                let incremental_turns = collect_incremental_branch_turns(
+                let turn_batch = collect_incremental_branch_turns_with_budget(
                     &branch_nodes,
                     earliest_bookmark,
                     &deep_tasks[0],
                     &analyzer_cfg.format_protection,
                     &card.name,
                     &persona.name,
+                    delta_token_budget,
+                    !due_only
+                        && earliest_bookmark.is_none()
+                        && !branch_state.task_bookmarks.is_empty(),
                 );
+                let incremental_turns = turn_batch.excerpts;
                 if !incremental_turns.is_empty() {
                     let lore_context = build_character_lore_context_with_provenance(
                         &card,
                         &worldbooks,
                         &incremental_turns,
-                        DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
+                        lore_budget_chars,
                         Some(&grounding_opts),
                     );
                     emit_persona_analyzer_event(
@@ -5299,7 +5584,7 @@ impl TheaterManager {
                     apply_sidecar_preset_framing(&mut combined_messages, &preset_framing);
                     let mut sampling = crate::domain::stage::SamplingParams::default();
                     sampling.temperature = Some(0.35);
-                    sampling.max_tokens = Some(4096);
+                    sampling.max_tokens = Some(analysis_max_output_tokens);
 
                     match Self::invoke_persona_analyzer_llm(
                         &session,
@@ -5378,21 +5663,20 @@ impl TheaterManager {
             // For manual single-task re-runs when bookmark already equals active leaf, fall back
             // to the recent window so manual "重跑" always has fresh context.
             let raw_bookmark = branch_state.task_bookmarks.get(&task.id).map(String::as_str);
-            let effective_bookmark = if !due_only && raw_bookmark == Some(resolved_leaf_id.as_str())
-            {
-                None
-            } else {
-                raw_bookmark
-            };
+            let manual_recent = !due_only && raw_bookmark == Some(resolved_leaf_id.as_str());
+            let effective_bookmark = if manual_recent { None } else { raw_bookmark };
 
-            let incremental_turns = collect_incremental_branch_turns(
+            let turn_batch = collect_incremental_branch_turns_with_budget(
                 &branch_nodes,
                 effective_bookmark,
                 task,
                 &analyzer_cfg.format_protection,
                 &card.name,
                 &persona.name,
+                delta_token_budget,
+                manual_recent,
             );
+            let incremental_turns = turn_batch.excerpts;
             if incremental_turns.is_empty() {
                 continue;
             }
@@ -5401,7 +5685,7 @@ impl TheaterManager {
                 &card,
                 &worldbooks,
                 &incremental_turns,
-                DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
+                lore_budget_chars,
                 Some(&grounding_opts),
             );
             let mut messages = build_persona_analyzer_messages(
@@ -5420,7 +5704,7 @@ impl TheaterManager {
             apply_sidecar_preset_framing(&mut messages, &preset_framing);
             let mut sampling = crate::domain::stage::SamplingParams::default();
             sampling.temperature = Some(0.35);
-            sampling.max_tokens = Some(4096);
+            sampling.max_tokens = Some(analysis_max_output_tokens);
 
             let clean_text = match Self::invoke_persona_analyzer_llm(
                 &session,
@@ -6874,5 +7158,116 @@ mod proxy_guard_tests {
             .contains("自定义规则：保留{{user}}主动权。"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn phase51_zero_silent_drop_incremental_collector_advances_chronologically_and_reports_uncovered() {
+        use super::{
+            collect_incremental_branch_turns_with_budget, TheaterPersonaAnalyzerTask,
+            TheaterPersonaFormatProtection, TheaterStoryNode, TheaterTurn,
+        };
+        let task = TheaterPersonaAnalyzerTask {
+            id: "t1".into(),
+            enabled: true,
+            display_name: "测试".into(),
+            cycle_positions: vec![4],
+            prompt_key: String::new(),
+            prompt_template: String::new(),
+            output_key: "out".into(),
+            extra_keys: Vec::new(),
+            output_var_name: String::new(),
+            output_constant: true,
+            position: 4,
+            depth: 2,
+            order: 78,
+            manual_only: false,
+            read_chat_vars: false,
+            read_tag_mode: String::new(),
+            read_tags: Vec::new(),
+        };
+        let fp = TheaterPersonaFormatProtection::default();
+        let make_node = |id: &str, body: &str| TheaterStoryNode {
+            id: id.into(),
+            parent_id: None,
+            user_input: Some("推进".into()),
+            user_attachments: Vec::new(),
+            stage_turn: TheaterTurn {
+                id: id.into(),
+                role: "stage".into(),
+                user_input: Some("推进".into()),
+                user_attachments: Vec::new(),
+                beats: vec![],
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: None,
+                raw_output: Some(body.into()),
+                extra: serde_json::Map::new(),
+                created_at: "2026-12-28T00:00:00Z".into(),
+            },
+            stat_data: None,
+            memory_tables: None,
+            variables: None,
+            lorebook_state: None,
+            chat_metadata: None,
+            extra: serde_json::Map::new(),
+            content_revision: 0,
+            created_at: "2026-12-28T00:00:00Z".into(),
+        };
+
+        // 5 long turns (~700 tokens each) under a tight 1,500-token batch budget:
+        // Batch 1 MUST start from turn 2 (oldest unanalyzed after bookmark n1), cover turns 2..=3,
+        // stop at bookmark n3 (NOT skip to n5!), and report `uncovered_turns == 2`.
+        let long_chunk = "酒庄账房核对借据与酿造节契约细节。".repeat(60);
+        let nodes = vec![
+            make_node("n1", &format!("第一幕：{long_chunk}")),
+            make_node("n2", &format!("第二幕关键转折：{long_chunk}")),
+            make_node("n3", &format!("第三幕关键证词：{long_chunk}")),
+            make_node("n4", &format!("第四幕后续发展：{long_chunk}")),
+            make_node("n5", &format!("第五幕最新局面：{long_chunk}")),
+        ];
+
+        let batch1 = collect_incremental_branch_turns_with_budget(
+            &nodes,
+            Some("n1"),
+            &task,
+            &fp,
+            "塞拉菲娜",
+            "少爷",
+            1_500,
+            false,
+        );
+        assert_eq!(batch1.total_pending_turns, 4);
+        assert!(batch1.covered_new_turns >= 1 && batch1.covered_new_turns < 4);
+        assert_eq!(
+            batch1.uncovered_turns,
+            batch1.total_pending_turns - batch1.covered_new_turns
+        );
+        assert!(batch1.estimated_tokens > 0);
+        assert!(batch1.excerpts[0].contains("第二幕关键转折"));
+        let next_bm = batch1
+            .covered_last_node_id
+            .as_deref()
+            .expect("covered_last_node_id must be set");
+        assert_ne!(next_bm, "n5", "must not skip uncovered turns");
+
+        // Batch 2 resumes from `next_bm` with zero dropped turns and finishes cleanly!
+        let batch2 = collect_incremental_branch_turns_with_budget(
+            &nodes,
+            Some(next_bm),
+            &task,
+            &fp,
+            "塞拉菲娜",
+            "少爷",
+            32_768,
+            false,
+        );
+        assert_eq!(batch2.uncovered_turns, 0);
+        assert_eq!(batch2.covered_last_node_id.as_deref(), Some("n5"));
+        assert!(batch2.excerpts.iter().any(|e| e.contains("第五幕最新局面")));
     }
 }

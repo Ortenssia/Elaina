@@ -24,7 +24,7 @@ pub const WORLD_INFERENCE_MAX_EMITTED: usize = 1;
 pub const WORLD_INFERENCE_MAX_CUE_CHARS: usize = 120;
 pub const WORLD_INFERENCE_MAX_CUE_TOKENS: usize = 160;
 pub const WORLD_INFERENCE_MAX_SUPPRESSION_KEYS: usize = 64;
-pub const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD: usize = 8;
+pub const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD: usize = 16;
 pub const WORLD_INFERENCE_RULE_VERSION: u32 = 1;
 
 fn default_true() -> bool {
@@ -2390,6 +2390,17 @@ fn is_authoritative_ledger_shortage(rec: &WorldPremiseRecord) -> bool {
 /// - Deterministic tie-breaking independent of input slice ordering (within the 24-record / 8-rule caps).
 /// - Oversized cues (`> 120` Unicode scalar chars or `> strict_token_budget.min(160)`) are omitted whole.
 pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOutput {
+    evaluate_world_inference_with_char_cap(input, None)
+}
+
+/// Tier-aware variant of [`evaluate_world_inference`] allowing callers to supply an explicit
+/// Unicode char ceiling (`max_cue_chars`) paired with `input.strict_token_budget` (e.g., 512 tok /
+/// 768 ch for `Standard` or 1,024 tok / 1,536 ch for `Deep`), while preserving the default 120-char /
+/// 160-token ceiling when `max_cue_chars` is `None`.
+pub fn evaluate_world_inference_with_char_cap(
+    input: &WorldInferenceInput,
+    max_cue_chars: Option<usize>,
+) -> WorldInferenceOutput {
     let started = Instant::now();
 
     if !input.enabled {
@@ -3043,15 +3054,22 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         }
 
         // Hard Unicode scalar value budget — NEVER truncate conditions/negations; omit whole item!
+        let effective_max_chars = max_cue_chars
+            .filter(|&c| c > 0)
+            .unwrap_or(WORLD_INFERENCE_MAX_CUE_CHARS);
         let cue_chars = cand.cue.chars().count();
-        if cue_chars == 0 || cue_chars > WORLD_INFERENCE_MAX_CUE_CHARS {
+        if cue_chars == 0 || cue_chars > effective_max_chars {
             saw_over_budget = true;
             continue;
         }
 
         let cue_estimated_tokens = estimate_world_cue_tokens(&cand.cue);
         if let Some(strict_cap) = input.strict_token_budget {
-            let cap = strict_cap.min(WORLD_INFERENCE_MAX_CUE_TOKENS);
+            let cap = if max_cue_chars.is_some() {
+                strict_cap
+            } else {
+                strict_cap.min(WORLD_INFERENCE_MAX_CUE_TOKENS)
+            };
             if cue_estimated_tokens > cap {
                 saw_over_budget = true;
                 continue;
@@ -3768,7 +3786,7 @@ mod tests {
                 text: format!("节令规则{i}"),
             })
             .collect();
-        let many_rules: Vec<WorldCuratedRule> = (0..12)
+        let many_rules: Vec<WorldCuratedRule> = (0..(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD + 4))
             .map(|i| WorldCuratedRule {
                 id: format!("cr_{i:02}"),
                 card_revision: "r1".into(),

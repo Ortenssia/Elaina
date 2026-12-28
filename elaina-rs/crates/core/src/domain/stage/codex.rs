@@ -1206,6 +1206,8 @@ pub struct PromptAssemblyTrace {
     pub estimated_tokens: usize,
     #[serde(default)]
     pub context_budget_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_reserve_tokens: Option<usize>,
     pub history_turns_included: usize,
     #[serde(default)]
     pub lorebook_hits: Vec<LorebookHitTrace>,
@@ -1225,6 +1227,8 @@ pub struct PromptAssemblyTrace {
     pub prefix_diff: Option<PromptPrefixDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_inference_trace: Option<WorldInferenceDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_status: Option<super::budget::TheaterRuntimeStatusSummary>,
 }
 
 const PREFIX_DIFF_SNIPPET_MAX_CHARS: usize = 160;
@@ -2147,6 +2151,7 @@ mod tests {
             total_chars: msgs.iter().map(|(_, _, c)| c.chars().count()).sum(),
             estimated_tokens: 100,
             context_budget_tokens: 8000,
+            output_reserve_tokens: None,
             history_turns_included: 2,
             lorebook_hits: Vec::new(),
             applied_regex_names: Vec::new(),
@@ -2165,6 +2170,7 @@ mod tests {
             dispatched_meta: None,
             prefix_diff: None,
             world_inference_trace: None,
+            runtime_status: None,
         };
 
         let turn1 = mk_trace(vec![

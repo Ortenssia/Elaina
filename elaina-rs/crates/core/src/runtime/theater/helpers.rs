@@ -5764,6 +5764,8 @@ struct WorldInferencePostRenderContext {
     curated_rules: Vec<crate::domain::stage::WorldCuratedRule>,
     extinguished_rule_ids: Vec<String>,
     recent_suppression_keys: Vec<String>,
+    world_cue_max_tokens: usize,
+    world_cue_max_chars: usize,
 }
 
 impl WorldInferencePostRenderContext {
@@ -5773,7 +5775,7 @@ impl WorldInferencePostRenderContext {
         card_description_rendered: bool,
     ) -> crate::domain::stage::WorldInferenceOutput {
         use crate::domain::stage::{
-            evaluate_world_inference, WorldInferenceInput, WORLD_INFERENCE_MAX_CUE_TOKENS,
+            evaluate_world_inference_with_char_cap, WorldInferenceInput,
             WORLD_INFERENCE_MAX_RECORDS,
         };
 
@@ -5834,10 +5836,10 @@ impl WorldInferencePostRenderContext {
             active_card_revision: self.active_card_revision.clone(),
             active_source_ids,
             recent_suppression_keys: self.recent_suppression_keys.clone(),
-            strict_token_budget: Some(WORLD_INFERENCE_MAX_CUE_TOKENS),
+            strict_token_budget: Some(self.world_cue_max_tokens),
         };
 
-        evaluate_world_inference(&world_input)
+        evaluate_world_inference_with_char_cap(&world_input, Some(self.world_cue_max_chars))
     }
 }
 
@@ -5863,7 +5865,7 @@ fn prepare_world_inference_context(
 ) -> Option<WorldInferencePostRenderContext> {
     use crate::domain::stage::{
         collect_extinguished_rule_and_agenda_ids, extract_structured_story_clock,
-        project_ledger_world_premises, project_world_laws_to_curated_rules,
+        project_ledger_world_premises, project_world_laws_to_curated_rules_with_budget,
         replay_mind_journal_for_path, replay_resource_ledger_for_path, TheaterMindAgendaStatus,
         WorldAudienceScope, WorldPremiseKind, WorldPremiseRecord,
         WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD, WORLD_INFERENCE_MAX_RECORDS,
@@ -6277,7 +6279,13 @@ fn prepare_world_inference_context(
             law_scene_ctx.push('\n');
             law_scene_ctx.push_str(user_text.trim());
         }
-        let projected_laws = project_world_laws_to_curated_rules(card_world_laws, &law_scene_ctx);
+        let tier_profile = session.budget_tier.profile();
+        let projected_laws = project_world_laws_to_curated_rules_with_budget(
+            card_world_laws,
+            &law_scene_ctx,
+            tier_profile.world_cue_max_chars,
+            tier_profile.world_cue_max_tokens,
+        );
         for rule in projected_laws {
             if curated_rules.len() >= WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD {
                 break;
@@ -6361,6 +6369,7 @@ fn prepare_world_inference_context(
         }
     }
 
+    let tier_profile = session.budget_tier.profile();
     Some(WorldInferencePostRenderContext {
         node_id: branch_leaf_id.unwrap_or("root").to_string(),
         branch_origin: ordered_stage_ids.first().copied().unwrap_or("root").to_string(),
@@ -6377,6 +6386,8 @@ fn prepare_world_inference_context(
         curated_rules,
         extinguished_rule_ids,
         recent_suppression_keys: recent_suppression_keys.to_vec(),
+        world_cue_max_tokens: tier_profile.world_cue_max_tokens,
+        world_cue_max_chars: tier_profile.world_cue_max_chars,
     })
 }
 
@@ -6765,14 +6776,17 @@ pub(super) async fn build_turn_assembly_with_world_context(
         )
     };
 
-    let cached_card_world_laws = if session.world_inference_enabled {
+    let cached_card_world_laws_cache = if session.world_inference_enabled {
         extras
             .attachment_manager
-            .map(|mgr| mgr.get_cached_card_world_laws(&card.id))
-            .unwrap_or_default()
+            .and_then(|mgr| mgr.get_cached_card_world_laws_cache(&card.id))
     } else {
-        Vec::new()
+        None
     };
+    let cached_card_world_laws = cached_card_world_laws_cache
+        .as_ref()
+        .map(|c| c.laws.clone())
+        .unwrap_or_default();
 
     // Prepare bounded non-lore World Inference context (returns `None` with zero overhead
     // when disabled); actual evaluation runs post-render via `PromptAssemblyExtras::evaluate_world_inference`
@@ -7036,8 +7050,9 @@ pub(super) async fn build_turn_assembly_with_world_context(
     let rt_handle = tokio::runtime::Handle::current();
     let local_e5_for_evicted = local_e5;
     let history_embedding_cache_for_evicted = history_embedding_cache.clone();
+    let session_budget_tier = session.budget_tier;
 
-    let (assembled, next_local_vars, next_global_vars) = tokio::task::spawn_blocking(move || {
+    let (mut assembled, next_local_vars, next_global_vars) = tokio::task::spawn_blocking(move || {
         let cbs_ctx = CbsContext {
             char_name: &card_owned.name,
             user_name: &persona_name_owned,
@@ -7096,6 +7111,7 @@ pub(super) async fn build_turn_assembly_with_world_context(
                             crate::service::performance::history_rag::RecalledHistoryExcerpt,
                         >,
                 ),
+            budget_tier: Some(session_budget_tier),
         };
         let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {
@@ -7142,6 +7158,80 @@ pub(super) async fn build_turn_assembly_with_world_context(
     .expect("prompt assembly blocking task panicked");
     *local_vars = next_local_vars;
     *global_vars = next_global_vars;
+
+    // Populate concise Phase 5.1C runtime status snapshot for Prompt Assembly Inspector.
+    let total_enabled_lore_entries = card
+        .lorebook
+        .iter()
+        .chain(worldbooks.iter().flat_map(|wb| wb.entries.iter()))
+        .filter(|e| e.enabled && !e.id.trim().starts_with("__elaina_") && !e.content.trim().is_empty())
+        .count();
+    let world_lore_eligible = cached_card_world_laws_cache
+        .as_ref()
+        .and_then(|c| c.eligible_entry_count)
+        .unwrap_or(total_enabled_lore_entries);
+    let world_lore_included = cached_card_world_laws_cache
+        .as_ref()
+        .and_then(|c| c.included_entry_count)
+        .unwrap_or_else(|| {
+            assembled
+                .trace
+                .lorebook_hits
+                .iter()
+                .filter(|h| !h.entry_id.starts_with("__elaina_"))
+                .count()
+        });
+    let world_triggered_count = usize::from(
+        assembled
+            .trace
+            .world_inference_trace
+            .as_ref()
+            .is_some_and(|w| w.adopted),
+    );
+    let world_cue_tokens = assembled
+        .trace
+        .world_inference_trace
+        .as_ref()
+        .and_then(|w| w.cue_estimated_tokens)
+        .unwrap_or(0);
+    let effective_analyzer_cfg = session
+        .persona_analyzer_config
+        .as_ref();
+    let consciousness_cycle = effective_analyzer_cfg
+        .map(|c| c.cycle_length)
+        .unwrap_or_else(|| session.play_mode.default_consciousness_cycle());
+    let consciousness_manual_only = effective_analyzer_cfg
+        .map(|c| {
+            let enabled: Vec<_> = c.tasks.iter().filter(|t| t.enabled).collect();
+            !enabled.is_empty() && enabled.iter().all(|t| t.manual_only)
+        })
+        .unwrap_or(false);
+    let consciousness_template = effective_analyzer_cfg.and_then(|c| c.template_id.clone());
+    let (consciousness_last_floor, consciousness_pending_turns, consciousness_uncovered_turns) =
+        compute_consciousness_coverage_stats(session, &card.name, &persona.name, branch_leaf_id);
+
+    assembled.trace.runtime_status = Some(TheaterRuntimeStatusSummary {
+        play_mode: session.play_mode,
+        budget_tier: session.budget_tier,
+        world_enabled: session.world_inference_enabled,
+        world_laws_count: cached_card_world_laws.len(),
+        world_lore_included,
+        world_lore_eligible,
+        world_triggered_count,
+        world_cue_tokens,
+        consciousness_enabled: session.persona_analyzer_enabled,
+        consciousness_template,
+        consciousness_cycle,
+        consciousness_manual_only,
+        consciousness_last_floor,
+        consciousness_pending_turns,
+        consciousness_uncovered_turns,
+        context_used_tokens: assembled.trace.estimated_tokens,
+        context_budget_tokens: assembled.trace.context_budget_tokens,
+        output_reserve_tokens: assembled.trace.output_reserve_tokens.unwrap_or(0),
+        extra_model_calls: 0,
+    });
+
     assembled
 }
 

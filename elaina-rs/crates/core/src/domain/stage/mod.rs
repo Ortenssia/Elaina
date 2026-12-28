@@ -2,6 +2,7 @@
 //! Surface B (Multimodal Visual Novel RP Theater).
 
 pub mod beat;
+pub mod budget;
 pub mod character;
 pub mod codex;
 pub mod living_mind;
@@ -17,6 +18,10 @@ pub mod world_laws;
 
 pub use beat::{
     CameraCue, PresenceLevel, SceneDirective, StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID,
+};
+pub use budget::{
+    estimate_domain_tokens, TheaterBudgetTier, TheaterPlayMode, TheaterRuntimeStatusSummary,
+    TheaterTokenBudgetProfile,
 };
 pub use character::{
     CharacterCard, CharacterVisualKind, LorebookEntry, LorebookSelectiveLogic, MemoryScope,
@@ -81,7 +86,8 @@ pub use universal_state::{
     TheaterUniversalTheme, TheaterUniversalWorldState,
 };
 pub use world_inference::{
-    estimate_world_cue_tokens, evaluate_world_inference, extract_structured_story_clock,
+    estimate_world_cue_tokens, evaluate_world_inference, evaluate_world_inference_with_char_cap,
+    extract_structured_story_clock,
     gregorian_weekday, push_world_suppression_key, sanitize_world_curated_rules,
     StructuredStoryClock, WorldAudienceScope, WorldCalendarKind, WorldCuratedPremise,
     WorldCuratedRule, WorldCuratedRuleScope, WorldInferenceCandidate, WorldInferenceDiagnostic,

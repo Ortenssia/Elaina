@@ -6,6 +6,7 @@ import {
   formatTheaterLedgerQuantity,
   resolveActiveBranchPersonaState,
   theaterApi,
+  type TheaterBudgetTier,
   type TheaterCardWorldLawsCache,
   type TheaterLedgerObligation,
   type TheaterLedgerObligationKind,
@@ -23,12 +24,14 @@ import {
   type TheaterPersonaAnalyzerConfig,
   type TheaterPersonaDossierEntry,
   type TheaterPersonaDossierGroup,
+  type TheaterPlayMode,
   type TheaterResourceLedgerSummary,
   type TheaterSession,
   type TheaterStoryNode,
   type TheaterWorldLawItem,
   type WorldAudienceScope,
   type WorldCuratedRule,
+  type WorldLawsDistillationPreview,
 } from "../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../Grimoire/GrimoireControls";
 import { Select } from "../ui/select";
@@ -532,6 +535,9 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
   const [worldLawsCache, setWorldLawsCache] = useState<TheaterCardWorldLawsCache | null>(
     storeCardWorldLaws,
   );
+  const [worldLawsPreview, setWorldLawsPreview] = useState<WorldLawsDistillationPreview | null>(
+    null,
+  );
   const [worldLawsStale, setWorldLawsStale] = useState(false);
   const [worldLawsLoading, setWorldLawsLoading] = useState(false);
   const [worldLawsDistilling, setWorldLawsDistilling] = useState(false);
@@ -539,6 +545,11 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
   const [worldLawsError, setWorldLawsError] = useState<string | null>(null);
   const [worldLawsExpanded, setWorldLawsExpanded] = useState(true);
   const worldLawsFetchSeqRef = useRef(0);
+
+  // Phase 5.1A: Unified Play Mode & 3-Tier Token Budget selector
+  const activePlayMode: TheaterPlayMode = activeSession.playMode ?? "original";
+  const activeBudgetTier: TheaterBudgetTier = activeSession.budgetTier ?? "standard";
+  const [modeBudgetSaving, setModeBudgetSaving] = useState(false);
 
   // Lean Phase 5B: Deterministic Obligation / Contract tracker
   const [ledgerSummary, setLedgerSummary] = useState<TheaterResourceLedgerSummary | null>(
@@ -561,6 +572,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
     mode: "settle" | "extend";
   } | null>(null);
   const [settleAmountInput, setSettleAmountInput] = useState("");
+  const [settleResourceId, setSettleResourceId] = useState("");
   const [extendDueInput, setExtendDueInput] = useState("");
   const ledgerFetchSeqRef = useRef(0);
 
@@ -578,22 +590,27 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
     setWorldRules(storeCardWorldRules);
   }, [activeCardId, storeCardWorldRules]);
 
-  // Phase 5A: Fetch per-card World Laws cache on card switch
+  // Phase 5A / 5.1B: Fetch per-card World Laws cache & token/coverage preview on card or tier change
   useEffect(() => {
     const seq = ++worldLawsFetchSeqRef.current;
     setWorldLawsError(null);
     if (!activeCardId) {
       setWorldLawsCache(null);
+      setWorldLawsPreview(null);
       setWorldLawsStale(false);
       return;
     }
     setWorldLawsCache(storeCardWorldLaws);
     setWorldLawsLoading(true);
     void theaterApi
-      .getCardWorldLaws(activeCardId)
+      .getCardWorldLaws(activeCardId, {
+        sessionId: activeSessionId,
+        budgetTier: activeBudgetTier,
+      })
       .then((res) => {
         if (seq !== worldLawsFetchSeqRef.current) return;
         setWorldLawsCache(res?.cache ?? null);
+        setWorldLawsPreview(res?.preview ?? null);
         setWorldLawsStale(Boolean(res?.isStale));
       })
       .catch(() => {
@@ -605,7 +622,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           setWorldLawsLoading(false);
         }
       });
-  }, [activeCardId, storeCardWorldLaws]);
+  }, [activeCardId, activeSessionId, activeBudgetTier, storeCardWorldLaws]);
 
   // Lean Phase 5B: Sync deterministic ledger summary from active session or fetch on branch switch
   useEffect(() => {
@@ -1145,6 +1162,40 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
     });
   };
 
+  const handleApplyPlayModeOrBudget = async (patch: {
+    playMode?: TheaterPlayMode;
+    budgetTier?: TheaterBudgetTier;
+  }) => {
+    if (modeBudgetSaving || saving) return;
+    theaterFoley.playClick("brass");
+    setModeBudgetSaving(true);
+    try {
+      const updated = await theaterApi.updateSettings(activeSessionId, patch);
+      theaterSessionStore.getHandlers().onSessionUpdated(updated);
+      if (patch.playMode) {
+        const label =
+          patch.playMode === "original"
+            ? "原卡模式（0 额外模型调用）"
+            : patch.playMode === "immersive"
+              ? "沉浸模式（本地世界细节 + 四元意识每 4 轮 + 标准 256K 预算）"
+              : "深度模拟模式（四元意识每 2 轮 + 深度 512K–1M 预算）";
+        onShowNotice(`已切换至${label}，同卡新存档将自动继承`);
+      } else if (patch.budgetTier) {
+        const tLabel =
+          patch.budgetTier === "light"
+            ? "轻量（64K / 世界 32K / 意识 16K）"
+            : patch.budgetTier === "standard"
+              ? "标准（256K / 世界 96K / 意识 64K）"
+              : "深度（512K–1M / 世界 256K / 意识 128K）";
+        onShowNotice(`已切换 Token 预算档位：${tLabel}`);
+      }
+    } catch (err) {
+      onShowNotice(`切换游玩模式或预算档位失败：${String(err)}`);
+    } finally {
+      setModeBudgetSaving(false);
+    }
+  };
+
   const handleDistillCardWorldLaws = async (forceRefresh: boolean) => {
     if (!activeCardId || worldLawsDistilling || worldLawsSaving) return;
     theaterFoley.playClick("brass");
@@ -1155,8 +1206,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         cardId: activeCardId,
         sessionId: activeSessionId,
         forceRefresh,
+        budgetTier: activeBudgetTier,
       });
       setWorldLawsCache(res.cache);
+      if (res.preview) setWorldLawsPreview(res.preview);
       setWorldLawsStale(false);
       setWorldLawsExpanded(true);
       syncCardWorldLawsIntoSnapshot(res.cache);
@@ -1276,6 +1329,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         op: "record_settlement",
         obligationId: ob.id,
         amount: parsed.amount,
+        ...(settleResourceId ? { resourceId: settleResourceId } : {}),
         markFulfilled: false,
       },
       note: `部分履约 ${settleAmountInput.trim()} ${ob.unit}`.trim(),
@@ -1284,6 +1338,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
     if (ok) {
       setActiveLedgerAction(null);
       setSettleAmountInput("");
+      setSettleResourceId("");
     }
   };
 
@@ -1544,6 +1599,136 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
       data-testid="persona-analyzer-panel"
       className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 font-sans text-[12.5px]"
     >
+      {/* Phase 5.1A: Unified Play Mode & Modern Long-Context Token Budget Card */}
+      <div
+        data-testid="theater-play-mode-card"
+        className="rounded-xl border border-[#C5A265]/75 bg-[#FBF6EA] p-3 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-[12.5px] text-[#2F231D]">
+            游玩模式 · 统一入口
+          </span>
+          <span className="text-[11px] text-[#7D6A50]">
+            同卡新开存档自动继承 · 既有存档保持原配置
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="游玩模式"
+          className="grid grid-cols-3 gap-1.5"
+        >
+          {(
+            [
+              {
+                key: "original" as const,
+                label: "原卡模式",
+                badge: null,
+                desc: "仅原卡与预设 · 0 额外调用",
+              },
+              {
+                key: "immersive" as const,
+                label: "沉浸模式",
+                badge: "推荐",
+                desc: "世界细节 + 四元意识(每4轮) · 256K",
+              },
+              {
+                key: "deep_sim" as const,
+                label: "深度模拟",
+                badge: null,
+                desc: "四元意识(每2轮) + 全量世界 · 512K–1M",
+              },
+            ] as const
+          ).map((item) => {
+            const selected = activePlayMode === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                disabled={modeBudgetSaving || saving}
+                aria-pressed={selected}
+                data-testid={`play-mode-${item.key}`}
+                onClick={() => void handleApplyPlayModeOrBudget({ playMode: item.key })}
+                className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-55 ${
+                  selected
+                    ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE]"
+                    : "border-[#D4C09B] bg-[#FFFDF8] text-[#3B2E24] hover:border-[#7A541C]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-[12px]">{item.label}</span>
+                  {item.badge && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                        selected
+                          ? "border border-[#FBF7EE]/45 text-[#FBF7EE]"
+                          : "bg-[#EEF1F8] text-[#38487E]"
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`mt-1 text-[10.5px] leading-snug ${
+                    selected ? "text-[#FBF7EE]/85" : "text-[#6E5C48]"
+                  }`}
+                >
+                  {item.desc}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D3B3] pt-2">
+          <div className="space-y-0.5">
+            <span className="text-[11.5px] font-medium text-[#5D4A35]">
+              Token 预算档位（长上下文统一计量）
+            </span>
+            <div className="text-[10.5px] text-[#7D6A50]">
+              {activeBudgetTier === "light"
+                ? "正文 64K · 输出预留 8K · 世界提炼 32K · 意识分析 16K"
+                : activeBudgetTier === "deep"
+                  ? "正文 512K–1M · 输出预留 32K · 世界提炼 256K · 意识分析 128K"
+                  : "正文 256K · 输出预留 16K · 世界提炼 96K · 意识分析 64K"}
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Token 预算档位"
+            className="inline-flex rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5"
+          >
+            {(
+              [
+                { key: "light" as const, label: "轻量 64K" },
+                { key: "standard" as const, label: "标准 256K" },
+                { key: "deep" as const, label: "深度 512K–1M" },
+              ] as const
+            ).map((tier) => {
+              const selected = activeBudgetTier === tier.key;
+              return (
+                <button
+                  key={tier.key}
+                  type="button"
+                  disabled={modeBudgetSaving || saving}
+                  aria-pressed={selected}
+                  data-testid={`budget-tier-${tier.key}`}
+                  onClick={() => void handleApplyPlayModeOrBudget({ budgetTier: tier.key })}
+                  className={`rounded px-2 py-1 text-[11px] leading-tight transition-colors cursor-pointer disabled:opacity-55 ${
+                    selected
+                      ? "bg-[#38487E] text-[#FBF7EE] font-semibold"
+                      : "text-[#5D4A35] hover:bg-[#F5ECD9]"
+                  }`}
+                >
+                  {tier.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
       {/* Top Action Bar: Master Toggle + Run + Advanced & RUBY */}
       <div className="space-y-3 border-b border-[#DECBA8] pb-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2107,11 +2292,35 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             </div>
           )}
 
+          {worldLawsPreview && (
+            <div
+              data-testid="card-world-laws-preview"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-2.5 py-1.5 text-[11px] text-[#5D4A35]"
+            >
+              <span>
+                取材覆盖{" "}
+                <strong className="font-mono text-[#2F231D]">
+                  {worldLawsPreview.includedEntryCount} / {worldLawsPreview.eligibleEntryCount}
+                </strong>{" "}
+                条世界书（{worldLawsPreview.coveragePct}%）· 目标{" "}
+                {worldLawsPreview.targetLawsMin}–{worldLawsPreview.targetLawsMax} 条
+              </span>
+              <span className="font-mono text-[#6E5C48]">
+                预计提炼输入 ~{worldLawsPreview.estimatedInputTokens.toLocaleString()} /{" "}
+                {Math.round(worldLawsPreview.budgetTokens / 1024)}K tok（1 次调用 · 后续缓存 0 调用）
+              </span>
+            </div>
+          )}
+
           {worldLawsExpanded && (
             <div className="space-y-2 border-t border-[#E4D3B3] pt-2.5">
               {worldLaws.length === 0 ? (
                 <p className="text-[11.5px] leading-relaxed text-[#6E5C48]">
-                  一次性从当前角色卡与绑定世界书中提炼 3–6 条结构性世界规律并按卡指纹缓存；后续回合按场景关键词本地投影，0 额外模型请求。
+                  一次性从当前角色卡与绑定世界书中按主题分层取材，提炼{" "}
+                  {worldLawsPreview
+                    ? `${worldLawsPreview.targetLawsMin}–${worldLawsPreview.targetLawsMax}`
+                    : "6–12"}{" "}
+                  条结构性世界规律并按卡指纹缓存；后续回合按场景关键词本地投影，0 额外模型请求。
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -2479,6 +2688,33 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                           aria-label="本次履约数量"
                           className="grimoire-ledger-input min-w-[120px] flex-1 !py-1 text-[12px] tabular-nums"
                         />
+                        {ledgerSummary &&
+                          ledgerSummary.resources.some(
+                            (r) =>
+                              r.owner.kind === "theater_managed" &&
+                              (!ob.unit || r.unit === ob.unit),
+                          ) && (
+                            <Select
+                              tone="auto"
+                              size="sm"
+                              aria-label="同步扣款账户"
+                              value={settleResourceId}
+                              onChange={(val) => setSettleResourceId(val)}
+                              options={[
+                                { value: "", label: "仅核销契约（不扣账户）" },
+                                ...ledgerSummary.resources
+                                  .filter(
+                                    (r) =>
+                                      r.owner.kind === "theater_managed" &&
+                                      (!ob.unit || r.unit === ob.unit),
+                                  )
+                                  .map((r) => ({
+                                    value: r.id,
+                                    label: `同步扣减：${r.label}（${formatTheaterLedgerQuantity(r.balance, r.unit, r.scale)}）`,
+                                  })),
+                              ]}
+                            />
+                          )}
                         <GrimoireButton
                           variant="seal"
                           size="sm"
@@ -2491,7 +2727,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                           variant="parchment"
                           size="sm"
                           disabled={isBusy}
-                          onClick={() => setActiveLedgerAction(null)}
+                          onClick={() => {
+                            setActiveLedgerAction(null);
+                            setSettleResourceId("");
+                          }}
                         >
                           取消
                         </GrimoireButton>

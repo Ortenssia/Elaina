@@ -292,6 +292,8 @@ fn build_noodle_shop_session(
         }),
         branch_universal_states,
         world_inference_enabled: false,
+        play_mode: Default::default(),
+        budget_tier: Default::default(),
         guest_card_ids: vec![],
         speaker_voice_map: BTreeMap::new(),
         prompt_injections: vec![],

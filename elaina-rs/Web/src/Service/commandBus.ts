@@ -1768,10 +1768,15 @@ export const commandBus = {
       rules: params.rules,
     }),
 
-  theaterGetCardWorldLaws: async <T = unknown>(cardId: string): Promise<T> => {
+  theaterGetCardWorldLaws: async <T = unknown>(
+    cardId: string,
+    opts?: { sessionId?: string | null; budgetTier?: string | null },
+  ): Promise<T> => {
     const commonPayload = {
       cardId,
       card_id: cardId,
+      ...(opts?.sessionId ? { sessionId: opts.sessionId, session_id: opts.sessionId } : {}),
+      ...(opts?.budgetTier ? { budgetTier: opts.budgetTier, budget_tier: opts.budgetTier } : {}),
     };
     try {
       return await dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
@@ -1794,6 +1799,7 @@ export const commandBus = {
     cardId: string;
     sessionId?: string | null;
     forceRefresh?: boolean;
+    budgetTier?: string | null;
   }) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_distill_card_world_laws",
@@ -1804,6 +1810,9 @@ export const commandBus = {
         : {}),
       ...(params.forceRefresh !== undefined
         ? { forceRefresh: params.forceRefresh, force_refresh: params.forceRefresh }
+        : {}),
+      ...(params.budgetTier !== undefined && params.budgetTier !== null
+        ? { budgetTier: params.budgetTier, budget_tier: params.budgetTier }
         : {}),
     }),
 
@@ -1906,12 +1915,18 @@ export const commandBus = {
       compaction?: unknown;
       streamOutput?: boolean;
       drawing?: unknown;
+      playMode?: "original" | "immersive" | "deep_sim";
+      budgetTier?: "light" | "standard" | "deep";
       title?: string;
     },
   ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_update_settings",
       session_id: sessionId,
+      ...(opts.playMode !== undefined ? { playMode: opts.playMode, play_mode: opts.playMode } : {}),
+      ...(opts.budgetTier !== undefined
+        ? { budgetTier: opts.budgetTier, budget_tier: opts.budgetTier }
+        : {}),
       ...(opts.memoryScope !== undefined ? { memory_scope: opts.memoryScope } : {}),
       ...(opts.flowbackOptIn !== undefined ? { flowback_opt_in: opts.flowbackOptIn } : {}),
       ...(opts.presetId !== undefined ? { preset_id: opts.presetId } : {}),

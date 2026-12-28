@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::domain::stage::world_laws::{
-    build_world_laws_distillation_messages, compute_world_laws_source_fingerprint,
+    build_world_laws_distillation_request_with_budget, compute_world_laws_source_fingerprint,
     merge_user_edited_world_laws, parse_world_laws_distillation_json, sanitize_world_law_items,
     TheaterCardWorldLawsCache, WorldLawItem, WORLD_LAWS_SCHEMA_VERSION,
 };
@@ -210,9 +210,18 @@ fn resolve_card_only_sidecar_client_and_model(
 }
 
 impl TheaterManager {
-    /// Inspect cached World Laws for `card_id` along with the live source fingerprint
-    /// and staleness flag (0 LLM calls).
+    /// Inspect cached World Laws for `card_id` along with the live source fingerprint,
+    /// staleness flag, and zero-cost token/coverage distillation preview (0 LLM calls).
     pub fn get_card_world_laws(&self, card_id: &str) -> Result<Value> {
+        self.get_card_world_laws_with_options(card_id, None, None)
+    }
+
+    pub fn get_card_world_laws_with_options(
+        &self,
+        card_id: &str,
+        session_id: Option<&str>,
+        budget_tier: Option<TheaterBudgetTier>,
+    ) -> Result<Value> {
         let card_id = card_id.trim();
         if card_id.is_empty() {
             return Err(AppError::Parse(
@@ -221,7 +230,16 @@ impl TheaterManager {
         }
 
         let mut catalog = self.lock_catalog();
-        let snapshot = collect_card_world_laws_snapshot(&mut catalog, card_id, None)?;
+        let snapshot = collect_card_world_laws_snapshot(&mut catalog, card_id, session_id)?;
+        let effective_tier = budget_tier
+            .or_else(|| snapshot.session.as_ref().map(|s| s.budget_tier))
+            .or_else(|| catalog.card_budget_tier_prefs.get(card_id).copied())
+            .unwrap_or(TheaterBudgetTier::Standard);
+        let (_, preview) = build_world_laws_distillation_request_with_budget(
+            &snapshot.card,
+            &snapshot.eligible_snippets,
+            effective_tier.profile(),
+        );
         let cache = catalog.card_world_laws.get(card_id).cloned();
         let is_stale = cache
             .as_ref()
@@ -232,6 +250,8 @@ impl TheaterManager {
             "cache": cache,
             "currentFingerprint": snapshot.source_fingerprint,
             "isStale": is_stale,
+            "preview": preview,
+            "budgetTier": effective_tier,
         }))
     }
 
@@ -285,8 +305,11 @@ impl TheaterManager {
             card_id: card_id.to_string(),
             source_fingerprint: snapshot.source_fingerprint,
             generated_at: Utc::now().timestamp().max(0) as u64,
-            model_used: existing_cache.and_then(|c| c.model_used),
+            model_used: existing_cache.as_ref().and_then(|c| c.model_used.clone()),
             laws: sanitized,
+            eligible_entry_count: existing_cache.as_ref().and_then(|c| c.eligible_entry_count),
+            included_entry_count: existing_cache.as_ref().and_then(|c| c.included_entry_count),
+            estimated_input_tokens: existing_cache.as_ref().and_then(|c| c.estimated_input_tokens),
         };
 
         catalog
@@ -316,6 +339,18 @@ impl TheaterManager {
         force_refresh: bool,
         config: &RuntimeConfig,
     ) -> Result<Value> {
+        self.distill_card_world_laws_with_tier(card_id, session_id, force_refresh, None, config)
+            .await
+    }
+
+    pub async fn distill_card_world_laws_with_tier(
+        &self,
+        card_id: &str,
+        session_id: Option<&str>,
+        force_refresh: bool,
+        budget_tier: Option<TheaterBudgetTier>,
+        config: &RuntimeConfig,
+    ) -> Result<Value> {
         let card_id = card_id.trim();
         if card_id.is_empty() {
             return Err(AppError::Parse(
@@ -323,25 +358,36 @@ impl TheaterManager {
             ));
         }
 
-        let snapshot = {
+        let (snapshot, effective_tier) = {
             let mut catalog = self.lock_catalog();
             let snapshot = collect_card_world_laws_snapshot(&mut catalog, card_id, session_id)?;
+            let effective_tier = budget_tier
+                .or_else(|| snapshot.session.as_ref().map(|s| s.budget_tier))
+                .or_else(|| catalog.card_budget_tier_prefs.get(card_id).copied())
+                .unwrap_or(TheaterBudgetTier::Standard);
             if !force_refresh {
                 if let Some(existing) = catalog.card_world_laws.get(card_id) {
                     if existing.source_fingerprint == snapshot.source_fingerprint
                         && !existing.laws.is_empty()
                     {
                         let count = existing.laws.len();
+                        let (_, preview) = build_world_laws_distillation_request_with_budget(
+                            &snapshot.card,
+                            &snapshot.eligible_snippets,
+                            effective_tier.profile(),
+                        );
                         return Ok(json!({
                             "cardId": card_id,
                             "cache": existing,
                             "cached": true,
                             "generatedCount": count,
+                            "preview": preview,
+                            "budgetTier": effective_tier,
                         }));
                     }
                 }
             }
-            snapshot
+            (snapshot, effective_tier)
         };
 
         let (client, provider_name, model_name) = match snapshot.session.as_ref() {
@@ -349,14 +395,18 @@ impl TheaterManager {
             None => resolve_card_only_sidecar_client_and_model(config)?,
         };
 
-        let mut messages =
-            build_world_laws_distillation_messages(&snapshot.card, &snapshot.eligible_snippets);
+        let profile = effective_tier.profile();
+        let (mut messages, preview) = build_world_laws_distillation_request_with_budget(
+            &snapshot.card,
+            &snapshot.eligible_snippets,
+            profile,
+        );
         apply_sidecar_preset_framing(&mut messages, &snapshot.preset_framing);
 
         let thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.2),
-            max_tokens: Some(2048),
+            max_tokens: Some(profile.world_distill_output_tokens),
             ..Default::default()
         };
 
@@ -395,6 +445,9 @@ impl TheaterManager {
                 generated_at: Utc::now().timestamp().max(0) as u64,
                 model_used: Some(format!("{provider_name} · {model_name}")),
                 laws: merged_laws,
+                eligible_entry_count: Some(preview.eligible_entry_count),
+                included_entry_count: Some(preview.included_entry_count),
+                estimated_input_tokens: Some(preview.estimated_input_tokens),
             };
             catalog
                 .card_world_laws
@@ -408,6 +461,8 @@ impl TheaterManager {
             "cache": cache,
             "cached": false,
             "generatedCount": generated_count,
+            "preview": preview,
+            "budgetTier": effective_tier,
         }))
     }
 }

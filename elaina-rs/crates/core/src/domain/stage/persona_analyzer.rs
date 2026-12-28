@@ -1556,11 +1556,14 @@ pub fn sanitize_persona_cliches(input: &str) -> (String, u32) {
         }
     }
 
-    // Clean punctuation artifacts left after phrase removal (idempotent).
+    // Clean punctuation artifacts left after phrase removal (idempotent) while STRICTLY
+    // preserving leading YAML / Markdown / RUBY block indentation (` ` / `\t`).
     let cleaned_lines: Vec<String> = text
         .lines()
         .map(|line| {
-            let mut s = line.to_string();
+            let lead_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+            let (lead, body_raw) = line.split_at(lead_len);
+            let mut body = body_raw.to_string();
             for (from, to) in [
                 ("，，", "，"),
                 ("。。", "。"),
@@ -1570,11 +1573,16 @@ pub fn sanitize_persona_cliches(input: &str) -> (String, u32) {
                 ("；。", "。"),
                 ("  ", " "),
             ] {
-                while s.contains(from) {
-                    s = s.replace(from, to);
+                while body.contains(from) {
+                    body = body.replace(from, to);
                 }
             }
-            s.trim_end().to_string()
+            let body_trimmed = body.trim_end();
+            if body_trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("{lead}{body_trimmed}")
+            }
         })
         .collect();
     let mut collapsed = Vec::with_capacity(cleaned_lines.len());
@@ -1587,7 +1595,10 @@ pub fn sanitize_persona_cliches(input: &str) -> (String, u32) {
         prev_empty = is_empty;
         collapsed.push(line);
     }
-    (collapsed.join("\n").trim().to_string(), hits)
+    (
+        collapsed.join("\n").trim_matches(['\n', '\r']).to_string(),
+        hits,
+    )
 }
 
 #[cfg(test)]
@@ -1609,6 +1620,24 @@ mod tests {
         let (second, second_hits) = sanitize_persona_cliches(&cleaned);
         assert_eq!(second_hits, 0);
         assert_eq!(second, cleaned);
+    }
+
+    #[test]
+    fn sanitize_persona_cliches_preserves_yaml_indentation_for_ruby_widgets() {
+        let raw_yaml = "<性奴从属>\n  顾海棠:\n    当前主人: 秦赢关\n    所有权变化: 维持  无变化\n    对主人评述: \"她眼底闪过一丝复杂，保持客观记录。\"\n</性奴从属>";
+        let (cleaned, hits) = sanitize_persona_cliches(raw_yaml);
+        assert!(hits >= 1);
+        assert!(
+            cleaned.contains("\n  顾海棠:\n    当前主人: 秦赢关\n    所有权变化: 维持 无变化\n"),
+            "2-space and 4-space YAML leading indentation must be preserved intact, got:\n{cleaned}"
+        );
+        // Leading indent on line 1 without wrapper tag must also stay intact
+        let raw_no_tag = "  顾海棠:\n    当前主人: 秦赢关\n";
+        let (cleaned2, _) = sanitize_persona_cliches(raw_no_tag);
+        assert!(
+            cleaned2.starts_with("  顾海棠:\n    当前主人: 秦赢关"),
+            "line 1 leading indentation must not be trimmed, got:\n{cleaned2}"
+        );
     }
 
     #[test]

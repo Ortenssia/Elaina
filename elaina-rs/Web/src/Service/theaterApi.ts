@@ -382,8 +382,45 @@ export interface PromptPrefixDiff {
   currSnippet?: string;
 }
 
-export const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD = 8;
-export const WORLD_LAWS_MAX_PER_CARD = 6;
+export const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD = 16;
+export const WORLD_LAWS_MAX_PER_CARD = 12;
+
+export type TheaterPlayMode = "original" | "immersive" | "deep_sim";
+export type TheaterBudgetTier = "light" | "standard" | "deep";
+
+export interface TheaterRuntimeStatusSummary {
+  playMode: TheaterPlayMode;
+  budgetTier: TheaterBudgetTier;
+  worldEnabled: boolean;
+  worldLawsCount: number;
+  worldLoreIncluded: number;
+  worldLoreEligible: number;
+  worldTriggeredCount: number;
+  worldCueTokens: number;
+  consciousnessEnabled: boolean;
+  consciousnessTemplate?: string | null;
+  consciousnessCycle: number;
+  consciousnessManualOnly: boolean;
+  consciousnessLastFloor?: number | null;
+  consciousnessPendingTurns: number;
+  consciousnessUncoveredTurns: number;
+  contextUsedTokens: number;
+  contextBudgetTokens: number;
+  outputReserveTokens: number;
+  extraModelCalls: number;
+}
+
+export interface WorldLawsDistillationPreview {
+  eligibleEntryCount: number;
+  includedEntryCount: number;
+  truncatedEntryCount: number;
+  estimatedInputTokens: number;
+  budgetTokens: number;
+  outputMaxTokens: number;
+  targetLawsMin: number;
+  targetLawsMax: number;
+  coveragePct: number;
+}
 
 export type WorldAudienceScope = "public" | "restricted";
 
@@ -406,6 +443,9 @@ export interface TheaterCardWorldLawsCache {
   generatedAt: number;
   modelUsed?: string | null;
   laws: TheaterWorldLawItem[];
+  eligibleEntryCount?: number;
+  includedEntryCount?: number;
+  estimatedInputTokens?: number;
 }
 
 export interface TheaterCardWorldLawsResponse {
@@ -413,6 +453,8 @@ export interface TheaterCardWorldLawsResponse {
   cache: TheaterCardWorldLawsCache | null;
   currentFingerprint: string;
   isStale: boolean;
+  preview?: WorldLawsDistillationPreview;
+  budgetTier?: TheaterBudgetTier;
 }
 
 export interface TheaterDistillCardWorldLawsResponse {
@@ -420,6 +462,8 @@ export interface TheaterDistillCardWorldLawsResponse {
   cache: TheaterCardWorldLawsCache;
   cached: boolean;
   generatedCount: number;
+  preview?: WorldLawsDistillationPreview;
+  budgetTier?: TheaterBudgetTier;
 }
 
 export interface TheaterSaveCardWorldLawsResponse {
@@ -663,6 +707,7 @@ export interface TheaterPromptAssemblyTrace {
   totalChars: number;
   estimatedTokens?: number;
   contextBudgetTokens?: number;
+  outputReserveTokens?: number;
   historyTurnsIncluded: number;
   lorebookHits: TheaterLorebookHitTrace[];
   appliedRegexNames: string[];
@@ -673,6 +718,7 @@ export interface TheaterPromptAssemblyTrace {
   dispatchedMeta?: PromptDispatchedMeta;
   prefixDiff?: PromptPrefixDiff;
   worldInferenceTrace?: WorldInferenceDiagnostic;
+  runtimeStatus?: TheaterRuntimeStatusSummary;
 }
 
 export type PromptAssemblyTrace = TheaterPromptAssemblyTrace;
@@ -1656,6 +1702,8 @@ export interface TheaterSession {
   branchPersonaDossiers?: Record<string, TheaterBranchPersonaState>;
   mindJournalSummary?: TheaterMindJournalSummary;
   worldInferenceEnabled?: boolean;
+  playMode?: TheaterPlayMode;
+  budgetTier?: TheaterBudgetTier;
   resourceLedgerSummary?: TheaterResourceLedgerSummary | null;
   universalStatusConfig?: TheaterUniversalStatusConfig | null;
   branchUniversalStates?: Record<string, TheaterUniversalWorldState>;
@@ -1922,6 +1970,8 @@ export interface TheaterStateSnapshot {
   >;
   cardWorldInferenceRules?: Record<string, WorldCuratedRule[]>;
   cardWorldLaws?: Record<string, TheaterCardWorldLawsCache>;
+  cardPlayModePrefs?: Record<string, TheaterPlayMode>;
+  cardBudgetTierPrefs?: Record<string, TheaterBudgetTier>;
   injectTypographyGuide?: boolean;
   subscriptions?: TheaterAssetSubscription[];
   activeAudioSurface?: string | null;
@@ -2825,6 +2875,8 @@ export const theaterApi = {
       compaction?: TheaterCompactionSettings;
       streamOutput?: boolean;
       drawing?: TheaterDrawingConfig;
+      playMode?: TheaterPlayMode;
+      budgetTier?: TheaterBudgetTier;
       title?: string;
     },
   ) =>
@@ -2997,12 +3049,15 @@ export const theaterApi = {
       cardId: params.cardId,
       rules: params.rules.slice(0, WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD),
     }),
-  getCardWorldLaws: (cardId: string) =>
-    commandBus.theaterGetCardWorldLaws<TheaterCardWorldLawsResponse>(cardId),
+  getCardWorldLaws: (
+    cardId: string,
+    opts?: { sessionId?: string | null; budgetTier?: TheaterBudgetTier | null },
+  ) => commandBus.theaterGetCardWorldLaws<TheaterCardWorldLawsResponse>(cardId, opts),
   distillCardWorldLaws: (params: {
     cardId: string;
     sessionId?: string | null;
     forceRefresh?: boolean;
+    budgetTier?: TheaterBudgetTier | null;
   }) => commandBus.theaterDistillCardWorldLaws<TheaterDistillCardWorldLawsResponse>(params),
   saveCardWorldLaws: (params: { cardId: string; laws: TheaterWorldLawItem[] }) =>
     commandBus.theaterSaveCardWorldLaws<TheaterSaveCardWorldLawsResponse>({

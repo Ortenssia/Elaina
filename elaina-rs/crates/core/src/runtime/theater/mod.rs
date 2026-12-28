@@ -19,13 +19,14 @@ use serde_json::{json, Value};
 use crate::domain::stage::{
     apply_model_profile_to_preset, build_theater_turn_metrics, can_read_companion_memory,
     compute_prompt_prefix_diff, default_direct_narrative_preset, default_director_ndjson_preset,
-    default_user_persona, push_world_suppression_key, resolve_memory_write_target,
-    sanitize_world_curated_rules, CharacterCard, CharacterVisualKind,
+    default_user_persona, estimate_domain_tokens, push_world_suppression_key,
+    resolve_memory_write_target, sanitize_world_curated_rules, CharacterCard, CharacterVisualKind,
     LorebookBudget, LorebookEntry, LorebookHitTrace, LorebookMatchOptions, LorebookSelectiveLogic,
     LorebookTemporalState, MemoryScope, MemoryWriteTarget, OutputProtocolMode, PrefillMode,
     PresenceLevel, PromptAssemblyTrace, PromptDispatchedMeta, PromptRole,
     PromptTraceMessage, RegexScript, SceneCacheKey, SceneVisualKind, StageBeat, StageSurface,
-    TheaterModelProfile, TheaterPreset, TheaterTurnMetrics, UserPersona, VoiceBinding,
+    TheaterBudgetTier, TheaterModelProfile, TheaterPlayMode, TheaterPreset,
+    TheaterRuntimeStatusSummary, TheaterTurnMetrics, UserPersona, VoiceBinding,
     WorldCuratedRule, Worldbook, BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
     STAGE_BEAT_SCHEMA_ID,
 };
@@ -330,6 +331,8 @@ impl TheaterManager {
                         card_universal_status_prefs: meta.card_universal_status_prefs,
                         card_world_inference_rules: meta.card_world_inference_rules,
                         card_world_laws: meta.card_world_laws,
+                        card_play_mode_prefs: meta.card_play_mode_prefs,
+                        card_budget_tier_prefs: meta.card_budget_tier_prefs,
                         card_gallery_dirs: meta.card_gallery_dirs,
                         inject_typography_guide: meta.inject_typography_guide,
                         card_vars: meta.card_vars,
@@ -389,6 +392,8 @@ impl TheaterManager {
             card_universal_status_prefs: legacy.card_universal_status_prefs,
             card_world_inference_rules: legacy.card_world_inference_rules,
             card_world_laws: legacy.card_world_laws,
+            card_play_mode_prefs: legacy.card_play_mode_prefs,
+            card_budget_tier_prefs: legacy.card_budget_tier_prefs,
             card_gallery_dirs: legacy.card_gallery_dirs,
             inject_typography_guide: legacy.inject_typography_guide,
             card_vars: legacy.card_vars,
@@ -2436,6 +2441,8 @@ impl TheaterManager {
             "cardUniversalStatusPrefs": &catalog.card_universal_status_prefs,
             "cardWorldInferenceRules": &catalog.card_world_inference_rules,
             "cardWorldLaws": &catalog.card_world_laws,
+            "cardPlayModePrefs": &catalog.card_play_mode_prefs,
+            "cardBudgetTierPrefs": &catalog.card_budget_tier_prefs,
             "injectTypographyGuide": catalog.inject_typography_guide,
             "subscriptions": catalog.subscriptions,
             "activeAudioSurface": self.audio_lease.active_surface(),
@@ -3198,6 +3205,8 @@ impl TheaterManager {
             catalog.card_universal_status_prefs.remove(card_id);
             catalog.card_world_inference_rules.remove(card_id);
             catalog.card_world_laws.remove(card_id);
+            catalog.card_play_mode_prefs.remove(card_id);
+            catalog.card_budget_tier_prefs.remove(card_id);
             catalog.card_gallery_dirs.remove(card_id);
             catalog.card_vars.remove(card_id);
             catalog.subscriptions.retain(|s| s.target_id != card_id);
@@ -3373,6 +3382,7 @@ impl TheaterManager {
         }))
     }
 
+    #[allow(dead_code)]
     pub(super) fn get_cached_card_world_laws(
         &self,
         card_id: &str,
@@ -3383,6 +3393,14 @@ impl TheaterManager {
             .get(card_id)
             .map(|cache| cache.laws.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn get_cached_card_world_laws_cache(
+        &self,
+        card_id: &str,
+    ) -> Option<crate::domain::stage::TheaterCardWorldLawsCache> {
+        let catalog = self.lock_catalog();
+        catalog.card_world_laws.get(card_id).cloned()
     }
 
     pub fn get_resource_ledger(&self, session_id: &str) -> Result<Value> {
@@ -3717,20 +3735,44 @@ impl TheaterManager {
                 None
             }
         });
-        let (inherited_persona_analyzer_enabled, inherited_persona_analyzer_config) =
-            if let Some(pref) = catalog.card_consciousness_prefs.get(&card.id).cloned() {
-                (
-                    pref.enabled,
-                    pref.config.or_else(|| card.ruby_analyzer_config.clone()),
-                )
-            } else {
-                (
-                    card.ruby_analyzer_config
-                        .as_ref()
-                        .is_some_and(|cfg| cfg.enabled_by_default || !cfg.tasks.is_empty()),
-                    card.ruby_analyzer_config.clone(),
-                )
-            };
+        let inherited_play_mode = catalog
+            .card_play_mode_prefs
+            .get(&card.id)
+            .copied()
+            .unwrap_or(TheaterPlayMode::Original);
+        let inherited_budget_tier = catalog
+            .card_budget_tier_prefs
+            .get(&card.id)
+            .copied()
+            .unwrap_or_else(|| inherited_play_mode.recommended_budget_tier());
+        let (
+            inherited_persona_analyzer_enabled,
+            inherited_persona_analyzer_config,
+            inherited_world_inference_enabled,
+        ) = if let Some(pref) = catalog.card_consciousness_prefs.get(&card.id).cloned() {
+            (
+                pref.enabled,
+                pref.config.or_else(|| card.ruby_analyzer_config.clone()),
+                inherited_play_mode != TheaterPlayMode::Original,
+            )
+        } else if inherited_play_mode != TheaterPlayMode::Original {
+            let mut four_cfg = crate::domain::stage::living_mind_four_persona_analyzer_config();
+            let cycle = inherited_play_mode.default_consciousness_cycle();
+            four_cfg.cycle_length = cycle;
+            for t in &mut four_cfg.tasks {
+                t.cycle_positions = vec![cycle];
+                t.manual_only = false;
+            }
+            (true, Some(four_cfg), true)
+        } else {
+            (
+                card.ruby_analyzer_config
+                    .as_ref()
+                    .is_some_and(|cfg| cfg.enabled_by_default || !cfg.tasks.is_empty()),
+                card.ruby_analyzer_config.clone(),
+                false,
+            )
+        };
         let mut session = TheaterSession {
             id: session_id,
             title,
@@ -3780,7 +3822,9 @@ impl TheaterManager {
             resource_ledger: None,
             universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
             branch_universal_states: BTreeMap::new(),
-            world_inference_enabled: false,
+            world_inference_enabled: inherited_world_inference_enabled,
+            play_mode: inherited_play_mode,
+            budget_tier: inherited_budget_tier,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -3910,6 +3954,103 @@ impl TheaterManager {
         } else {
             self.save_single_session(&mut catalog, session_id)?;
         }
+        Ok(updated)
+    }
+
+    /// Unified Phase 5.1A play-mode & token-budget-tier update.
+    ///
+    /// - Persists per-card inheritance preferences (`card_play_mode_prefs` / `card_budget_tier_prefs`)
+    ///   so new sessions on the same card inherit the user's chosen play mode & budget tier while
+    ///   leaving all other existing sessions untouched.
+    /// - When `play_mode` is explicitly provided:
+    ///   - `Original`: disables `world_inference_enabled` & `persona_analyzer_enabled`.
+    ///   - `Immersive` (recommended): enables `world_inference_enabled` & four-part consciousness
+    ///     (4-turn cycle, preserving existing provider/model overrides) and selects `Standard` (256K)
+    ///     unless an explicit `budget_tier` is also supplied.
+    ///   - `DeepSim`: enables `world_inference_enabled` & four-part consciousness (2-turn cycle)
+    ///     and selects `Deep` (512K–1M) unless an explicit `budget_tier` is also supplied.
+    pub fn update_session_play_mode_and_budget(
+        &self,
+        session_id: &str,
+        play_mode: Option<TheaterPlayMode>,
+        budget_tier: Option<TheaterBudgetTier>,
+    ) -> Result<TheaterSession> {
+        let mut catalog = self.lock_catalog();
+        let (card_id, eff_mode, eff_tier, consciousness_pref, updated) = catalog
+            .sessions
+            .try_mutate(session_id, |session| -> Result<_> {
+                let mut mode_changed = false;
+                let mut next_consciousness_pref: Option<TheaterCardConsciousnessPref> = None;
+                if let Some(mode) = play_mode {
+                    session.play_mode = mode;
+                    mode_changed = true;
+                    match mode {
+                        TheaterPlayMode::Original => {
+                            session.world_inference_enabled = false;
+                            session.persona_analyzer_enabled = false;
+                            next_consciousness_pref = Some(TheaterCardConsciousnessPref {
+                                enabled: false,
+                                config: session.persona_analyzer_config.clone(),
+                            });
+                        }
+                        TheaterPlayMode::Immersive | TheaterPlayMode::DeepSim => {
+                            session.world_inference_enabled = true;
+                            session.persona_analyzer_enabled = true;
+                            let prev_provider = session
+                                .persona_analyzer_config
+                                .as_ref()
+                                .and_then(|c| c.provider_override.clone());
+                            let prev_model = session
+                                .persona_analyzer_config
+                                .as_ref()
+                                .and_then(|c| c.model_override.clone());
+                            let mut cfg =
+                                crate::domain::stage::living_mind_four_persona_analyzer_config();
+                            cfg.provider_override = prev_provider;
+                            cfg.model_override = prev_model;
+                            let cycle = mode.default_consciousness_cycle();
+                            cfg.cycle_length = cycle;
+                            for t in &mut cfg.tasks {
+                                t.cycle_positions = vec![cycle];
+                                t.manual_only = false;
+                            }
+                            session.persona_analyzer_config = Some(cfg.clone());
+                            next_consciousness_pref = Some(TheaterCardConsciousnessPref {
+                                enabled: true,
+                                config: Some(cfg),
+                            });
+                        }
+                    }
+                    if budget_tier.is_none() {
+                        session.budget_tier = mode.recommended_budget_tier();
+                    }
+                }
+                if let Some(tier) = budget_tier {
+                    session.budget_tier = tier;
+                }
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok((
+                    session.card_id.clone(),
+                    mode_changed.then_some(session.play_mode),
+                    Some(session.budget_tier),
+                    next_consciousness_pref,
+                    session.clone(),
+                ))
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+
+        if let Some(mode) = eff_mode {
+            catalog.card_play_mode_prefs.insert(card_id.clone(), mode);
+        }
+        if let Some(tier) = eff_tier {
+            catalog.card_budget_tier_prefs.insert(card_id.clone(), tier);
+        }
+        if let Some(pref) = consciousness_pref {
+            catalog.card_consciousness_prefs.insert(card_id, pref);
+        }
+        self.save_session_and_meta(&mut catalog, session_id)?;
         Ok(updated)
     }
 

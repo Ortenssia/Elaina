@@ -747,6 +747,170 @@ export default function InspectorTab({
               ))}
             </div>
 
+            {/* Phase 5.1C Concise Runtime Status Overview */}
+            {activeTrace.runtimeStatus && (() => {
+              const rs = activeTrace.runtimeStatus;
+              const playModeLabel =
+                rs.playMode === "immersive"
+                  ? "沉浸模式"
+                  : rs.playMode === "deep_sim"
+                    ? "深度模拟"
+                    : "原卡模式";
+              const tierLabel =
+                rs.budgetTier === "light"
+                  ? "轻量 64K"
+                  : rs.budgetTier === "deep"
+                    ? "深度 512K–1M"
+                    : "标准 256K";
+              const rowCls = "flex items-center justify-between gap-2 text-[11.5px]";
+              const lblCls = isDarkCodex ? "text-slate-400" : "text-[#7A6548]";
+              const valCls = "font-mono font-medium";
+              return (
+                <div
+                  data-testid="inspector-runtime-status-overview"
+                  className={`rounded-[8px] border p-2.5 text-[12px] space-y-2 ${
+                    isDarkCodex
+                      ? "border-indigo-400/35 bg-[#191D2A] text-slate-200"
+                      : "border-[#C9B38B] bg-[#FBF5E6] text-[#3B2E20]"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={
+                        isDarkCodex
+                          ? "font-semibold text-slate-100"
+                          : "font-semibold text-[#2E2317]"
+                      }
+                    >
+                      运行态势总览
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-medium ${
+                          isDarkCodex
+                            ? "border border-indigo-400/40 bg-indigo-500/20 text-indigo-200"
+                            : "border border-[#B7C2DC] bg-[#EEF1F8] text-[#38487E]"
+                        }`}
+                      >
+                        {playModeLabel}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono ${
+                          isDarkCodex
+                            ? "border border-slate-600 bg-slate-800 text-slate-200"
+                            : "border border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E]"
+                        }`}
+                      >
+                        {tierLabel}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div
+                      className={`rounded-md border p-2 space-y-1 ${
+                        isDarkCodex
+                          ? "border-slate-700/75 bg-slate-900/50"
+                          : "border-[#E3D3B3] bg-[#FFFDF8]"
+                      }`}
+                    >
+                      <div className={rowCls}>
+                        <span className={lblCls}>世界系统</span>
+                        <span className={valCls}>{rs.worldEnabled ? "已启用" : "未启用"}</span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>世界规律</span>
+                        <span className={valCls}>{rs.worldLawsCount} 条</span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>世界书取材</span>
+                        <span className={valCls}>
+                          {rs.worldLoreIncluded} / {rs.worldLoreEligible} 条
+                        </span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>本轮触发 · 提示</span>
+                        <span className={valCls}>
+                          {rs.worldTriggeredCount} 条 · {rs.worldCueTokens} tok
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`rounded-md border p-2 space-y-1 ${
+                        isDarkCodex
+                          ? "border-slate-700/75 bg-slate-900/50"
+                          : "border-[#E3D3B3] bg-[#FFFDF8]"
+                      }`}
+                    >
+                      <div className={rowCls}>
+                        <span className={lblCls}>意识引擎</span>
+                        <span className={valCls}>
+                          {!rs.consciousnessEnabled
+                            ? "未启用"
+                            : rs.consciousnessManualOnly
+                              ? "仅手动"
+                              : `每 ${rs.consciousnessCycle} 轮`}
+                        </span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>上次分析</span>
+                        <span className={valCls}>
+                          {rs.consciousnessLastFloor != null
+                            ? `第 ${rs.consciousnessLastFloor} 幕`
+                            : "尚未分析"}
+                        </span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>待分析剧情</span>
+                        <span className={valCls}>{rs.consciousnessPendingTurns} 幕</span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>未覆盖剧情</span>
+                        <span
+                          className={`${valCls} ${
+                            rs.consciousnessUncoveredTurns > 0
+                              ? isDarkCodex
+                                ? "text-amber-300"
+                                : "text-[#9A3535]"
+                              : ""
+                          }`}
+                        >
+                          {rs.consciousnessUncoveredTurns} 幕
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`rounded-md border p-2 space-y-1 ${
+                        isDarkCodex
+                          ? "border-slate-700/75 bg-slate-900/50"
+                          : "border-[#E3D3B3] bg-[#FFFDF8]"
+                      }`}
+                    >
+                      <div className={rowCls}>
+                        <span className={lblCls}>上下文</span>
+                        <span className={valCls}>
+                          {rs.contextUsedTokens.toLocaleString()} /{" "}
+                          {rs.contextBudgetTokens.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>输出预留</span>
+                        <span className={valCls}>
+                          {rs.outputReserveTokens.toLocaleString()} tok
+                        </span>
+                      </div>
+                      <div className={rowCls}>
+                        <span className={lblCls}>额外模型请求</span>
+                        <span className={valCls}>{rs.extraModelCalls}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Read-only Consciousness & Visibility Diagnostic Block */}
             <div
               data-testid="inspector-consciousness-diagnostics"
