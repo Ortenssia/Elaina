@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–6 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Tracks 1–7 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
 
 ## Scope
 
@@ -173,3 +173,39 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Problems encountered**: `infra::loader::bootstrap::tests` leaked ambient `ELAINA_DATABASE_URL` under `--no-default-features` and `invoke_persona_analyzer_llm` overwrote primary errors on fallback failure; both fixed and regression-tested before final verification.
 - **Remaining risks/follow-up**: Two pre-existing non-Theater unused Web files (`OfflineJourneyCard.tsx`, `capabilityPresentation.ts`) and 3 pre-existing `elaina-tauri` dead-code warnings remain outside this remediation scope.
 - **Commit**: `refactor(theater): complete full audit remediation, sidecar cancel/breaker, Phase 5.1 closure, and bubble chime`
+
+---
+
+## Track 7 Planning Record: Image Lightbox & Sandbox Zoom Centering
+
+- **Scope**: Fix both Theater image-zoom centering bugs across the host Lightbox and sandboxed card `<iframe>` widgets:
+  1. **Host `TheaterLightboxOverlay` zoom centering & pointer pan (`Web/src/UI/Theater/overlays/TheaterGalleryModal.tsx`)**:
+     - Replace `items-center justify-center` on the `overflow-auto` lightbox stage with `m-auto shrink-0` on media and fallback elements so zoomed images exceeding the viewport never clip into unreachable negative scroll coordinates.
+     - Auto-center `scrollLeft` and `scrollTop` whenever entering zoomed view, and add click-vs-drag pointer panning while zoomed.
+  2. **Sandbox `<iframe>` image zoom promotion & `overlayPinner` centering (`Web/src/Sandbox/{types.ts,overlayPinner.ts,host.ts}`, `Web/src/UI/Theater/TheaterHtmlWidget.tsx`)**:
+     - Add an `elaina_sandbox_open_lightbox` message from sandbox frames to `TheaterHtmlWidget`, forwarding directly to `dispatchOpenTheaterLightbox` (top-level centered `z-[95]` host Lightbox, escaping iframe viewport bounds).
+     - Promote image viewing to the host Lightbox on: (a) unhandled bubble-phase clicks on standalone display `<img>` elements (`naturalWidth >= 140`, `naturalHeight >= 100`, not inside buttons, links, or form inputs), (b) `dblclick` on any display `<img>`, and (c) pure-image card-script `position: fixed` lightboxes detected by `overlayPinner` (single large `<img>`, zero form controls, minimal text — forward `src` to host Lightbox and cleanly dismiss the in-iframe overlay so card JS state resets).
+     - Extend `overlayPinner.ts` to vertically center non-fullscreen `position: fixed` modal/dialog popups inside tall iframes within the visible viewport slice.
+- **Affected surfaces**: `elaina-rs/Web/src/UI/Theater/overlays/TheaterGalleryModal.tsx`, `elaina-rs/Web/src/UI/Theater/TheaterHtmlWidget.tsx`, `elaina-rs/Web/src/Sandbox/{types.ts,overlayPinner.ts,host.ts}`, `elaina-rs/Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`.
+- **Path/OS compatibility check**: Pure React/TypeScript/DOM/CSS logic inside the existing `elaina-sandbox` `postMessage` boundary; zero OS-specific APIs or hard-coded paths; works identically on Windows, Linux, macOS, and Android.
+- **Implementation steps**:
+  1. Update `TheaterLightboxOverlay` in `TheaterGalleryModal.tsx` (`m-auto shrink-0`, auto-center scroll on zoom entry, click-vs-drag pointer panning).
+  2. Wire `elaina_sandbox_open_lightbox` across `Sandbox/types.ts`, `Sandbox/host.ts`, `Sandbox/overlayPinner.ts`, and `TheaterHtmlWidget.tsx` (standalone image click/`dblclick` promotion, pure-image fixed-overlay promotion + clean dismiss, and tall-iframe fixed modal vertical centering).
+  3. Add regression checks, run full Web + Playwright compat checks, rebuild Debug `elaina-tauri`, and deploy atomically to `Startup/elaina-tauri-debug.exe` (Release untouched).
+- **Verification**:
+  - `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:theater-unit` & `check:docs`, `vite build`)
+  - `npm --prefix elaina-rs/Web run check:theater-compat`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug)
+- **Real-run plan**: Verify headless Chromium Playwright sandbox checks (`check:theater-compat`) covering zoomed lightbox scroll centering, sandbox `elaina_sandbox_open_lightbox` promotion, pure-image overlay dismiss, and tall-iframe modal vertical centering, plus Debug executable build; foreground desktop drag/zoom ergonomics remain for user visual confirmation.
+- **Startup sync plan**: Deploy verified Debug build to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+- **Rollback/follow-up risks**: Standalone `<img>` promotion must strictly ignore images inside `<button>`, `<a>`, `<label>`, or interactive controls and honor `event.defaultPrevented` so card-authored click handlers continue working; pure-image overlay dismissal must avoid looping if a card script immediately re-opens on click.
+
+### Track 7 Result Record
+
+- **Changed**: Fixed `TheaterLightboxOverlay` zoomed scroll clipping (`m-auto shrink-0`, auto-center scroll on zoom/load, click-vs-drag pointer pan in `TheaterGalleryModal.tsx`); added `elaina_sandbox_open_lightbox` promotion (`Sandbox/{types,overlayPinner,host}.ts`, `Service/theaterBridgeHost.ts`, `TheaterHtmlWidget.tsx`, `cardGallery.ts`, `useTheaterGalleryCache.ts`) for standalone `<img>` click/`dblclick` and pure-image in-iframe lightboxes (with clean dismissal and 400 ms cooldown) plus tall-iframe fixed modal vertical centering.
+- **Verified**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` [241 links / 55 files], `check:protocol`, `check:core-boundaries`, `check:release-gate`, `check:theater-unit`, fresh `dist/sandbox/bridge.js` 203.62 kB), `npm --prefix elaina-rs/Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Web build, pure-Node Theater checks, headless Chromium Playwright compat suite, and Windows Debug compilation passed; live desktop drag/zoom visual ergonomics remain for user interactive confirmation.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 75.6 MB, SHA-256 `7A03224A4A01999DE76B5B3DB184FC352E029362D70770D847E305CB4EA7548F`, relaunched cleanly after stopping PID 22416; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Remaining risks/follow-up**: Monitor third-party card scripts that re-open custom overlays immediately on backdrop click; 400 ms promotion cooldown prevents loops.
+- **Commit**: `fix(theater): center sandbox card image zoom and host Lightbox magnification`

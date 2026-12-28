@@ -6,8 +6,10 @@ import {
 } from "./legacyParentRewriter";
 import {
   createFixedOverlayPinner,
+  dismissInIframeImageOverlay,
   HYDRATE_STAGE_ATTR,
   isInsideHydrateStage,
+  isZoomableDisplayImage,
   OVERLAY_CANDIDATE_SELECTOR,
   PINNED_OVERLAY_ATTR,
   rewriteViewportHeightUnitsInCss,
@@ -3275,13 +3277,79 @@ export function bootSandboxHost(): void {
       reportHeight(rpc);
     });
   };
+  const collectSandboxZoomableGallery = (): Array<{ url: string; alt?: string }> => {
+    const root = getLiveMountRoot() ?? document.body;
+    if (!root) return [];
+    const seen = new Set<string>();
+    const out: Array<{ url: string; alt?: string }> = [];
+    for (const img of Array.from(root.querySelectorAll("img"))) {
+      if (!isZoomableDisplayImage(img)) continue;
+      const url = (img.currentSrc || img.getAttribute("src") || "").trim();
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const alt = (img.getAttribute("alt") || img.getAttribute("title") || "").trim();
+      out.push(alt ? { url, alt } : { url });
+    }
+    return out;
+  };
+
+  const emitOpenLightbox = (img: HTMLImageElement) => {
+    const url = (img.currentSrc || img.getAttribute("src") || "").trim();
+    if (!url) return;
+    const alt = (img.getAttribute("alt") || img.getAttribute("title") || "").trim();
+    const gallery = collectSandboxZoomableGallery();
+    rpc.post({
+      type: "elaina_sandbox_open_lightbox",
+      url,
+      ...(alt ? { alt } : {}),
+      ...(gallery.length > 0 ? { gallery } : {}),
+    });
+  };
+
   const overlayPinner = createFixedOverlayPinner({
     isFixedViewportAppActive: () => isFixedViewportAppActive,
     isSessionScriptHostMode: () => isSessionScriptHostMode,
     onOverlayStateChange: () => {
       scheduleReportHeight();
     },
+    onPromoteImageLightbox: (img, overlayEl) => {
+      emitOpenLightbox(img);
+      dismissInIframeImageOverlay(overlayEl);
+    },
   });
+
+  const INTERACTIVE_IMAGE_ANCESTOR_SELECTOR =
+    'a[href], button, input, select, textarea, label, [role="button"], [onclick]';
+
+  const onSandboxImageClick = (ev: MouseEvent) => {
+    if (teardownDone || isSessionScriptHostMode) return;
+    if (ev.defaultPrevented || ev.button !== 0) return;
+    const target = ev.target;
+    if (!(target instanceof HTMLImageElement)) return;
+    if (!isZoomableDisplayImage(target)) return;
+    if (target.hasAttribute("onclick") || typeof target.onclick === "function") return;
+    if (target.closest(INTERACTIVE_IMAGE_ANCESTOR_SELECTOR)) return;
+
+    const clickAt = Date.now();
+    const hadPinnedBefore = overlayPinner.hasPinned();
+    window.requestAnimationFrame(() => {
+      if (teardownDone || isSessionScriptHostMode) return;
+      if (overlayPinner.getLastPromotedAt() >= clickAt - 50) return;
+      if (!hadPinnedBefore && overlayPinner.hasPinned()) return;
+      emitOpenLightbox(target);
+    });
+  };
+
+  const onSandboxImageDblClick = (ev: MouseEvent) => {
+    if (teardownDone || isSessionScriptHostMode) return;
+    const target = ev.target;
+    if (!(target instanceof HTMLImageElement)) return;
+    if (!isZoomableDisplayImage(target)) return;
+    emitOpenLightbox(target);
+  };
+
+  document.addEventListener("click", onSandboxImageClick, false);
+  document.addEventListener("dblclick", onSandboxImageDblClick, false);
   const onAnimOrTransitionEnd = (ev: Event) => {
     if (teardownDone) return;
     if (ev.target instanceof Node && isInsideHydrateStage(ev.target)) return;
@@ -4400,6 +4468,8 @@ export function bootSandboxHost(): void {
     try {
       document.removeEventListener("animationend", onAnimOrTransitionEnd, true);
       document.removeEventListener("transitionend", onAnimOrTransitionEnd, true);
+      document.removeEventListener("click", onSandboxImageClick, false);
+      document.removeEventListener("dblclick", onSandboxImageDblClick, false);
       document.removeEventListener("click", onSessionOverlayClick, true);
       window.removeEventListener("resize", onHostWindowResize);
       window.removeEventListener("pointerdown", onSessionOverlayPointerDown, true);

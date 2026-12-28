@@ -19,6 +19,131 @@ export interface FixedOverlayPinnerOptions {
   isFixedViewportAppActive: () => boolean;
   isSessionScriptHostMode: () => boolean;
   onOverlayStateChange?: () => void;
+  onPromoteImageLightbox?: (img: HTMLImageElement, overlayEl: HTMLElement) => void;
+}
+
+const IMAGE_LIGHTBOX_FORM_SELECTOR =
+  "input, textarea, select, [contenteditable='true']";
+const IMAGE_LIGHTBOX_CLOSE_SELECTOR =
+  "[aria-label*='close' i], [aria-label*='关闭'], .close, [class*='close']";
+const IMAGE_LIGHTBOX_CLOSE_TEXT_RE = /^(?:×|✕|✖|x|关闭|close)$/i;
+
+export function isZoomableDisplayImage(img: HTMLImageElement): boolean {
+  if (!img || !img.isConnected || isInsideHydrateStage(img)) return false;
+  if (!img.complete || img.naturalWidth < 140 || img.naturalHeight < 100) return false;
+  const cs = window.getComputedStyle(img);
+  const opacity = Number.parseFloat(cs.opacity);
+  if (
+    cs.display === "none" ||
+    cs.visibility === "hidden" ||
+    (Number.isFinite(opacity) && opacity < 0.05)
+  ) {
+    return false;
+  }
+  const rect = img.getBoundingClientRect();
+  return rect.width >= 64 && rect.height >= 64;
+}
+
+function isLikelyCloseButton(el: Element): boolean {
+  if (el.matches(IMAGE_LIGHTBOX_CLOSE_SELECTOR)) return true;
+  const text = (el.textContent || "").trim();
+  return text.length > 0 && IMAGE_LIGHTBOX_CLOSE_TEXT_RE.test(text);
+}
+
+/**
+ * Detects pure-image card-script `position: fixed` lightboxes (no form controls, exactly 1 large
+ * visible `<img>`, minimal text, <= 2 non-close buttons) so the sandbox can promote the image to
+ * Theater's top-level centered Lightbox and dismiss the cramped in-iframe overlay cleanly.
+ */
+export function detectPureImageLightbox(el: HTMLElement): HTMLImageElement | null {
+  if (!el || !el.isConnected || isInsideHydrateStage(el)) return null;
+  if (el.id === "elaina-sandbox-root") return null;
+  const cs = window.getComputedStyle(el);
+  if (cs.position !== "fixed") return null;
+  const opacity = Number.parseFloat(cs.opacity);
+  if (
+    cs.display === "none" ||
+    cs.visibility === "hidden" ||
+    cs.pointerEvents === "none" ||
+    (Number.isFinite(opacity) && opacity < 0.05)
+  ) {
+    return null;
+  }
+  if (el.querySelector(IMAGE_LIGHTBOX_FORM_SELECTOR)) return null;
+
+  const trimmedText = (el.innerText || el.textContent || "").trim();
+  if (trimmedText.length > 80) return null;
+
+  const imgs = Array.from(el.querySelectorAll("img"));
+  const largeVisibleImgs: HTMLImageElement[] = [];
+  for (const img of imgs) {
+    if (!img.complete || img.naturalWidth < 140 || img.naturalHeight < 100) continue;
+    const ics = window.getComputedStyle(img);
+    const iop = Number.parseFloat(ics.opacity);
+    if (
+      ics.display === "none" ||
+      ics.visibility === "hidden" ||
+      (Number.isFinite(iop) && iop < 0.05)
+    ) {
+      continue;
+    }
+    const r = img.getBoundingClientRect();
+    if (r.width >= 120 && r.height >= 100) {
+      largeVisibleImgs.push(img);
+    }
+  }
+  if (largeVisibleImgs.length !== 1) return null;
+
+  let nonCloseButtons = 0;
+  for (const btn of Array.from(el.querySelectorAll("button, [role='button']"))) {
+    const bcs = window.getComputedStyle(btn);
+    if (bcs.display === "none" || bcs.visibility === "hidden") continue;
+    if (!isLikelyCloseButton(btn)) {
+      nonCloseButtons += 1;
+      if (nonCloseButtons > 2) return null;
+    }
+  }
+
+  return largeVisibleImgs[0];
+}
+
+/**
+ * Cleanly dismisses an in-iframe image overlay by clicking its close button (or falling back to
+ * clicking the overlay backdrop itself) so card JS/Vue preview state resets cleanly.
+ */
+export function dismissInIframeImageOverlay(el: HTMLElement): void {
+  if (!el || !el.isConnected) return;
+  const closeCandidates = Array.from(
+    el.querySelectorAll<HTMLElement>(IMAGE_LIGHTBOX_CLOSE_SELECTOR),
+  );
+  for (const candidate of closeCandidates) {
+    if (candidate === el) continue;
+    const cs = window.getComputedStyle(candidate);
+    if (cs.display === "none" || cs.visibility === "hidden") continue;
+    try {
+      candidate.click();
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  for (const btn of Array.from(el.querySelectorAll<HTMLElement>("button, [role='button']"))) {
+    const cs = window.getComputedStyle(btn);
+    if (cs.display === "none" || cs.visibility === "hidden") continue;
+    if (isLikelyCloseButton(btn)) {
+      try {
+        btn.click();
+        return;
+      } catch {
+        // fall through
+      }
+    }
+  }
+  try {
+    el.click();
+  } catch {
+    // ignore
+  }
 }
 
 export function isInsideHydrateStage(node: Node | null): boolean {
@@ -110,14 +235,31 @@ function ensurePinnedOverlayStyle(): void {
  * its header/close button above `y = 0`.
  */
 export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
-  const { isFixedViewportAppActive, isSessionScriptHostMode, onOverlayStateChange } = options;
+  const {
+    isFixedViewportAppActive,
+    isSessionScriptHostMode,
+    onOverlayStateChange,
+    onPromoteImageLightbox,
+  } = options;
   let viewport: SandboxVisibleViewport | null = null;
   let scheduled = false;
   let lastRunAt = 0;
+  let lastPromotedAt = 0;
+  let lastPromotedSrc = "";
   let fullScanNeeded = true;
   const saved = new WeakMap<HTMLElement, Map<string, [string, string]>>();
   const pinned = new Set<HTMLElement>();
+  const centeredPopups = new Set<HTMLElement>();
   const dirtyCandidates = new Set<HTMLElement>();
+
+  const saveOriginalStyles = (el: HTMLElement) => {
+    if (saved.has(el)) return;
+    const orig = new Map<string, [string, string]>();
+    for (const prop of PINNED_OVERLAY_PROPS) {
+      orig.set(prop, [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+    }
+    saved.set(el, orig);
+  };
 
   const restoreScrollPinProps = (el: HTMLElement) => {
     const orig = saved.get(el);
@@ -138,6 +280,7 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
 
   const unpin = (el: HTMLElement): boolean => {
     const wasPinned = pinned.delete(el);
+    const wasCentered = centeredPopups.delete(el);
     const orig = saved.get(el);
     if (orig) {
       for (const [prop, [value, priority]] of orig) {
@@ -147,7 +290,53 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
     }
     saved.delete(el);
     el.removeAttribute(PINNED_OVERLAY_ATTR);
-    return wasPinned;
+    return wasPinned || wasCentered;
+  };
+
+  const applyCenteredPopup = (
+    el: HTMLElement,
+    vp: SandboxVisibleViewport,
+    cs: CSSStyleDeclaration,
+  ): boolean => {
+    const wasTracked = centeredPopups.has(el);
+    pinned.delete(el);
+    saveOriginalStyles(el);
+    centeredPopups.add(el);
+
+    const maxH = Math.max(120, Math.round(vp.height - 24));
+    const maxHPx = `${maxH}px`;
+    const rect = el.getBoundingClientRect();
+    const usesCenterTransform =
+      typeof cs.transform === "string" &&
+      cs.transform !== "none" &&
+      /matrix\([^,]+,\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*-/.test(cs.transform);
+    const targetTop = usesCenterTransform
+      ? Math.round(vp.top + vp.height / 2)
+      : Math.max(
+          Math.round(vp.top + 12),
+          Math.round(vp.top + (vp.height - Math.min(rect.height || maxH, maxH)) / 2),
+        );
+    const topPx = `${targetTop}px`;
+
+    if (
+      el.style.getPropertyValue("top") !== topPx ||
+      el.style.getPropertyPriority("top") !== "important"
+    ) {
+      el.style.setProperty("top", topPx, "important");
+    }
+    if (
+      el.style.getPropertyValue("bottom") !== "auto" ||
+      el.style.getPropertyPriority("bottom") !== "important"
+    ) {
+      el.style.setProperty("bottom", "auto", "important");
+    }
+    if (
+      el.style.getPropertyValue("max-height") !== maxHPx ||
+      el.style.getPropertyPriority("max-height") !== "important"
+    ) {
+      el.style.setProperty("max-height", maxHPx, "important");
+    }
+    return !wasTracked;
   };
 
   const apply = (
@@ -157,13 +346,8 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
     scrollPin: boolean,
   ): boolean => {
     const wasPinned = pinned.has(el);
-    if (!saved.has(el)) {
-      const orig = new Map<string, [string, string]>();
-      for (const prop of PINNED_OVERLAY_PROPS) {
-        orig.set(prop, [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
-      }
-      saved.set(el, orig);
-    }
+    centeredPopups.delete(el);
+    saveOriginalStyles(el);
     if (el.getAttribute(PINNED_OVERLAY_ATTR) !== "1") {
       el.setAttribute(PINNED_OVERLAY_ATTR, "1");
     }
@@ -223,13 +407,14 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
     docH: number,
     scrollPin: boolean,
   ): boolean => {
+    const isTracked = pinned.has(el) || centeredPopups.has(el);
     if (!el.isConnected || isInsideHydrateStage(el)) {
-      return pinned.has(el) ? unpin(el) : false;
+      return isTracked ? unpin(el) : false;
     }
     const isPinned = pinned.has(el);
     const cs = window.getComputedStyle(el);
     if (cs.position !== "fixed") {
-      return isPinned ? unpin(el) : false;
+      return isTracked ? unpin(el) : false;
     }
     const opacity = Number.parseFloat(cs.opacity);
     if (
@@ -238,20 +423,50 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
       cs.pointerEvents === "none" ||
       (Number.isFinite(opacity) && opacity < 0.05)
     ) {
-      return isPinned ? unpin(el) : false;
+      return isTracked ? unpin(el) : false;
     }
+
+    // Pure-image card-script Lightbox promotion: lift image out of cramped iframe into host Lightbox.
+    if (!isSessionScriptHostMode() && onPromoteImageLightbox) {
+      const pureImg = detectPureImageLightbox(el);
+      if (pureImg) {
+        const src = (pureImg.currentSrc || pureImg.getAttribute("src") || "").trim();
+        const now = Date.now();
+        if (src && (now - lastPromotedAt >= 400 || src !== lastPromotedSrc)) {
+          lastPromotedAt = now;
+          lastPromotedSrc = src;
+          if (isTracked) unpin(el);
+          onPromoteImageLightbox(pureImg, el);
+        }
+        return false;
+      }
+    }
+
     if (isFixedViewportAppActive() && !scrollPin && !el.matches(OVERLAY_CANDIDATE_SELECTOR)) {
-      return isPinned ? unpin(el) : false;
+      return isTracked ? unpin(el) : false;
     }
-    if (!isPinned) {
-      const rect = el.getBoundingClientRect();
-      const coversViewport =
-        rect.top <= 4 &&
-        rect.height >= Math.max(40, docH * 0.85) &&
-        rect.width >= Math.max(120, docW * 0.6);
-      if (!coversViewport) return false;
+    const rect = el.getBoundingClientRect();
+    const coversViewport =
+      rect.top <= 4 &&
+      rect.height >= Math.max(40, docH * 0.85) &&
+      rect.width >= Math.max(120, docW * 0.6);
+    if (isPinned || coversViewport) {
+      return apply(el, vp, docH, scrollPin);
     }
-    return apply(el, vp, docH, scrollPin);
+
+    // Non-fullscreen centered `position: fixed` modal/dialog popup in tall iframes:
+    // keep vertically centered inside the visible viewport slice `vp`.
+    if (
+      scrollPin &&
+      vp &&
+      el.matches(OVERLAY_CANDIDATE_SELECTOR) &&
+      rect.width >= 120 &&
+      rect.height >= 60
+    ) {
+      return applyCenteredPopup(el, vp, cs);
+    }
+
+    return centeredPopups.has(el) ? unpin(el) : false;
   };
 
   const run = () => {
@@ -262,6 +477,9 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
       for (const el of Array.from(pinned)) {
         if (unpin(el)) changed = true;
       }
+      for (const el of Array.from(centeredPopups)) {
+        if (unpin(el)) changed = true;
+      }
       if (changed) onOverlayStateChange?.();
       return;
     }
@@ -270,7 +488,7 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
     const vp = viewport;
     const scrollPin = Boolean(vp) && docH - (vp?.height ?? docH) > 48;
 
-    const toCheck = new Set<HTMLElement>(pinned);
+    const toCheck = new Set<HTMLElement>([...pinned, ...centeredPopups]);
     if (fullScanNeeded) {
       fullScanNeeded = false;
       for (const child of Array.from(document.body.children)) {
@@ -338,17 +556,34 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
       const scrollPin = docH - height > 48;
       // Re-pin / re-clamp already tracked overlays immediately so open modals follow host scrolling/resize.
       for (const el of Array.from(pinned)) apply(el, viewport, docH, scrollPin);
-      schedule(undefined, pinned.size === 0);
+      for (const el of Array.from(centeredPopups)) {
+        if (scrollPin) {
+          applyCenteredPopup(el, viewport, window.getComputedStyle(el));
+        } else {
+          unpin(el);
+        }
+      }
+      schedule(undefined, pinned.size === 0 && centeredPopups.size === 0);
     },
     handleWindowResize() {
-      if (pinned.size === 0) return;
+      if (pinned.size === 0 && centeredPopups.size === 0) return;
       const docH = Math.max(1, window.innerHeight);
       const vp = viewport;
       const scrollPin = Boolean(vp) && docH - (vp?.height ?? docH) > 48;
       for (const el of Array.from(pinned)) apply(el, vp, docH, scrollPin);
+      for (const el of Array.from(centeredPopups)) {
+        if (scrollPin && vp) {
+          applyCenteredPopup(el, vp, window.getComputedStyle(el));
+        } else {
+          unpin(el);
+        }
+      }
     },
     hasPinned(): boolean {
-      return pinned.size > 0;
+      return pinned.size > 0 || centeredPopups.size > 0;
+    },
+    getLastPromotedAt(): number {
+      return lastPromotedAt;
     },
     schedule,
   };

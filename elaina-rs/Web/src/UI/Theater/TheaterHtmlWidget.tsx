@@ -37,7 +37,33 @@ import {
   type CardAccentPalette,
   type TheaterStageSurfaceTheme,
 } from "../../Sandbox/themeTokens";
+import { isTheaterProxyUrl, stripInternalRetryParams } from "../../Service/theaterMediaProxy";
+import { dispatchOpenTheaterLightbox, resolveLocalGalleryOverride } from "./cardGallery";
 export { isMvuVariableUpdateDebugScript as isMvuVariableUpdateDebugRegex } from "./renderers/theaterDisplayRegex";
+
+function unwrapSandboxProxyImageUrl(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (isTheaterProxyUrl(trimmed) || /^\/proxy\?/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed, "https://elaina-sandbox.localhost");
+      const upstream = parsed.searchParams.get("url");
+      if (upstream && upstream.trim()) {
+        return stripInternalRetryParams(upstream.trim());
+      }
+    } catch {
+      const m = trimmed.match(/[?&]url=([^&]+)/i);
+      if (m?.[1]) {
+        try {
+          return stripInternalRetryParams(decodeURIComponent(m[1]).trim());
+        } catch {
+          return stripInternalRetryParams(m[1].trim());
+        }
+      }
+    }
+  }
+  return stripInternalRetryParams(trimmed);
+}
 
 export interface ExtractedCardHtmlWidget {
   id: string;
@@ -1079,6 +1105,34 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             onFallbackToGrimoire: callbacksRef.current.onFallbackToGrimoire,
           };
           window.dispatchEvent(new CustomEvent(THEATER_SANDBOX_CONTEXTMENU_EVENT, { detail }));
+          break;
+        }
+        case "elaina_sandbox_open_lightbox": {
+          const rawUrl = unwrapSandboxProxyImageUrl(msg.url);
+          if (!rawUrl) break;
+          const resolvedSrc = resolveLocalGalleryOverride(rawUrl) || rawUrl;
+          const gallery = Array.isArray(msg.gallery)
+            ? msg.gallery
+                .map((entry) => {
+                  const gRaw = unwrapSandboxProxyImageUrl(entry?.url ?? "");
+                  if (!gRaw) return null;
+                  return {
+                    src: resolveLocalGalleryOverride(gRaw) || gRaw,
+                    rawUrl: gRaw,
+                    title: entry?.alt?.trim() || widget.name || "卡内插图",
+                  };
+                })
+                .filter(
+                  (entry): entry is { src: string; rawUrl: string; title: string } =>
+                    entry !== null,
+                )
+            : undefined;
+          dispatchOpenTheaterLightbox({
+            src: resolvedSrc,
+            rawUrl,
+            title: msg.alt?.trim() || widget.name || "卡内插图",
+            ...(gallery && gallery.length > 0 ? { gallery } : {}),
+          });
           break;
         }
         case "elaina_sandbox_prompt_ready_response": {

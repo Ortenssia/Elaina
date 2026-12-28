@@ -274,7 +274,27 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
   onSaveToLocal,
 }) => {
   const [zoomed, setZoomed] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const [savingSingle, setSavingSingle] = useState(false);
+  const stageScrollRef = useRef<HTMLDivElement | null>(null);
+  const panStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+    moved: boolean;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startScrollLeft: 0,
+    startScrollTop: 0,
+    moved: false,
+  });
+  const suppressNextClickRef = useRef(false);
 
   const clampedIndex = Math.max(0, Math.min(items.length - 1, index));
   const current = items[clampedIndex];
@@ -287,9 +307,109 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
     cardId,
   });
 
+  const centerStageScroll = useCallback(() => {
+    const el = stageScrollRef.current;
+    if (!el) return;
+    el.scrollLeft = Math.max(0, Math.round((el.scrollWidth - el.clientWidth) / 2));
+    el.scrollTop = Math.max(0, Math.round((el.scrollHeight - el.clientHeight) / 2));
+  }, []);
+
   useEffect(() => {
     setZoomed(false);
+    setIsPanning(false);
+    panStateRef.current.active = false;
+    panStateRef.current.moved = false;
+    suppressNextClickRef.current = false;
   }, [clampedIndex, current?.src]);
+
+  useEffect(() => {
+    const el = stageScrollRef.current;
+    if (!el) return;
+    if (!zoomed) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+      setIsPanning(false);
+      panStateRef.current.active = false;
+      return;
+    }
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      centerStageScroll();
+      raf2 = window.requestAnimationFrame(() => {
+        centerStageScroll();
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [zoomed, clampedIndex, imgState.effectiveSrc, centerStageScroll]);
+
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!zoomed || e.button !== 0) return;
+      const stage = stageScrollRef.current;
+      if (!stage) return;
+      if ((e.target as HTMLElement | null)?.closest("button")) return;
+      panStateRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startScrollLeft: stage.scrollLeft,
+        startScrollTop: stage.scrollTop,
+        moved: false,
+      };
+      setIsPanning(true);
+      try {
+        stage.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore pointer capture failures
+      }
+    },
+    [zoomed],
+  );
+
+  const handleStagePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const state = panStateRef.current;
+    if (!state.active) return;
+    const stage = stageScrollRef.current;
+    if (!stage) return;
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+    if (!state.moved && Math.hypot(dx, dy) > 5) {
+      state.moved = true;
+    }
+    if (state.moved) {
+      stage.scrollLeft = state.startScrollLeft - dx;
+      stage.scrollTop = state.startScrollTop - dy;
+    }
+  }, []);
+
+  const endStagePan = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const state = panStateRef.current;
+    if (!state.active) return;
+    const wasDragged = state.moved;
+    const pointerId = state.pointerId;
+    state.active = false;
+    state.pointerId = null;
+    state.moved = false;
+    setIsPanning(false);
+    if (wasDragged) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 60);
+    }
+    if (pointerId !== null) {
+      try {
+        stageScrollRef.current?.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    void e;
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -394,8 +514,24 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
 
       {/* Main Image Stage */}
       <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-auto py-3"
+        ref={stageScrollRef}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            return;
+          }
+          if (e.target === stageScrollRef.current) {
+            onClose();
+          }
+        }}
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={endStagePan}
+        onPointerCancel={endStagePan}
+        className={`relative flex min-h-0 w-full flex-1 overflow-auto py-3 ${
+          zoomed ? (isPanning ? "cursor-grabbing select-none" : "cursor-grab select-none") : ""
+        }`}
       >
         {items.length > 1 && (
           <button
@@ -409,7 +545,7 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
         )}
 
         {imgState.failed ? (
-          <div className="rounded-xl border border-[#C5A265]/45 bg-[#251E1D] px-6 py-5 text-center text-[13px] text-[#E6D6BC]">
+          <div className="m-auto shrink-0 rounded-xl border border-[#C5A265]/45 bg-[#251E1D] px-6 py-5 text-center text-[13px] text-[#E6D6BC]">
             <div>▲ 当前图片暂不可达（可能是外链图床受限）</div>
             <div className="mt-1.5 max-w-[460px] truncate font-mono text-[12px] text-[#A89882]">
               {current.rawUrl}
@@ -423,7 +559,7 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
             </button>
           </div>
         ) : !imgState.readyToRender ? (
-          <div className="rounded-xl border border-[#C5A265]/30 bg-[#251E1D]/85 px-5 py-3 text-[12.5px] text-[#D8C7A8]">
+          <div className="m-auto shrink-0 rounded-xl border border-[#C5A265]/30 bg-[#251E1D]/85 px-5 py-3 text-[12.5px] text-[#D8C7A8]">
             {imgState.usingProxy ? "正在经本地代理重试加载…" : "正在重试加载图片…"}
           </div>
         ) : (
@@ -431,13 +567,27 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
             key={`${imgState.effectiveSrc}#${imgState.attemptKey}`}
             src={imgState.effectiveSrc}
             alt={current.title}
+            draggable={false}
             referrerPolicy={imgState.usingProxy ? undefined : "no-referrer"}
-            onClick={() => setZoomed((v) => !v)}
-            onLoad={imgState.handleLoad}
+            onClick={() => {
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                return;
+              }
+              setZoomed((v) => !v);
+            }}
+            onLoad={() => {
+              imgState.handleLoad();
+              if (zoomed) {
+                window.requestAnimationFrame(() => centerStageScroll());
+              }
+            }}
             onError={imgState.handleError}
-            className={`rounded-xl border border-[#C5A265]/45 shadow-2xl transition-transform duration-200 ${
+            className={`m-auto shrink-0 rounded-xl border border-[#C5A265]/45 shadow-2xl transition-transform duration-200 ${
               zoomed
-                ? "max-w-none max-h-none cursor-zoom-out"
+                ? isPanning
+                  ? "max-w-none max-h-none cursor-grabbing"
+                  : "max-w-none max-h-none cursor-grab"
                 : "max-h-[82vh] max-w-[90vw] object-contain cursor-zoom-in"
             }`}
           />
@@ -456,7 +606,7 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
       </div>
 
       <div className="text-[12px] text-[#CBB894]">
-        点击空白处或按 Esc 关闭 · 左右方向键切换图片 · 点击图片缩放
+        点击空白处或按 Esc 关闭 · 左右方向键切换图片 · 点击图片缩放 · 放大后可拖拽平移
       </div>
     </div>
   );

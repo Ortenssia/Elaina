@@ -370,7 +370,14 @@ export function useTheaterGalleryCache({
   // Global listener so clicking any inline Markdown/HTML image or Shadow DOM CG opens the unified Lightbox
   useEffect(() => {
     const onOpenLightbox = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ src?: string; rawUrl?: string; title?: string }>).detail;
+      const detail = (
+        ev as CustomEvent<{
+          src?: string;
+          rawUrl?: string;
+          title?: string;
+          gallery?: Array<{ src: string; rawUrl?: string; title?: string }>;
+        }>
+      ).detail;
       if (!detail?.src) return;
       const itemsToSearch =
         cardGalleryItems.length > 0
@@ -391,6 +398,44 @@ export function useTheaterGalleryCache({
       );
       if (idx >= 0) {
         setLightboxState({ items: itemsToSearch, index: idx });
+      } else if (Array.isArray(detail.gallery) && detail.gallery.length > 0) {
+        const now = Date.now();
+        const galleryItems: CardGalleryItem[] = detail.gallery
+          .filter((entry) => Boolean(entry?.src))
+          .map((entry, gIdx) => ({
+            id: `sandbox_gallery_${now}_${gIdx}`,
+            src: entry.src,
+            rawUrl: entry.rawUrl || entry.src,
+            title: entry.title || "卡内插图",
+            source: "session_unlocked",
+            sourceLabel: "卡内插图",
+            isLocal: !/^https?:\/\//i.test(entry.src),
+          }));
+        const matchedIdx = galleryItems.findIndex(
+          (item) =>
+            item.src === detail.src ||
+            item.src === normDetailSrc ||
+            (normDetailRaw && item.rawUrl === normDetailRaw),
+        );
+        if (matchedIdx >= 0) {
+          setLightboxState({ items: galleryItems, index: matchedIdx });
+        } else {
+          setLightboxState({
+            items: [
+              {
+                id: `inline_${now}`,
+                src: detail.src,
+                rawUrl: detail.rawUrl || detail.src,
+                title: detail.title || "插图",
+                source: "session_unlocked",
+                sourceLabel: "本幕插图",
+                isLocal: !/^https?:\/\//i.test(detail.src),
+              },
+              ...galleryItems,
+            ],
+            index: 0,
+          });
+        }
       } else {
         setLightboxState({
           items: [

@@ -355,6 +355,14 @@ export type SandboxToHostMessage =
   | {
       channel: typeof SANDBOX_CHANNEL;
       instanceId: string;
+      type: "elaina_sandbox_open_lightbox";
+      url: string;
+      alt?: string;
+      gallery?: Array<{ url: string; alt?: string }>;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
       type: "elaina_sandbox_rpc_request";
       requestId: string;
       method: SandboxRpcMethod;

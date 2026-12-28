@@ -613,6 +613,7 @@ export function dispatchOpenTheaterLightbox(detail: {
   src: string;
   rawUrl?: string;
   title?: string;
+  gallery?: Array<{ src: string; rawUrl?: string; title?: string }>;
 }): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(LIGHTBOX_OPEN_EVENT, { detail }));
