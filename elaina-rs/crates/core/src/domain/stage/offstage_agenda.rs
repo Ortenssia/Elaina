@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::living_mind::{
     replay_mind_journal_for_path, TheaterMindAgenda, TheaterMindAgendaStatus, TheaterMindDelta,
@@ -25,6 +26,8 @@ use super::persona_analyzer::normalize_ontology_npc_key;
 use super::universal_state::{TheaterAwarenessLevel, TheaterUniversalWorldState};
 
 pub const OFFSTAGE_ENGINE_ORIGIN: &str = "offstage_engine";
+/// Hard cap on active/opportune agendas evaluated per branch pass so long saves stay bounded.
+pub const OFFSTAGE_ACTIVE_AGENDA_CAP: usize = 8;
 
 fn now_unix_secs() -> u64 {
     chrono::Utc::now().timestamp().max(0) as u64
@@ -168,6 +171,8 @@ pub struct OffstageEvaluationContext {
     pub player_present: bool,
     #[serde(default)]
     pub interrupted_agenda_ids: Vec<String>,
+    #[serde(default)]
+    pub extinguished_obligation_tags: Vec<String>,
 }
 
 /// Options for runtime universal-world-state offstage evaluation hooks.
@@ -893,6 +898,164 @@ fn is_major_irreversible_agenda(agenda: &TheaterMindAgenda) -> bool {
         || intent_lower.contains("irreversible")
 }
 
+/// Explicit asset-disposition authority guard.
+///
+/// Offstage agenda outcomes can NEVER execute direct player cash/asset transfers,
+/// debits, seizures, or confiscations — they may only emit observable clues
+/// (`OffstageVisibleConsequence`) and explicit `OffstageNewsPropagation`.
+pub fn is_asset_disposition_intent(intent: &str, authority: &str) -> bool {
+    let auth_lower = authority.trim().to_ascii_lowercase();
+    if matches!(
+        auth_lower.as_str(),
+        "asset_disposition"
+            | "direct_debit"
+            | "asset_transfer"
+            | "cash_transfer"
+            | "seize_asset"
+            | "deduct_player_cash"
+            | "ledger_debit"
+            | "force_payment"
+            | "player_asset_transfer"
+            | "confiscate_asset"
+    ) || auth_lower.starts_with("asset_disposition:")
+        || auth_lower.starts_with("direct_debit:")
+        || auth_lower.starts_with("ledger_debit:")
+        || auth_lower.starts_with("seize:")
+        || auth_lower.starts_with("asset_transfer:")
+    {
+        return true;
+    }
+
+    let intent_trimmed = intent.trim();
+    if intent_trimmed.is_empty() {
+        return false;
+    }
+    let intent_lower = intent_trimmed.to_ascii_lowercase();
+
+    const ZH_BLOCKED_PATTERNS: &[&str] = &[
+        "扣款",
+        "划扣",
+        "划走",
+        "扣除玩家",
+        "直接扣",
+        "强行扣",
+        "强制扣",
+        "强制划转",
+        "扣除存款",
+        "扣除余额",
+        "扣除金币",
+        "扣除银币",
+        "扣除资产",
+        "扣除资金",
+        "划转玩家",
+        "转移玩家",
+        "转移资产",
+        "划转资产",
+        "处置玩家资产",
+        "处置资产",
+        "变卖玩家",
+        "没收",
+        "查封",
+        "扣押资产",
+        "扣押财产",
+        "强行收缴",
+        "直接转账",
+        "直接划转",
+        "强行划走",
+        "强行征收",
+    ];
+    if ZH_BLOCKED_PATTERNS
+        .iter()
+        .any(|pat| intent_trimmed.contains(pat))
+    {
+        return true;
+    }
+
+    const EN_BLOCKED_PATTERNS: &[&str] = &[
+        "asset_disposition",
+        "direct_debit",
+        "debit_player",
+        "deduct_player",
+        "transfer_player_cash",
+        "transfer_player_asset",
+        "seize_player",
+        "confiscate_player",
+        "dispose_asset",
+        "garnish_balance",
+        "liquidate_asset",
+        "withdraw_player_funds",
+        "deduct cash",
+        "deduct balance",
+        "transfer cash",
+        "transfer asset",
+        "seize asset",
+        "confiscate asset",
+        "debit account",
+        "player cash transfer",
+        "player asset transfer",
+    ];
+    EN_BLOCKED_PATTERNS
+        .iter()
+        .any(|pat| intent_lower.contains(pat))
+}
+
+/// Canonical normalized evidence key for Stage-5 `NewsDelivered` deduplication.
+///
+/// Order-independent and node-independent so trigger re-ordering or multi-node
+/// evaluation never creates duplicate beliefs for the same `(evidence_key, normalized_recipient)`.
+pub fn canonical_news_evidence_key(detail: &str) -> String {
+    let collapsed = detail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '。' | '.' | '!' | '！' | '?' | '？' | ';' | '；'))
+        .to_lowercase();
+    let mut hasher = Sha256::new();
+    hasher.update(collapsed.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn agenda_matches_extinguished_tag(
+    agenda: &TheaterMindAgenda,
+    normalized_tags: &[String],
+) -> Option<String> {
+    if normalized_tags.is_empty() {
+        return None;
+    }
+    let id_lower = agenda.id.to_lowercase();
+    let intent_lower = agenda.intent.to_lowercase();
+    let pre_lowers: Vec<String> = agenda
+        .preconditions
+        .iter()
+        .map(|p| p.to_lowercase())
+        .collect();
+    for tag in normalized_tags {
+        if id_lower.contains(tag.as_str())
+            || intent_lower.contains(tag.as_str())
+            || pre_lowers.iter().any(|p| p.contains(tag.as_str()))
+        {
+            return Some(tag.clone());
+        }
+    }
+    None
+}
+
+fn agenda_cap_priority(status: TheaterMindAgendaStatus) -> u8 {
+    match status {
+        TheaterMindAgendaStatus::Action => 0,
+        TheaterMindAgendaStatus::Opportunity => 1,
+        TheaterMindAgendaStatus::Intent => 2,
+        TheaterMindAgendaStatus::Deferred => 3,
+        TheaterMindAgendaStatus::Outcome | TheaterMindAgendaStatus::Cancelled => 4,
+    }
+}
+
 fn is_departure_without_arrival(agenda: &TheaterMindAgenda) -> bool {
     agenda.preconditions.iter().any(|p| {
         let low = p.trim().to_ascii_lowercase();
@@ -1459,7 +1622,10 @@ pub fn evaluate_offstage_agendas(
         effective_path.push(ctx.node_id.clone());
     }
 
-    if ctx.triggers.is_empty() && ctx.interrupted_agenda_ids.is_empty() {
+    if ctx.triggers.is_empty()
+        && ctx.interrupted_agenda_ids.is_empty()
+        && ctx.extinguished_obligation_tags.is_empty()
+    {
         report.skipped_reason = Some("no_triggers".into());
         return report;
     }
@@ -1471,6 +1637,13 @@ pub fn evaluate_offstage_agendas(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut extinguished_tags: Vec<String> = Vec::new();
+    for raw_tag in &ctx.extinguished_obligation_tags {
+        let norm = raw_tag.trim().to_lowercase();
+        if !norm.is_empty() && !extinguished_tags.iter().any(|t| t == &norm) {
+            extinguished_tags.push(norm);
+        }
+    }
 
     // Snapshot branch-local actor views before mutating journal.
     let views = replay_mind_journal_for_path(journal, &effective_path, None, true);
@@ -1494,10 +1667,11 @@ pub fn evaluate_offstage_agendas(
 
     let created_at = now_unix_secs();
 
-    // 1. Evaluate agendas per actor on the current branch.
+    // 1. Partition terminal vs active/opportune agendas across views, sorting active agendas
+    //    deterministically so `OFFSTAGE_ACTIVE_AGENDA_CAP` always selects a bounded, reproducible set.
+    let mut active_agendas: Vec<&TheaterMindAgenda> = Vec::new();
     for view in &views {
         for agenda in &view.agendas {
-            // Skip already-terminal agendas on this branch.
             if matches!(
                 agenda.status,
                 TheaterMindAgendaStatus::Outcome | TheaterMindAgendaStatus::Cancelled
@@ -1509,143 +1683,53 @@ pub fn evaluate_offstage_agendas(
                     stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
                     reason: "already_settled".into(),
                 });
-                continue;
+            } else {
+                active_agendas.push(agenda);
             }
+        }
+    }
+    active_agendas.sort_by(|a, b| {
+        agenda_cap_priority(a.status)
+            .cmp(&agenda_cap_priority(b.status))
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.owner_id.cmp(&b.owner_id))
+    });
 
-            // Respect unresolved sync conflicts.
-            if unresolved_conflict_actors.contains(&agenda.owner_id) {
-                report.deferred.push(OffstageDeferredAgenda {
-                    agenda_id: agenda.id.clone(),
-                    owner_id: agenda.owner_id.clone(),
-                    current_status: agenda.status,
-                    stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
-                    reason: "unresolved_conflict".into(),
-                });
-                continue;
-            }
+    let mut active_evaluated_count: usize = 0;
 
-            // Script-owned check (before interruption or settlement).
-            if is_script_owned_by_context(agenda, None, None, &ctx.script_owned_keys) {
-                report.deferred.push(OffstageDeferredAgenda {
-                    agenda_id: agenda.id.clone(),
-                    owner_id: agenda.owner_id.clone(),
-                    current_status: agenda.status,
-                    stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
-                    reason: "script_owned".into(),
-                });
-                continue;
-            }
+    for agenda in active_agendas {
+        // Respect unresolved sync conflicts.
+        if unresolved_conflict_actors.contains(&agenda.owner_id) {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "unresolved_conflict".into(),
+            });
+            continue;
+        }
 
-            // Interruption handling (e.g. player intervened before deadline).
-            if interrupted_set.contains(&agenda.id) {
-                let settled_key =
-                    compute_settled_agenda_key(&agenda.id, "interrupted", &branch_anchor);
-                if journal
-                    .settled_agenda_keys
-                    .iter()
-                    .any(|k| k == &settled_key)
-                {
-                    report.deferred.push(OffstageDeferredAgenda {
-                        agenda_id: agenda.id.clone(),
-                        owner_id: agenda.owner_id.clone(),
-                        current_status: agenda.status,
-                        stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
-                        reason: "already_settled".into(),
-                    });
-                    continue;
-                }
+        // Script-owned check (before interruption or settlement).
+        if is_script_owned_by_context(agenda, None, None, &ctx.script_owned_keys) {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "script_owned".into(),
+            });
+            continue;
+        }
 
-                let base_rev = actor_revisions.get(&agenda.owner_id).copied().unwrap_or(0);
-                journal.revision += 1;
-                let new_rev = journal.revision;
-                let request_id = format!("offstage:interrupt:{settled_key}");
-                let outcome_ref = format!("interrupted:{}:{}", ctx.node_id, agenda.id);
-                let delta = TheaterMindDelta {
-                    id: format!("delta:offstage:{}:{}:{}", ctx.node_id, agenda.owner_id, new_rev),
-                    node_id: ctx.node_id.clone(),
-                    actor_id: agenda.owner_id.clone(),
-                    base_revision: base_rev,
-                    revision: new_rev,
-                    ops: vec![TheaterMindDeltaOp::SettleAgenda {
-                        agenda_id: agenda.id.clone(),
-                        status: TheaterMindAgendaStatus::Cancelled,
-                        outcome_ref: Some(outcome_ref),
-                        settled_key: settled_key.clone(),
-                        disclosed_to: extract_direct_witnesses(agenda, ctx.player_present),
-                    }],
-                    request_id: request_id.clone(),
-                    origin: OFFSTAGE_ENGINE_ORIGIN.into(),
-                    source_fingerprint: None,
-                    created_at,
-                };
-                actor_revisions.insert(agenda.owner_id.clone(), new_rev);
-                push_unique(&mut journal.applied_request_ids, request_id);
-                push_unique(&mut journal.settled_agenda_keys, settled_key.clone());
-                journal.deltas.push(delta.clone());
-                report.emitted_deltas.push(delta);
-                report.interrupted.push(OffstageInterruptedAgenda {
-                    agenda_id: agenda.id.clone(),
-                    owner_id: agenda.owner_id.clone(),
-                    status: TheaterMindAgendaStatus::Cancelled,
-                    settled_key,
-                    reason: "interrupted_before_deadline".into(),
-                });
-                continue;
-            }
-
-            // Major irreversible consequences are never auto-settled speculatively.
-            if is_major_irreversible_agenda(agenda) {
-                report.deferred.push(OffstageDeferredAgenda {
-                    agenda_id: agenda.id.clone(),
-                    owner_id: agenda.owner_id.clone(),
-                    current_status: agenda.status,
-                    stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
-                    reason: "major_irreversible_blocked".into(),
-                });
-                continue;
-            }
-
-            // Evaluate executable preconditions against triggers.
-            let trigger_key = match evaluate_agenda_preconditions(agenda, ctx) {
-                PreconditionEval::Satisfied { trigger_key } => trigger_key,
-                PreconditionEval::Deferred { reason } => {
-                    report.deferred.push(OffstageDeferredAgenda {
-                        agenda_id: agenda.id.clone(),
-                        owner_id: agenda.owner_id.clone(),
-                        current_status: agenda.status,
-                        stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
-                        reason: reason.into(),
-                    });
-                    continue;
-                }
-            };
-
+        // Explicit interruption handling (e.g. player intervened before deadline).
+        if interrupted_set.contains(&agenda.id) {
             let settled_key =
-                compute_settled_agenda_key(&agenda.id, &trigger_key, &branch_anchor);
-
-            // Second script-ownership check now that trigger_key & settled_key are known.
-            if is_script_owned_by_context(
-                agenda,
-                Some(&trigger_key),
-                Some(&settled_key),
-                &ctx.script_owned_keys,
-            ) {
-                report.deferred.push(OffstageDeferredAgenda {
-                    agenda_id: agenda.id.clone(),
-                    owner_id: agenda.owner_id.clone(),
-                    current_status: agenda.status,
-                    stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
-                    reason: "script_owned".into(),
-                });
-                continue;
-            }
-
-            // Guard 3: Idempotent single-settlement check.
+                compute_settled_agenda_key(&agenda.id, "interrupted", &branch_anchor);
             if journal
                 .settled_agenda_keys
                 .iter()
                 .any(|k| k == &settled_key)
-                || agenda.settled_key.as_deref() == Some(settled_key.as_str())
             {
                 report.deferred.push(OffstageDeferredAgenda {
                     agenda_id: agenda.id.clone(),
@@ -1657,133 +1741,335 @@ pub fn evaluate_offstage_agendas(
                 continue;
             }
 
-            // All guards passed -> settle cleanly ONCE!
-            let direct_witnesses = extract_direct_witnesses(agenda, ctx.player_present);
-            let visible_consequence = extract_visible_consequence(agenda);
-            let direct_witness_summary = extract_direct_witness_summary(agenda);
-            let location_hint = extract_meta_value(&agenda.preconditions, &["location:"]);
-            let outcome_ref = format!("outcome:{}:{}", ctx.node_id, agenda.id);
-
-            // Emit owner delta: SettleAgenda + owner direct-witness belief.
-            let owner_base_rev = actor_revisions.get(&agenda.owner_id).copied().unwrap_or(0);
+            let base_rev = actor_revisions.get(&agenda.owner_id).copied().unwrap_or(0);
             journal.revision += 1;
-            let owner_new_rev = journal.revision;
-            let owner_req_id = format!("offstage:{settled_key}");
-            let owner_delta = TheaterMindDelta {
+            let new_rev = journal.revision;
+            let request_id = format!("offstage:interrupt:{settled_key}");
+            let outcome_ref = format!("interrupted:{}:{}", ctx.node_id, agenda.id);
+            let delta = TheaterMindDelta {
                 id: format!(
                     "delta:offstage:{}:{}:{}",
-                    ctx.node_id, agenda.owner_id, owner_new_rev
+                    ctx.node_id, agenda.owner_id, new_rev
                 ),
                 node_id: ctx.node_id.clone(),
                 actor_id: agenda.owner_id.clone(),
-                base_revision: owner_base_rev,
-                revision: owner_new_rev,
-                ops: vec![
-                    TheaterMindDeltaOp::SettleAgenda {
-                        agenda_id: agenda.id.clone(),
-                        status: TheaterMindAgendaStatus::Outcome,
-                        outcome_ref: Some(outcome_ref.clone()),
-                        settled_key: settled_key.clone(),
-                        disclosed_to: direct_witnesses.clone(),
-                    },
-                    TheaterMindDeltaOp::RecordBelief {
-                        belief_id: format!("belief:offstage:{}:{}", settled_key, agenda.owner_id),
-                        fact_ref: outcome_ref.clone(),
-                        level: TheaterAwarenessLevel::Known,
-                        believed_detail: direct_witness_summary.clone(),
-                        open_question: None,
-                        source: "direct_witness:offstage".into(),
-                        evidence_ids: Vec::new(),
-                        supersedes_belief_id: None,
-                    },
-                ],
-                request_id: owner_req_id.clone(),
+                base_revision: base_rev,
+                revision: new_rev,
+                ops: vec![TheaterMindDeltaOp::SettleAgenda {
+                    agenda_id: agenda.id.clone(),
+                    status: TheaterMindAgendaStatus::Cancelled,
+                    outcome_ref: Some(outcome_ref),
+                    settled_key: settled_key.clone(),
+                    disclosed_to: extract_direct_witnesses(agenda, ctx.player_present),
+                }],
+                request_id: request_id.clone(),
                 origin: OFFSTAGE_ENGINE_ORIGIN.into(),
                 source_fingerprint: None,
                 created_at,
             };
-            actor_revisions.insert(agenda.owner_id.clone(), owner_new_rev);
-            push_unique(&mut journal.applied_request_ids, owner_req_id);
+            actor_revisions.insert(agenda.owner_id.clone(), new_rev);
+            push_unique(&mut journal.applied_request_ids, request_id);
             push_unique(&mut journal.settled_agenda_keys, settled_key.clone());
-            journal.deltas.push(owner_delta.clone());
-            report.emitted_deltas.push(owner_delta);
-
-            // Emit direct-witness beliefs ONLY for other registered direct witnesses.
-            for witness_id in &direct_witnesses {
-                if witness_id == &agenda.owner_id
-                    || !known_actor_ids.contains(witness_id)
-                    || unresolved_conflict_actors.contains(witness_id)
-                {
-                    continue;
-                }
-                let w_base_rev = actor_revisions.get(witness_id).copied().unwrap_or(0);
-                journal.revision += 1;
-                let w_new_rev = journal.revision;
-                let w_req_id = format!("offstage:witness:{settled_key}:{witness_id}");
-                let witness_delta = TheaterMindDelta {
-                    id: format!(
-                        "delta:offstage:witness:{}:{}:{}",
-                        ctx.node_id, witness_id, w_new_rev
-                    ),
-                    node_id: ctx.node_id.clone(),
-                    actor_id: witness_id.clone(),
-                    base_revision: w_base_rev,
-                    revision: w_new_rev,
-                    ops: vec![TheaterMindDeltaOp::RecordBelief {
-                        belief_id: format!("belief:offstage:{settled_key}:{witness_id}"),
-                        fact_ref: outcome_ref.clone(),
-                        level: TheaterAwarenessLevel::Known,
-                        believed_detail: direct_witness_summary.clone(),
-                        open_question: None,
-                        source: format!("direct_witness:{}", agenda.owner_id),
-                        evidence_ids: Vec::new(),
-                        supersedes_belief_id: None,
-                    }],
-                    request_id: w_req_id.clone(),
-                    origin: OFFSTAGE_ENGINE_ORIGIN.into(),
-                    source_fingerprint: None,
-                    created_at,
-                };
-                actor_revisions.insert(witness_id.clone(), w_new_rev);
-                push_unique(&mut journal.applied_request_ids, w_req_id);
-                journal.deltas.push(witness_delta.clone());
-                report.emitted_deltas.push(witness_delta);
-            }
-
-            let propagation = OffstagePropagationRecord {
-                agenda_id: agenda.id.clone(),
-                outcome_ref: outcome_ref.clone(),
-                direct_witnesses: direct_witnesses.clone(),
-                direct_witness_summary,
-                observable_consequence: visible_consequence.clone(),
-                private_detail_withheld: true,
-            };
-
-            report.visible_consequences.push(OffstageVisibleConsequence {
-                agenda_id: agenda.id.clone(),
-                settled_key: settled_key.clone(),
-                location_hint,
-                observable_summary: visible_consequence.clone(),
-                direct_witnesses: direct_witnesses.clone(),
-            });
-
-            report.settled.push(OffstageSettledAgenda {
+            journal.deltas.push(delta.clone());
+            report.emitted_deltas.push(delta);
+            report.interrupted.push(OffstageInterruptedAgenda {
                 agenda_id: agenda.id.clone(),
                 owner_id: agenda.owner_id.clone(),
-                status: TheaterMindAgendaStatus::Outcome,
-                stage: OffstageLifecycleStage::Outcome,
+                status: TheaterMindAgendaStatus::Cancelled,
                 settled_key,
-                outcome_ref,
-                trigger_key,
-                visible_consequence,
-                direct_witnesses,
-                propagation,
+                reason: "interrupted_before_deadline".into(),
             });
+            continue;
         }
+
+        // Obligation-extinguished cancellation (e.g. settled debt cancels creditor collection agenda).
+        if agenda_matches_extinguished_tag(agenda, &extinguished_tags).is_some() {
+            let settled_key = compute_settled_agenda_key(
+                &agenda.id,
+                "obligation_extinguished",
+                &branch_anchor,
+            );
+            if journal
+                .settled_agenda_keys
+                .iter()
+                .any(|k| k == &settled_key)
+            {
+                report.deferred.push(OffstageDeferredAgenda {
+                    agenda_id: agenda.id.clone(),
+                    owner_id: agenda.owner_id.clone(),
+                    current_status: agenda.status,
+                    stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                    reason: "already_settled".into(),
+                });
+                continue;
+            }
+
+            let base_rev = actor_revisions.get(&agenda.owner_id).copied().unwrap_or(0);
+            journal.revision += 1;
+            let new_rev = journal.revision;
+            let request_id = format!("offstage:extinguished:{settled_key}");
+            let outcome_ref = format!("extinguished:{}:{}", ctx.node_id, agenda.id);
+            let delta = TheaterMindDelta {
+                id: format!(
+                    "delta:offstage:extinguished:{}:{}:{}",
+                    ctx.node_id, agenda.owner_id, new_rev
+                ),
+                node_id: ctx.node_id.clone(),
+                actor_id: agenda.owner_id.clone(),
+                base_revision: base_rev,
+                revision: new_rev,
+                ops: vec![TheaterMindDeltaOp::SettleAgenda {
+                    agenda_id: agenda.id.clone(),
+                    status: TheaterMindAgendaStatus::Cancelled,
+                    outcome_ref: Some(outcome_ref),
+                    settled_key: settled_key.clone(),
+                    disclosed_to: extract_direct_witnesses(agenda, ctx.player_present),
+                }],
+                request_id: request_id.clone(),
+                origin: OFFSTAGE_ENGINE_ORIGIN.into(),
+                source_fingerprint: None,
+                created_at,
+            };
+            actor_revisions.insert(agenda.owner_id.clone(), new_rev);
+            push_unique(&mut journal.applied_request_ids, request_id);
+            push_unique(&mut journal.settled_agenda_keys, settled_key.clone());
+            journal.deltas.push(delta.clone());
+            report.emitted_deltas.push(delta);
+            report.interrupted.push(OffstageInterruptedAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                status: TheaterMindAgendaStatus::Cancelled,
+                settled_key,
+                reason: "obligation_extinguished".into(),
+            });
+            continue;
+        }
+
+        // Enforce active/opportune agenda evaluation cap so long saves remain bounded.
+        if active_evaluated_count >= OFFSTAGE_ACTIVE_AGENDA_CAP {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "active_agenda_cap_exceeded".into(),
+            });
+            continue;
+        }
+        active_evaluated_count += 1;
+
+        // Asset-disposition authority guard: offstage agendas can NEVER directly debit
+        // or transfer player cash/assets — only observable clues & news propagation are allowed.
+        if is_asset_disposition_intent(&agenda.intent, &agenda.authority)
+            || agenda.preconditions.iter().any(|p| {
+                let low = p.trim().to_ascii_lowercase();
+                low == "rule:direct_debit"
+                    || low == "rule:asset_disposition"
+                    || low == "asset_disposition"
+                    || low.starts_with("direct_debit:")
+            })
+        {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "asset_disposition_blocked".into(),
+            });
+            continue;
+        }
+
+        // Major irreversible consequences are never auto-settled speculatively.
+        if is_major_irreversible_agenda(agenda) {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "major_irreversible_blocked".into(),
+            });
+            continue;
+        }
+
+        // Evaluate executable preconditions against triggers.
+        let trigger_key = match evaluate_agenda_preconditions(agenda, ctx) {
+            PreconditionEval::Satisfied { trigger_key } => trigger_key,
+            PreconditionEval::Deferred { reason } => {
+                report.deferred.push(OffstageDeferredAgenda {
+                    agenda_id: agenda.id.clone(),
+                    owner_id: agenda.owner_id.clone(),
+                    current_status: agenda.status,
+                    stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                    reason: reason.into(),
+                });
+                continue;
+            }
+        };
+
+        let settled_key = compute_settled_agenda_key(&agenda.id, &trigger_key, &branch_anchor);
+
+        // Second script-ownership check now that trigger_key & settled_key are known.
+        if is_script_owned_by_context(
+            agenda,
+            Some(&trigger_key),
+            Some(&settled_key),
+            &ctx.script_owned_keys,
+        ) {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "script_owned".into(),
+            });
+            continue;
+        }
+
+        // Guard 3: Idempotent single-settlement check.
+        if journal
+            .settled_agenda_keys
+            .iter()
+            .any(|k| k == &settled_key)
+            || agenda.settled_key.as_deref() == Some(settled_key.as_str())
+        {
+            report.deferred.push(OffstageDeferredAgenda {
+                agenda_id: agenda.id.clone(),
+                owner_id: agenda.owner_id.clone(),
+                current_status: agenda.status,
+                stage: OffstageLifecycleStage::from_agenda_status(agenda.status),
+                reason: "already_settled".into(),
+            });
+            continue;
+        }
+
+        // All guards passed -> settle cleanly ONCE!
+        let direct_witnesses = extract_direct_witnesses(agenda, ctx.player_present);
+        let visible_consequence = extract_visible_consequence(agenda);
+        let direct_witness_summary = extract_direct_witness_summary(agenda);
+        let location_hint = extract_meta_value(&agenda.preconditions, &["location:"]);
+        let outcome_ref = format!("outcome:{}:{}", ctx.node_id, agenda.id);
+
+        // Emit owner delta: SettleAgenda + owner direct-witness belief.
+        let owner_base_rev = actor_revisions.get(&agenda.owner_id).copied().unwrap_or(0);
+        journal.revision += 1;
+        let owner_new_rev = journal.revision;
+        let owner_req_id = format!("offstage:{settled_key}");
+        let owner_delta = TheaterMindDelta {
+            id: format!(
+                "delta:offstage:{}:{}:{}",
+                ctx.node_id, agenda.owner_id, owner_new_rev
+            ),
+            node_id: ctx.node_id.clone(),
+            actor_id: agenda.owner_id.clone(),
+            base_revision: owner_base_rev,
+            revision: owner_new_rev,
+            ops: vec![
+                TheaterMindDeltaOp::SettleAgenda {
+                    agenda_id: agenda.id.clone(),
+                    status: TheaterMindAgendaStatus::Outcome,
+                    outcome_ref: Some(outcome_ref.clone()),
+                    settled_key: settled_key.clone(),
+                    disclosed_to: direct_witnesses.clone(),
+                },
+                TheaterMindDeltaOp::RecordBelief {
+                    belief_id: format!("belief:offstage:{}:{}", settled_key, agenda.owner_id),
+                    fact_ref: outcome_ref.clone(),
+                    level: TheaterAwarenessLevel::Known,
+                    believed_detail: direct_witness_summary.clone(),
+                    open_question: None,
+                    source: "direct_witness:offstage".into(),
+                    evidence_ids: Vec::new(),
+                    supersedes_belief_id: None,
+                },
+            ],
+            request_id: owner_req_id.clone(),
+            origin: OFFSTAGE_ENGINE_ORIGIN.into(),
+            source_fingerprint: None,
+            created_at,
+        };
+        actor_revisions.insert(agenda.owner_id.clone(), owner_new_rev);
+        push_unique(&mut journal.applied_request_ids, owner_req_id);
+        push_unique(&mut journal.settled_agenda_keys, settled_key.clone());
+        journal.deltas.push(owner_delta.clone());
+        report.emitted_deltas.push(owner_delta);
+
+        // Emit direct-witness beliefs ONLY for other registered direct witnesses.
+        for witness_id in &direct_witnesses {
+            if witness_id == &agenda.owner_id
+                || !known_actor_ids.contains(witness_id)
+                || unresolved_conflict_actors.contains(witness_id)
+            {
+                continue;
+            }
+            let w_base_rev = actor_revisions.get(witness_id).copied().unwrap_or(0);
+            journal.revision += 1;
+            let w_new_rev = journal.revision;
+            let w_req_id = format!("offstage:witness:{settled_key}:{witness_id}");
+            let witness_delta = TheaterMindDelta {
+                id: format!(
+                    "delta:offstage:witness:{}:{}:{}",
+                    ctx.node_id, witness_id, w_new_rev
+                ),
+                node_id: ctx.node_id.clone(),
+                actor_id: witness_id.clone(),
+                base_revision: w_base_rev,
+                revision: w_new_rev,
+                ops: vec![TheaterMindDeltaOp::RecordBelief {
+                    belief_id: format!("belief:offstage:{settled_key}:{witness_id}"),
+                    fact_ref: outcome_ref.clone(),
+                    level: TheaterAwarenessLevel::Known,
+                    believed_detail: direct_witness_summary.clone(),
+                    open_question: None,
+                    source: format!("direct_witness:{}", agenda.owner_id),
+                    evidence_ids: Vec::new(),
+                    supersedes_belief_id: None,
+                }],
+                request_id: w_req_id.clone(),
+                origin: OFFSTAGE_ENGINE_ORIGIN.into(),
+                source_fingerprint: None,
+                created_at,
+            };
+            actor_revisions.insert(witness_id.clone(), w_new_rev);
+            push_unique(&mut journal.applied_request_ids, w_req_id);
+            journal.deltas.push(witness_delta.clone());
+            report.emitted_deltas.push(witness_delta);
+        }
+
+        let propagation = OffstagePropagationRecord {
+            agenda_id: agenda.id.clone(),
+            outcome_ref: outcome_ref.clone(),
+            direct_witnesses: direct_witnesses.clone(),
+            direct_witness_summary,
+            observable_consequence: visible_consequence.clone(),
+            private_detail_withheld: true,
+        };
+
+        report.visible_consequences.push(OffstageVisibleConsequence {
+            agenda_id: agenda.id.clone(),
+            settled_key: settled_key.clone(),
+            location_hint,
+            observable_summary: visible_consequence.clone(),
+            direct_witnesses: direct_witnesses.clone(),
+        });
+
+        report.settled.push(OffstageSettledAgenda {
+            agenda_id: agenda.id.clone(),
+            owner_id: agenda.owner_id.clone(),
+            status: TheaterMindAgendaStatus::Outcome,
+            stage: OffstageLifecycleStage::Outcome,
+            settled_key,
+            outcome_ref,
+            trigger_key,
+            visible_consequence,
+            direct_witnesses,
+            propagation,
+        });
     }
 
-    // 2. Stage-5 explicit `NewsDelivered` propagation (transmits ONLY the stated `detail` to `recipient`).
-    for (idx, trigger) in ctx.triggers.iter().enumerate() {
+    // 2. Stage-5 explicit `NewsDelivered` propagation (transmits ONLY the stated `detail` to `recipient`,
+    //    deduplicated by canonical `(evidence_key, normalized_recipient)` across trigger ordering & nodes).
+    let mut seen_news_pairs: HashSet<(String, String)> = HashSet::new();
+    for trigger in &ctx.triggers {
         let OffstageTriggerKind::NewsDelivered {
             sender,
             recipient,
@@ -1810,54 +2096,76 @@ pub fn evaluate_offstage_agendas(
             })
             .map(|a| a.actor_id.clone());
 
+        let evidence_key = canonical_news_evidence_key(detail_trimmed);
+        let normalized_recipient = matched_actor_id
+            .as_deref()
+            .map(normalize_ontology_npc_key)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| recipient_key.clone());
+
+        // Deduplicate within this evaluation pass regardless of trigger order or index.
+        if !seen_news_pairs.insert((evidence_key.clone(), normalized_recipient.clone())) {
+            continue;
+        }
+
+        let canonical_belief_id = format!("belief:news:{evidence_key}:{normalized_recipient}");
+        let canonical_req_id = format!("offstage:news:{evidence_key}:{normalized_recipient}");
+
         let mut recorded_actor = None;
+        let mut already_known_on_branch = false;
         if let Some(actor_id) = matched_actor_id {
-            if !unresolved_conflict_actors.contains(&actor_id) {
-                let req_id = format!(
-                    "offstage:news:{}:{}:{idx}",
-                    ctx.node_id,
-                    trigger.trigger_key()
-                );
-                if !journal.applied_request_ids.iter().any(|r| r == &req_id) {
-                    let base_rev = actor_revisions.get(&actor_id).copied().unwrap_or(0);
-                    journal.revision += 1;
-                    let new_rev = journal.revision;
-                    let delta = TheaterMindDelta {
-                        id: format!(
-                            "delta:offstage:news:{}:{}:{}",
-                            ctx.node_id, actor_id, new_rev
-                        ),
-                        node_id: ctx.node_id.clone(),
-                        actor_id: actor_id.clone(),
-                        base_revision: base_rev,
-                        revision: new_rev,
-                        ops: vec![TheaterMindDeltaOp::RecordBelief {
-                            belief_id: format!("belief:news:{}:{}:{idx}", ctx.node_id, actor_id),
-                            fact_ref: format!("news:{}:{idx}", ctx.node_id),
-                            level: if *reliable {
-                                TheaterAwarenessLevel::Known
-                            } else {
-                                TheaterAwarenessLevel::PartiallyInformed
-                            },
-                            believed_detail: detail_trimmed.to_string(),
-                            open_question: (!*reliable)
-                                .then(|| format!("来自「{}」的传闻是否属实？", sender.trim())),
-                            source: format!("report:{}", sender.trim()),
-                            evidence_ids: Vec::new(),
-                            supersedes_belief_id: None,
-                        }],
-                        request_id: req_id.clone(),
-                        origin: OFFSTAGE_ENGINE_ORIGIN.into(),
-                        source_fingerprint: None,
-                        created_at,
-                    };
-                    actor_revisions.insert(actor_id.clone(), new_rev);
-                    push_unique(&mut journal.applied_request_ids, req_id);
-                    journal.deltas.push(delta.clone());
-                    report.emitted_deltas.push(delta);
-                    recorded_actor = Some(actor_id);
-                }
+            already_known_on_branch = views
+                .iter()
+                .find(|v| v.actor.actor_id == actor_id)
+                .is_some_and(|v| {
+                    v.beliefs.iter().any(|b| {
+                        b.id == canonical_belief_id
+                            || canonical_news_evidence_key(&b.believed_detail) == evidence_key
+                    })
+                });
+            if !already_known_on_branch && !unresolved_conflict_actors.contains(&actor_id) {
+                let base_rev = actor_revisions.get(&actor_id).copied().unwrap_or(0);
+                journal.revision += 1;
+                let new_rev = journal.revision;
+                let delta = TheaterMindDelta {
+                    id: format!(
+                        "delta:offstage:news:{}:{}:{}",
+                        ctx.node_id, actor_id, new_rev
+                    ),
+                    node_id: ctx.node_id.clone(),
+                    actor_id: actor_id.clone(),
+                    base_revision: base_rev,
+                    revision: new_rev,
+                    ops: vec![TheaterMindDeltaOp::RecordBelief {
+                        belief_id: canonical_belief_id,
+                        fact_ref: format!("news:{evidence_key}"),
+                        level: if *reliable {
+                            TheaterAwarenessLevel::Known
+                        } else {
+                            TheaterAwarenessLevel::PartiallyInformed
+                        },
+                        believed_detail: detail_trimmed.to_string(),
+                        open_question: (!*reliable)
+                            .then(|| format!("来自「{}」的传闻是否属实？", sender.trim())),
+                        source: format!("report:{}", sender.trim()),
+                        evidence_ids: Vec::new(),
+                        supersedes_belief_id: None,
+                    }],
+                    request_id: canonical_req_id.clone(),
+                    origin: OFFSTAGE_ENGINE_ORIGIN.into(),
+                    source_fingerprint: None,
+                    created_at,
+                };
+                actor_revisions.insert(actor_id.clone(), new_rev);
+                push_unique(&mut journal.applied_request_ids, canonical_req_id);
+                journal.deltas.push(delta.clone());
+                report.emitted_deltas.push(delta);
+                recorded_actor = Some(actor_id);
             }
+        }
+
+        if already_known_on_branch {
+            continue;
         }
 
         report.news_propagations.push(OffstageNewsPropagation {
@@ -1985,6 +2293,7 @@ mod tests {
             present_actor_ids: vec![],
             player_present: false,
             interrupted_agenda_ids: vec![],
+            extinguished_obligation_tags: vec![],
         };
         let manual_rep = evaluate_offstage_agendas(&mut journal, &path, &manual_ctx);
         assert_eq!(manual_rep.skipped_reason.as_deref(), Some("manual_mode"));
@@ -2046,5 +2355,351 @@ mod tests {
         let rep2 = evaluate_offstage_agendas(&mut j2, &path, &ctx);
         assert!(rep2.settled.is_empty());
         assert_eq!(rep2.deferred[0].reason, "uncertain_plan");
+    }
+
+    #[test]
+    fn active_agenda_cap_deterministically_bounds_evaluation_to_eight() {
+        let mut ops_forward = Vec::new();
+        for i in 1..=12 {
+            ops_forward.push(TheaterMindDeltaOp::SuggestAction {
+                agenda_id: format!("agenda_task_{i:02}"),
+                target_ids: vec![],
+                intent: format!("两小时后执行日常事务 #{i:02}"),
+                preconditions: vec![
+                    "rule:story_time_deadline".into(),
+                    "rule:player_absent".into(),
+                    format!("observable:事务 #{i:02} 已在场外留痕"),
+                ],
+                authority: "world_rule".into(),
+                time_window: None,
+                story_deadline: Some("2小时".into()),
+                status: TheaterMindAgendaStatus::Intent,
+                evidence_ids: vec![],
+                disclosed_to: vec![],
+            });
+        }
+        let mut ops_reversed = ops_forward.clone();
+        ops_reversed.reverse();
+
+        let make_journal = |ops: Vec<TheaterMindDeltaOp>| TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_shopkeeper".into(),
+                author_entity_id: None,
+                canonical_name: "面馆老板".into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some("n0".into()),
+            }],
+            deltas: vec![TheaterMindDelta {
+                id: "d0".into(),
+                node_id: "n0".into(),
+                actor_id: "actor_shopkeeper".into(),
+                base_revision: 0,
+                revision: 1,
+                ops,
+                request_id: "req_seed_cap".into(),
+                origin: "director".into(),
+                source_fingerprint: None,
+                created_at: 1,
+            }],
+            revision: 1,
+            ..Default::default()
+        };
+
+        let ctx = OffstageEvaluationContext {
+            node_id: "n1".into(),
+            triggers: vec![OffstageTriggerKind::StoryTimeCrossed {
+                previous_story_time: Some("18:00".into()),
+                current_story_time: "20:00".into(),
+                elapsed_story_minutes: Some(120),
+            }],
+            player_present: false,
+            ..Default::default()
+        };
+        let path = vec!["n0".to_string(), "n1".to_string()];
+
+        let mut j_fwd = make_journal(ops_forward);
+        let rep_fwd = evaluate_offstage_agendas(&mut j_fwd, &path, &ctx);
+        assert_eq!(rep_fwd.settled.len(), OFFSTAGE_ACTIVE_AGENDA_CAP);
+        let capped_count = rep_fwd
+            .deferred
+            .iter()
+            .filter(|d| d.reason == "active_agenda_cap_exceeded")
+            .count();
+        assert_eq!(capped_count, 4);
+
+        let mut j_rev = make_journal(ops_reversed);
+        let rep_rev = evaluate_offstage_agendas(&mut j_rev, &path, &ctx);
+        let fwd_ids: Vec<&str> = rep_fwd.settled.iter().map(|s| s.agenda_id.as_str()).collect();
+        let rev_ids: Vec<&str> = rep_rev.settled.iter().map(|s| s.agenda_id.as_str()).collect();
+        assert_eq!(fwd_ids, rev_ids);
+    }
+
+    #[test]
+    fn news_propagation_deduplicates_by_evidence_and_recipient_across_reordering_and_nodes() {
+        let mut journal = make_test_journal_with_agenda(TheaterMindAgenda {
+            id: "agenda_idle".into(),
+            owner_id: "actor_shopkeeper".into(),
+            intent: "例行巡店".into(),
+            authority: "uncertain".into(),
+            status: TheaterMindAgendaStatus::Intent,
+            ..Default::default()
+        });
+
+        let news_a = OffstageTriggerKind::NewsDelivered {
+            sender: "信差甲".into(),
+            recipient: "actor_shopkeeper".into(),
+            detail: "酒坊麦芽原料短缺。".into(),
+            reliable: true,
+        };
+        let news_a_dup_alias = OffstageTriggerKind::NewsDelivered {
+            sender: "信差乙".into(),
+            recipient: "掌柜".into(),
+            detail: "  酒坊麦芽原料短缺  ".into(),
+            reliable: true,
+        };
+        let news_b = OffstageTriggerKind::NewsDelivered {
+            sender: "老主顾".into(),
+            recipient: "actor_shopkeeper".into(),
+            detail: "城南大桥今晚封路".into(),
+            reliable: true,
+        };
+
+        // Pass 1 at n1 with duplicate + different news in order [A, A_alias, B].
+        let ctx_n1 = OffstageEvaluationContext {
+            node_id: "n1".into(),
+            triggers: vec![news_a.clone(), news_a_dup_alias, news_b.clone()],
+            ..Default::default()
+        };
+        let rep1 =
+            evaluate_offstage_agendas(&mut journal, &["n0".into(), "n1".into()], &ctx_n1);
+        assert_eq!(rep1.news_propagations.len(), 2);
+        assert_eq!(rep1.emitted_deltas.len(), 2);
+
+        // Pass 2 at child node n2 with REORDERED triggers [B, A] -> 0 duplicate beliefs!
+        let ctx_n2 = OffstageEvaluationContext {
+            node_id: "n2".into(),
+            triggers: vec![news_b, news_a.clone()],
+            ..Default::default()
+        };
+        let rep2 = evaluate_offstage_agendas(
+            &mut journal,
+            &["n0".into(), "n1".into(), "n2".into()],
+            &ctx_n2,
+        );
+        assert!(rep2.news_propagations.is_empty());
+        assert!(rep2.emitted_deltas.is_empty());
+
+        let views_n2 = replay_mind_journal_for_path(
+            &journal,
+            &["n0".into(), "n1".into(), "n2".into()],
+            Some("actor_shopkeeper"),
+            true,
+        );
+        assert_eq!(views_n2[0].beliefs.len(), 2);
+
+        // Sibling branch n1_alt (forked from n0, without n1) stays isolated and can still receive news A.
+        let ctx_sibling = OffstageEvaluationContext {
+            node_id: "n1_alt".into(),
+            triggers: vec![news_a],
+            ..Default::default()
+        };
+        let rep_sib = evaluate_offstage_agendas(
+            &mut journal,
+            &["n0".into(), "n1_alt".into()],
+            &ctx_sibling,
+        );
+        assert_eq!(rep_sib.news_propagations.len(), 1);
+        assert_eq!(rep_sib.emitted_deltas.len(), 1);
+    }
+
+    #[test]
+    fn extinguished_obligation_tags_cancel_matching_collection_agendas() {
+        let mut journal = TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_creditor".into(),
+                author_entity_id: None,
+                canonical_name: "商行掌柜".into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some("n0".into()),
+            }],
+            deltas: vec![TheaterMindDelta {
+                id: "d0".into(),
+                node_id: "n0".into(),
+                actor_id: "actor_creditor".into(),
+                base_revision: 0,
+                revision: 1,
+                ops: vec![
+                    TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "agenda_collect_rent_debt".into(),
+                        target_ids: vec![],
+                        intent: "上门催收逾期租金欠款并留下催缴函".into(),
+                        preconditions: vec![
+                            "rule:story_time_deadline".into(),
+                            "obligation:debt_rent_01".into(),
+                        ],
+                        authority: "world_rule".into(),
+                        time_window: None,
+                        story_deadline: Some("2小时".into()),
+                        status: TheaterMindAgendaStatus::Opportunity,
+                        evidence_ids: vec![],
+                        disclosed_to: vec![],
+                    },
+                    TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "agenda_evening_inventory".into(),
+                        target_ids: vec![],
+                        intent: "清点库房货物".into(),
+                        preconditions: vec!["rule:story_time_deadline".into()],
+                        authority: "world_rule".into(),
+                        time_window: None,
+                        story_deadline: Some("2小时".into()),
+                        status: TheaterMindAgendaStatus::Intent,
+                        evidence_ids: vec![],
+                        disclosed_to: vec![],
+                    },
+                ],
+                request_id: "req_seed_ext".into(),
+                origin: "director".into(),
+                source_fingerprint: None,
+                created_at: 1,
+            }],
+            revision: 1,
+            ..Default::default()
+        };
+
+        // Even with NO story-time triggers, extinguished obligation tag cancels the matching agenda immediately!
+        let ctx = OffstageEvaluationContext {
+            node_id: "n1".into(),
+            extinguished_obligation_tags: vec!["  DEBT_RENT_01 ".into()],
+            ..Default::default()
+        };
+        let path = vec!["n0".to_string(), "n1".to_string()];
+        let rep = evaluate_offstage_agendas(&mut journal, &path, &ctx);
+        assert!(rep.skipped_reason.is_none());
+        assert_eq!(rep.interrupted.len(), 1);
+        assert_eq!(rep.interrupted[0].agenda_id, "agenda_collect_rent_debt");
+        assert_eq!(rep.interrupted[0].status, TheaterMindAgendaStatus::Cancelled);
+        assert_eq!(rep.interrupted[0].reason, "obligation_extinguished");
+
+        let views = replay_mind_journal_for_path(&journal, &path, Some("actor_creditor"), true);
+        let debt_agenda = views[0]
+            .agendas
+            .iter()
+            .find(|a| a.id == "agenda_collect_rent_debt")
+            .unwrap();
+        assert_eq!(debt_agenda.status, TheaterMindAgendaStatus::Cancelled);
+        let other_agenda = views[0]
+            .agendas
+            .iter()
+            .find(|a| a.id == "agenda_evening_inventory")
+            .unwrap();
+        assert_eq!(other_agenda.status, TheaterMindAgendaStatus::Intent);
+    }
+
+    #[test]
+    fn asset_disposition_guard_blocks_direct_player_asset_transfers_while_allowing_observable_clues() {
+        assert!(is_asset_disposition_intent(
+            "直接从玩家账户扣款5000G抵债",
+            "world_rule"
+        ));
+        assert!(is_asset_disposition_intent(
+            "查封并变卖玩家仓库资产",
+            "world_rule"
+        ));
+        assert!(is_asset_disposition_intent(
+            "Direct_debit player cash for overdue lease",
+            "world_rule"
+        ));
+        assert!(is_asset_disposition_intent(
+            "上门催缴租金",
+            "asset_disposition"
+        ));
+        assert!(!is_asset_disposition_intent(
+            "在店门口张贴催款通知函",
+            "world_rule"
+        ));
+        assert!(!is_asset_disposition_intent(
+            "趁打烊前把赊欠的面钱结清给老板",
+            "npc_transaction"
+        ));
+
+        let mut journal = TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_creditor".into(),
+                author_entity_id: None,
+                canonical_name: "放贷人".into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some("n0".into()),
+            }],
+            deltas: vec![TheaterMindDelta {
+                id: "d0".into(),
+                node_id: "n0".into(),
+                actor_id: "actor_creditor".into(),
+                base_revision: 0,
+                revision: 1,
+                ops: vec![
+                    TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "agenda_seize_player_cash".into(),
+                        target_ids: vec![],
+                        intent: "强行划走玩家余额中的5000金币".into(),
+                        preconditions: vec![
+                            "rule:story_time_deadline".into(),
+                            "rule:player_absent".into(),
+                        ],
+                        authority: "world_rule".into(),
+                        time_window: None,
+                        story_deadline: Some("2小时".into()),
+                        status: TheaterMindAgendaStatus::Intent,
+                        evidence_ids: vec![],
+                        disclosed_to: vec![],
+                    },
+                    TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "agenda_post_notice".into(),
+                        target_ids: vec![],
+                        intent: "在门扉贴上加盖印鉴的逾期催缴通知".into(),
+                        preconditions: vec![
+                            "rule:story_time_deadline".into(),
+                            "rule:player_absent".into(),
+                            "observable:木门上多了一张盖有商行印鉴的催款通知".into(),
+                        ],
+                        authority: "world_rule".into(),
+                        time_window: None,
+                        story_deadline: Some("2小时".into()),
+                        status: TheaterMindAgendaStatus::Intent,
+                        evidence_ids: vec![],
+                        disclosed_to: vec![],
+                    },
+                ],
+                request_id: "req_seed_asset".into(),
+                origin: "director".into(),
+                source_fingerprint: None,
+                created_at: 1,
+            }],
+            revision: 1,
+            ..Default::default()
+        };
+
+        let ctx = OffstageEvaluationContext {
+            node_id: "n1".into(),
+            triggers: vec![OffstageTriggerKind::StoryTimeCrossed {
+                previous_story_time: Some("18:00".into()),
+                current_story_time: "20:00".into(),
+                elapsed_story_minutes: Some(120),
+            }],
+            player_present: false,
+            ..Default::default()
+        };
+        let rep = evaluate_offstage_agendas(&mut journal, &["n0".into(), "n1".into()], &ctx);
+        assert_eq!(rep.settled.len(), 1);
+        assert_eq!(rep.settled[0].agenda_id, "agenda_post_notice");
+        assert_eq!(rep.visible_consequences.len(), 1);
+        assert!(rep.deferred.iter().any(|d| {
+            d.agenda_id == "agenda_seize_player_cash" && d.reason == "asset_disposition_blocked"
+        }));
     }
 }

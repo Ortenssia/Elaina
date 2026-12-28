@@ -229,6 +229,7 @@ fn story_tree_supports_edit_branch_select_and_prune() {
             lorebook_state: None,
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: Utc::now().to_rfc3339(),
         };
         s.story_nodes.push(mk_node("branch_a", "向左走", "走向钟楼。"));
@@ -676,6 +677,7 @@ fn chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbo
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-12-09T00:00:00Z".into(),
     };
 
@@ -873,6 +875,7 @@ fn branch_switch_restores_memory_tables_variables_and_lorebook_state_without_lea
             lorebook_state: lb,
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: Utc::now().to_rfc3339(),
         };
         s.story_nodes.push(mk_branch("node_a", tables_a, vars_a, Some(lb_a)));
@@ -3361,6 +3364,7 @@ fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-01-01T00:00:00Z".into(),
     };
 
@@ -3788,6 +3792,7 @@ async fn external_preset_capabilities_override_drives_lore_sinking_raw_history_a
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: now,
     };
 
@@ -3993,6 +3998,7 @@ async fn prepare_turn_request_exposes_card_vars_and_branch_chat_metadata_snapsho
             lorebook_state: None,
             chat_metadata: meta,
             extra: serde_json::Map::from_iter([("catgod_oracle".into(), json!({"userFloor": id}))]),
+            content_revision: 0,
             created_at: now.clone(),
         }
     };
@@ -4144,6 +4150,7 @@ fn sync_merge_theater_session_preserves_divergent_offline_branches_and_merges_ch
             lorebook_state: None,
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: ts.into(),
         }
     };

@@ -1,5 +1,7 @@
 //! Pure helper functions for Theater prompt assembly wiring, output/MVU parsing, lorebooks, and CG prompts.
 
+use std::collections::HashMap;
+
 use super::*;
 
 pub(super) fn extract_clean_turn_prose_for_cg(turn: &TheaterTurn) -> String {
@@ -5624,6 +5626,7 @@ struct WorldInferencePostRenderContext {
     base_records: Vec<crate::domain::stage::WorldPremiseRecord>,
     base_active_source_ids: Vec<String>,
     curated_rules: Vec<crate::domain::stage::WorldCuratedRule>,
+    extinguished_rule_ids: Vec<String>,
     recent_suppression_keys: Vec<String>,
 }
 
@@ -5691,6 +5694,7 @@ impl WorldInferencePostRenderContext {
             restricted_perspective: self.restricted_perspective,
             records,
             curated_rules: self.curated_rules.clone(),
+            extinguished_rule_ids: self.extinguished_rule_ids.clone(),
             active_card_revision: self.active_card_revision.clone(),
             active_source_ids,
             recent_suppression_keys: self.recent_suppression_keys.clone(),
@@ -5718,10 +5722,13 @@ fn prepare_world_inference_context(
     restricted_concealed_tokens: &[String],
     restricted_unaware_tokens: &[String],
     card_curated_rules: &[crate::domain::stage::WorldCuratedRule],
+    card_world_laws: &[crate::domain::stage::WorldLawItem],
     recent_suppression_keys: &[String],
 ) -> Option<WorldInferencePostRenderContext> {
     use crate::domain::stage::{
-        extract_structured_story_clock, replay_mind_journal_for_path, TheaterMindAgendaStatus,
+        collect_extinguished_rule_and_agenda_ids, extract_structured_story_clock,
+        project_ledger_world_premises, project_world_laws_to_curated_rules,
+        replay_mind_journal_for_path, replay_resource_ledger_for_path, TheaterMindAgendaStatus,
         WorldAudienceScope, WorldPremiseKind, WorldPremiseRecord,
         WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD, WORLD_INFERENCE_MAX_RECORDS,
     };
@@ -6114,11 +6121,109 @@ fn prepare_world_inference_context(
         }
     }
 
-    let curated_rules: Vec<_> = card_curated_rules
+    let mut curated_rules: Vec<_> = card_curated_rules
         .iter()
         .take(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD)
         .cloned()
         .collect();
+
+    // Project cached per-card World Laws (Phase 5A) into curated rules scoped to current scene +
+    // user text, keeping manual director rules prioritized first and strictly bounded by
+    // `WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD`.
+    if !card_world_laws.is_empty() && curated_rules.len() < WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD {
+        let mut law_scene_ctx = String::new();
+        if let Some(ref place) = scene_place {
+            law_scene_ctx.push_str(place);
+            law_scene_ctx.push('\n');
+        }
+        law_scene_ctx.push_str(&scene_text);
+        if !user_text.trim().is_empty() {
+            law_scene_ctx.push('\n');
+            law_scene_ctx.push_str(user_text.trim());
+        }
+        let projected_laws = project_world_laws_to_curated_rules(card_world_laws, &law_scene_ctx);
+        for rule in projected_laws {
+            if curated_rules.len() >= WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD {
+                break;
+            }
+            if curated_rules
+                .iter()
+                .any(|existing| existing.id.eq_ignore_ascii_case(&rule.id))
+            {
+                continue;
+            }
+            if rule.premise_a.source_id.starts_with("world_law:") {
+                push_active_source(rule.premise_a.source_id.clone());
+            }
+            if rule.premise_b.source_id.starts_with("world_law:") {
+                push_active_source(rule.premise_b.source_id.clone());
+            }
+            curated_rules.push(rule);
+        }
+    }
+
+    // Replay Lean Phase 5B deterministic resource/obligation ledger along active branch path:
+    // - Merge `ResourceShortage` records & activate their `source_id`s.
+    // - Mark matching commitments as resolved from `resolved_commitment_keys`.
+    // - Collect `extinguished_rule_ids` so settled/fulfilled debt/collection rules stop firing.
+    let mut extinguished_rule_ids: Vec<String> = Vec::new();
+    if let Some(ref ledger_journal) = session.resource_ledger {
+        let mut ancestor_ids: Vec<String> = ordered_stage_ids
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect();
+        if ancestor_ids.is_empty() {
+            if let Some(lid) = branch_leaf_id.filter(|s| !s.trim().is_empty()) {
+                ancestor_ids.push(lid.to_string());
+            }
+        }
+        if let Ok(ledger_state) = replay_resource_ledger_for_path(ledger_journal, &ancestor_ids) {
+            let (ledger_records, resolved_commitment_keys) =
+                project_ledger_world_premises(&ledger_state, branch_leaf_id.unwrap_or("root"));
+            let (ext_rules, _ext_agendas) =
+                collect_extinguished_rule_and_agenda_ids(&ledger_state);
+            for rid in ext_rules {
+                if !extinguished_rule_ids
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&rid))
+                {
+                    extinguished_rule_ids.push(rid);
+                }
+            }
+            if !resolved_commitment_keys.is_empty() {
+                for rec in &mut records {
+                    if rec.kind != WorldPremiseKind::PublicCommitment || rec.resolved {
+                        continue;
+                    }
+                    let id_low = rec.id.to_ascii_lowercase();
+                    let src_low = rec.source_id.to_ascii_lowercase();
+                    let text_low = rec.text.to_ascii_lowercase();
+                    let matched = resolved_commitment_keys.iter().any(|key| {
+                        let k = key.trim().to_ascii_lowercase();
+                        !k.is_empty()
+                            && (id_low == k
+                                || id_low.ends_with(&format!(":{k}"))
+                                || src_low.ends_with(&format!(":{k}"))
+                                || text_low.contains(&k))
+                    });
+                    if matched {
+                        rec.resolved = true;
+                    }
+                }
+            }
+            for rec in ledger_records {
+                push_active_source(rec.source_id.clone());
+                if records.len() < WORLD_INFERENCE_MAX_RECORDS {
+                    records.push(rec);
+                } else if let Some(slot) = records
+                    .iter()
+                    .rposition(|existing| existing.kind != WorldPremiseKind::ResourceShortage)
+                {
+                    records[slot] = rec;
+                }
+            }
+        }
+    }
 
     Some(WorldInferencePostRenderContext {
         node_id: branch_leaf_id.unwrap_or("root").to_string(),
@@ -6134,6 +6239,7 @@ fn prepare_world_inference_context(
         base_records: records,
         base_active_source_ids: active_source_ids,
         curated_rules,
+        extinguished_rule_ids,
         recent_suppression_keys: recent_suppression_keys.to_vec(),
     })
 }
@@ -6178,6 +6284,7 @@ pub(super) fn build_world_inference_for_turn(
         restricted_concealed_tokens,
         restricted_unaware_tokens,
         card_curated_rules,
+        &[],
         recent_suppression_keys,
     )?;
     Some(ctx.evaluate(rendered_lorebook_hits, card_description_rendered))
@@ -6522,6 +6629,15 @@ pub(super) async fn build_turn_assembly_with_world_context(
         )
     };
 
+    let cached_card_world_laws = if session.world_inference_enabled {
+        extras
+            .attachment_manager
+            .map(|mgr| mgr.get_cached_card_world_laws(&card.id))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     // Prepare bounded non-lore World Inference context (returns `None` with zero overhead
     // when disabled); actual evaluation runs post-render via `PromptAssemblyExtras::evaluate_world_inference`
     // against post-CBS/EJS/regex/consumed-outlet `RenderedLorebookHit`s & `card_description_rendered`.
@@ -6539,6 +6655,7 @@ pub(super) async fn build_turn_assembly_with_world_context(
         &restricted_concealed_tokens,
         &restricted_unaware_tokens,
         world_curated_rules,
+        &cached_card_world_laws,
         world_suppression_keys,
     );
 
@@ -6609,41 +6726,43 @@ pub(super) async fn build_turn_assembly_with_world_context(
         Vec::new()
     };
 
-    // Branch-isolated Historical Chat RAG over chronicle-archived & pre-anchor evicted turns.
-    // Excludes ALL turns currently inside the active prompt history window (deduplication)
-    // AND excludes user-hidden turns (`session.hidden_turn_ids`) so explicitly hidden turns
-    // never resurrect via RAG, while chronicle-archived `hidden_node_ids` stay RAG-searchable.
-    let recalled_memories = if session.compaction.history_rag_enabled {
-        let rag_candidates = collect_history_rag_candidates_with_scope(
-            session,
-            context_turns,
-            &visible_context_turns,
-            history_window_anchor,
-            &visibility_scope,
-            &restricted_unaware_origin_ids,
-            &restricted_concealed_tokens,
-            &restricted_unaware_tokens,
+    // Branch-isolated Historical Chat RAG over chronicle-archived & pre-anchor evicted turns,
+    // PLUS a post-eviction callback over active-window turns so any turn dropped on THIS turn
+    // (drop_count > 0) is immediately RAG-searchable (zero pre-eviction blind spot).
+    let rag_enabled = session.compaction.history_rag_enabled;
+    let (recalled_memories, rag_query_owned, active_window_rag_candidates) = if rag_enabled {
+        let (rag_candidates, active_window_candidates) =
+            collect_history_rag_candidates_partitioned_with_scope(
+                session,
+                context_turns,
+                &visible_context_turns,
+                history_window_anchor,
+                &visibility_scope,
+                &restricted_unaware_origin_ids,
+                &restricted_concealed_tokens,
+                &restricted_unaware_tokens,
+            );
+        let rag_query = build_history_rag_query(
+            user_text,
+            &history_pairs,
+            active_stat_data.as_ref(),
+            &active_memory_tables,
+            &persona.name,
         );
-        if rag_candidates.is_empty() {
+        let recalled = if rag_candidates.is_empty() {
             Vec::new()
         } else {
-            let rag_query = build_history_rag_query(
-                user_text,
-                &history_pairs,
-                active_stat_data.as_ref(),
-                &active_memory_tables,
-                &persona.name,
-            );
             let history_retriever = HybridHistoryRetriever::with_local_e5_cached(
-                local_e5,
+                local_e5.clone(),
                 history_embedding_cache.clone(),
             );
             history_retriever
                 .recall(&rag_candidates, &rag_query, HistoryRagBudget::default())
                 .await
-        }
+        };
+        (recalled, rag_query, active_window_candidates)
     } else {
-        Vec::new()
+        (Vec::new(), String::new(), HashMap::new())
     };
     let current_user_trimmed = user_text.trim();
     let last_user_message = if generation_type != "continue" && !current_user_trimmed.is_empty() {
@@ -6696,7 +6815,7 @@ pub(super) async fn build_turn_assembly_with_world_context(
     merged_regex.extend(card.regex_scripts.iter().cloned());
 
     if let Some(mvu_reminder) =
-        maybe_build_mvu_drift_reminder(card, active_stat_data.as_ref(), context_turns)
+        maybe_build_mvu_drift_reminder(card, preset, active_stat_data.as_ref(), context_turns)
     {
         final_lore_hits.push(mvu_reminder);
     }
@@ -6778,6 +6897,9 @@ pub(super) async fn build_turn_assembly_with_world_context(
         .to_string();
     let mut local_vars_owned = std::mem::take(local_vars);
     let mut global_vars_owned = std::mem::take(global_vars);
+    let rt_handle = tokio::runtime::Handle::current();
+    let local_e5_for_evicted = local_e5;
+    let history_embedding_cache_for_evicted = history_embedding_cache.clone();
 
     let (assembled, next_local_vars, next_global_vars) = tokio::task::spawn_blocking(move || {
         let cbs_ctx = CbsContext {
@@ -6803,6 +6925,17 @@ pub(super) async fn build_turn_assembly_with_world_context(
                 .as_ref()
                 .map(|ctx| ctx.evaluate(rendered_hits, card_description_rendered))
         };
+        let resolve_evicted_rag = |evicted_ids: &[String]|
+         -> Vec<crate::service::performance::history_rag::RecalledHistoryExcerpt> {
+            resolve_evicted_history_rag_excerpts(
+                evicted_ids,
+                &active_window_rag_candidates,
+                &rag_query_owned,
+                &rt_handle,
+                local_e5_for_evicted.clone(),
+                history_embedding_cache_for_evicted.clone(),
+            )
+        };
         let prompt_extras = crate::service::performance::PromptAssemblyExtras {
             slash_injections: &session_prompt_injections_owned,
             user_avatar_path: &persona_avatar_owned,
@@ -6818,6 +6951,15 @@ pub(super) async fn build_turn_assembly_with_world_context(
                         bool,
                     ) -> Option<crate::domain::stage::WorldInferenceOutput>,
             ),
+            resolve_evicted_history_rag: (rag_enabled && !active_window_rag_candidates.is_empty())
+                .then_some(
+                    &resolve_evicted_rag
+                        as &dyn Fn(
+                            &[String],
+                        ) -> Vec<
+                            crate::service::performance::history_rag::RecalledHistoryExcerpt,
+                        >,
+                ),
         };
         let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {
@@ -6954,6 +7096,30 @@ pub(super) fn collect_history_rag_candidates_with_scope(
     concealed_tokens: &[String],
     unaware_tokens: &[String],
 ) -> Vec<HistoryRagCandidate> {
+    collect_history_rag_candidates_partitioned_with_scope(
+        session,
+        context_turns,
+        visible_context_turns,
+        history_window_anchor,
+        visibility_scope,
+        unaware_origin_ids,
+        concealed_tokens,
+        unaware_tokens,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_history_rag_candidates_partitioned_with_scope(
+    session: &TheaterSession,
+    context_turns: &[TheaterTurn],
+    visible_context_turns: &[TheaterTurn],
+    history_window_anchor: Option<&str>,
+    visibility_scope: &TheaterSceneVisibilityScope,
+    unaware_origin_ids: &std::collections::HashSet<String>,
+    concealed_tokens: &[String],
+    unaware_tokens: &[String],
+) -> (Vec<HistoryRagCandidate>, HashMap<String, HistoryRagCandidate>) {
     let visible_stage_ids: Vec<&str> = visible_context_turns
         .iter()
         .filter(|t| t.role == "stage")
@@ -6985,7 +7151,8 @@ pub(super) fn collect_history_rag_candidates_with_scope(
         Vec::new()
     };
 
-    let mut rag_candidates: Vec<HistoryRagCandidate> = Vec::new();
+    let mut pre_window_candidates: Vec<HistoryRagCandidate> = Vec::new();
+    let mut active_window_candidates: HashMap<String, HistoryRagCandidate> = HashMap::new();
     let mut pending_user_text: Option<String> = None;
     let mut chapter_counter = 0usize;
     let mut latest_known_time_label: Option<String> = None;
@@ -7007,8 +7174,7 @@ pub(super) fn collect_history_rag_candidates_with_scope(
             latest_known_time_label = Some(lbl);
         }
         let u_text = pending_user_text.take().unwrap_or_default();
-        if active_window_stage_ids.contains(turn.id.as_str())
-            || user_hidden_ids.contains(turn.id.as_str())
+        if user_hidden_ids.contains(turn.id.as_str())
             || (visibility_scope.restricted && unaware_origin_ids.contains(turn.id.as_str()))
         {
             continue;
@@ -7029,15 +7195,90 @@ pub(super) fn collect_history_rag_candidates_with_scope(
         {
             continue;
         }
-        rag_candidates.push(HistoryRagCandidate {
+        let candidate = HistoryRagCandidate {
             node_id: turn.id.clone(),
             chapter_index: chapter_counter,
             time_label: latest_known_time_label.clone(),
             user_text: u_text,
             assistant_text: a_text,
-        });
+        };
+        if active_window_stage_ids.contains(turn.id.as_str()) {
+            active_window_candidates.insert(turn.id.clone(), candidate);
+        } else {
+            pre_window_candidates.push(candidate);
+        }
     }
-    rag_candidates
+    (pre_window_candidates, active_window_candidates)
+}
+
+fn resolve_evicted_history_rag_excerpts(
+    evicted_ids: &[String],
+    active_window_candidates: &HashMap<String, HistoryRagCandidate>,
+    rag_query: &str,
+    rt_handle: &tokio::runtime::Handle,
+    local_e5: LocalE5Embedder,
+    history_embedding_cache: HistoryEmbeddingCache,
+) -> Vec<crate::service::performance::history_rag::RecalledHistoryExcerpt> {
+    let mut evicted_candidates: Vec<HistoryRagCandidate> = evicted_ids
+        .iter()
+        .filter_map(|id| active_window_candidates.get(id).cloned())
+        .collect();
+    if evicted_candidates.is_empty() {
+        return Vec::new();
+    }
+    evicted_candidates.sort_by_key(|c| c.chapter_index);
+    let budget = HistoryRagBudget::default();
+    let mut recalled = if !rag_query.trim().is_empty() {
+        let retriever =
+            HybridHistoryRetriever::with_local_e5_cached(local_e5, history_embedding_cache);
+        rt_handle.block_on(retriever.recall(&evicted_candidates, rag_query, budget))
+    } else {
+        Vec::new()
+    };
+
+    // Continuity safety net: if semantic/lexical recall missed the most recently evicted turn
+    // (e.g. T33 just evicted on Turn 35), always include a compact bounded tail excerpt of it
+    // so the immediately preceding night/scene never vanishes into thin air.
+    if let Some(latest_evicted) = evicted_candidates.last() {
+        if !recalled.iter().any(|r| r.node_id == latest_evicted.node_id) {
+            let combined = latest_evicted.combined_text();
+            let trimmed = combined.trim();
+            if !trimmed.is_empty() {
+                const FALLBACK_TAIL_CHARS: usize = 420;
+                let total_chars = trimmed.chars().count();
+                let excerpt = if total_chars > FALLBACK_TAIL_CHARS {
+                    let tail: String = trimmed
+                        .chars()
+                        .skip(total_chars - FALLBACK_TAIL_CHARS)
+                        .collect();
+                    format!("…{}", tail.trim_start())
+                } else {
+                    trimmed.to_string()
+                };
+                if recalled.len() >= budget.max_excerpts {
+                    if let Some((min_idx, _)) = recalled
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| a.score.total_cmp(&b.score))
+                    {
+                        recalled.remove(min_idx);
+                    }
+                }
+                recalled.push(
+                    crate::service::performance::history_rag::RecalledHistoryExcerpt {
+                        node_id: latest_evicted.node_id.clone(),
+                        chapter_index: latest_evicted.chapter_index,
+                        time_label: latest_evicted.time_label.clone(),
+                        excerpt,
+                        score: 0.30,
+                        matched_by_semantic: false,
+                    },
+                );
+            }
+        }
+    }
+    recalled.sort_by_key(|item| item.chapter_index);
+    recalled
 }
 
 pub(super) fn resolve_branch_stat_data(context_turns: &[TheaterTurn], card: &CharacterCard) -> Option<Value> {
@@ -7051,13 +7292,118 @@ pub(super) fn resolve_branch_stat_data(context_turns: &[TheaterTurn], card: &Cha
     extract_init_stat_data(&card.lorebook)
 }
 
+fn text_references_named_outlet_ci(text: &str, normalized_outlet_key: &str) -> bool {
+    if normalized_outlet_key.is_empty() || !text.contains("{{") {
+        return false;
+    }
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after_open = &rest[start + 2..];
+        let bytes = after_open.as_bytes();
+        let mut depth = 1usize;
+        let mut i = 0usize;
+        let mut end = None;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'}' && bytes[i + 1] == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        let Some(end_idx) = end else {
+            rest = after_open;
+            continue;
+        };
+        let raw_inner = &after_open[..end_idx];
+        let token = raw_inner.trim();
+        if !token.starts_with("//") {
+            if let Some(prefix) = token.get(..8) {
+                if prefix.eq_ignore_ascii_case("outlet::")
+                    && token[8..].trim().eq_ignore_ascii_case(normalized_outlet_key)
+                {
+                    return true;
+                }
+            }
+            if raw_inner.contains("{{")
+                && text_references_named_outlet_ci(raw_inner, normalized_outlet_key)
+            {
+                return true;
+            }
+        }
+        rest = &after_open[end_idx + 2..];
+    }
+    false
+}
+
+fn mvu_lorebook_entry_is_consumable(
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    entry: &LorebookEntry,
+) -> bool {
+    use crate::domain::stage::LorebookPosition;
+    use crate::service::performance::prompt_assembler::preset_allows_lorebook_hit;
+
+    if !entry.enabled {
+        return false;
+    }
+    if preset_allows_lorebook_hit(preset, entry) {
+        return true;
+    }
+    if entry.position != LorebookPosition::Outlet {
+        return false;
+    }
+    let outlet_key = entry
+        .outlet_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| entry.name.trim())
+        .to_ascii_lowercase();
+    if outlet_key.is_empty() {
+        return false;
+    }
+    let card_fields = [
+        card.description.as_str(),
+        card.personality.as_str(),
+        card.scenario.as_str(),
+        card.system_prompt.as_str(),
+        card.post_history_instructions.as_str(),
+        card.mes_example.as_str(),
+    ];
+    if card_fields
+        .iter()
+        .any(|f| text_references_named_outlet_ci(f, &outlet_key))
+    {
+        return true;
+    }
+    card.lorebook.iter().any(|other| {
+        other.enabled
+            && other.position != LorebookPosition::Outlet
+            && preset_allows_lorebook_hit(preset, other)
+            && text_references_named_outlet_ci(&other.content, &outlet_key)
+    })
+}
+
 /// Detect MVU `<UpdateVariable>` few-shot drift on long conversations (e.g. when a card's
 /// update rules sit at `after_char` 50k+ tokens above the tail and an external preset's tail
-/// tags drown them out). When the card defines `<UpdateVariable>` rules, active `statData`
-/// exists, and the latest stage turn omitted `<UpdateVariable>`, inject a compact `@D1`
-/// reminder so the model resumes updating variables without busting the earlier KV prefix.
+/// tags drown them out). When the card defines `<UpdateVariable>` rules that are actually
+/// allowed/consumed by `preset` or card fields (never raw unconsumed `Outlet` entries),
+/// active `statData` exists, and the latest stage turn omitted `<UpdateVariable>`, inject a
+/// compact `@D1` reminder so the model resumes updating variables without busting the earlier
+/// KV prefix.
 pub(super) fn maybe_build_mvu_drift_reminder(
     card: &CharacterCard,
+    preset: &TheaterPreset,
     active_stat_data: Option<&Value>,
     context_turns: &[TheaterTurn],
 ) -> Option<AttributedLoreHit> {
@@ -7066,7 +7412,7 @@ pub(super) fn maybe_build_mvu_drift_reminder(
         return None;
     }
     let has_mvu_rule = card.lorebook.iter().any(|e| {
-        e.enabled
+        mvu_lorebook_entry_is_consumable(card, preset, e)
             && (e.content.contains("<UpdateVariable>")
                 || e.content.to_ascii_lowercase().contains("<updatevariable"))
     });
@@ -7088,10 +7434,10 @@ pub(super) fn maybe_build_mvu_drift_reminder(
         .regex_scripts
         .iter()
         .any(|r| r.enabled && r.find_regex.contains("StatusPlaceHolderImpl"))
-        || card
-            .lorebook
-            .iter()
-            .any(|e| e.enabled && e.content.contains("StatusPlaceHolderImpl"));
+        || card.lorebook.iter().any(|e| {
+            mvu_lorebook_entry_is_consumable(card, preset, e)
+                && e.content.contains("StatusPlaceHolderImpl")
+        });
     let placeholder_clause = if needs_placeholder {
         "并紧跟 `<StatusPlaceHolderImpl/>`"
     } else {
@@ -8073,13 +8419,191 @@ pub(super) fn should_retry_continue_without_prefill(err: &AppError) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct LiveSceneGroundings {
+    pub location: Option<String>,
+    pub story_time: Option<String>,
+    pub present_actors: Vec<String>,
+}
+
+fn stat_data_scalar_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Value::Array(arr) => arr.first().and_then(stat_data_scalar_string),
+        _ => None,
+    }
+}
+
+fn stat_data_presence_bool(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => {
+            let t = s.trim().to_ascii_lowercase();
+            if matches!(t.as_str(), "true" | "是" | "在场" | "1" | "yes") {
+                Some(true)
+            } else if matches!(t.as_str(), "false" | "否" | "不在" | "不在场" | "0" | "no") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Value::Array(arr) => arr.first().and_then(stat_data_presence_bool),
+        _ => None,
+    }
+}
+
+/// Extract live scene location, story time, and present actors from active MVU `stat_data`,
+/// supporting both plain scalar values and MVU `[value, desc]` tuples.
+pub(super) fn extract_live_scene_groundings_from_stat_data(
+    active_stat_data: Option<&Value>,
+    player_name: &str,
+) -> LiveSceneGroundings {
+    let mut out = LiveSceneGroundings::default();
+    let Some(stat) = active_stat_data else {
+        return out;
+    };
+    out.story_time =
+        crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data(
+            stat,
+        );
+
+    let player_lc = player_name.trim().to_ascii_lowercase();
+    let mut push_actor = |raw: &str| {
+        let name = raw.trim();
+        if name.is_empty() || name.chars().count() > 16 {
+            return;
+        }
+        let lc = name.to_ascii_lowercase();
+        if (!player_lc.is_empty() && lc == player_lc)
+            || matches!(lc.as_str(), "玩家" | "用户" | "主角" | "player" | "user")
+        {
+            return;
+        }
+        if !out
+            .present_actors
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(name))
+        {
+            out.present_actors.push(name.to_string());
+        }
+    };
+
+    if let Some(auth_actors) =
+        extract_authoritative_present_actors_from_stat_data(stat, Some(player_name))
+    {
+        for actor in auth_actors {
+            push_actor(&actor);
+        }
+    }
+
+    const LOCATION_KEYS: &[&str] = &[
+        "当前地点",
+        "地点",
+        "当前位置",
+        "位置",
+        "当前场景",
+        "场景",
+        "location",
+        "current_location",
+        "currentLocation",
+        "place",
+    ];
+    let extract_loc_from_map = |map: &serde_json::Map<String, Value>| -> Option<String> {
+        LOCATION_KEYS.iter().find_map(|k| {
+            map.get(*k)
+                .and_then(stat_data_scalar_string)
+                .map(|s| s.chars().take(48).collect::<String>())
+        })
+    };
+
+    if let Value::Object(root) = stat {
+        // 1. Prefer dedicated world/scene/environment/player containers for live location.
+        for container_key in [
+            "世界",
+            "world",
+            "World",
+            "场景",
+            "scene",
+            "Scene",
+            "环境",
+            "当前场景",
+            "状态",
+            "status",
+            "系统",
+            "system",
+            "玩家",
+            "主角",
+            "player",
+            "user",
+        ] {
+            if out.location.is_some() {
+                break;
+            }
+            if let Some(Value::Object(map)) = root.get(container_key) {
+                if let Some(loc) = extract_loc_from_map(map) {
+                    out.location = Some(loc);
+                }
+            }
+        }
+        if out.location.is_none() {
+            for (top_k, top_v) in root {
+                if let Value::Object(map) = top_v {
+                    if top_k.contains("世界")
+                        || top_k.contains("场景")
+                        || top_k.contains("环境")
+                        || top_k.eq_ignore_ascii_case("world")
+                    {
+                        if let Some(loc) = extract_loc_from_map(map) {
+                            out.location = Some(loc);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if out.location.is_none() {
+            out.location = extract_loc_from_map(root);
+        }
+
+        // 2. Scan MVU character collections (`女神`, `角色`, `人物`, `npcs`, `characters`, etc.)
+        //    for `在场`/`present`/`in_scene` (including MVU `[bool, desc]` tuples).
+        for (_top_k, top_v) in root {
+            if let Value::Object(map) = top_v {
+                for (name, sub) in map {
+                    if name.starts_with('$') || name.starts_with('_') {
+                        continue;
+                    }
+                    if let Value::Object(char_obj) = sub {
+                        let is_present = char_obj
+                            .get("在场")
+                            .or_else(|| char_obj.get("present"))
+                            .or_else(|| char_obj.get("in_scene"))
+                            .and_then(stat_data_presence_bool)
+                            .unwrap_or(false);
+                        if is_present {
+                            push_actor(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out.present_actors.truncate(6);
+    out
+}
+
 fn collect_present_npcs_and_location_for_rag(
     active_stat_data: Option<&Value>,
     active_memory_tables: &[TheaterMemoryTable],
     player_name: &str,
 ) -> (Vec<String>, Option<String>) {
-    let mut actors: Vec<String> = Vec::new();
-    let mut location: Option<String> = None;
+    let groundings = extract_live_scene_groundings_from_stat_data(active_stat_data, player_name);
+    let mut actors = groundings.present_actors;
+    let mut location = groundings.location;
     let player_lc = player_name.trim().to_ascii_lowercase();
 
     let mut push_actor = |raw: &str| {
@@ -8097,47 +8621,6 @@ fn collect_present_npcs_and_location_for_rag(
             actors.push(name.to_string());
         }
     };
-
-    if let Some(Value::Object(root)) = active_stat_data {
-        // Scan MVU character collections (`女神`, `角色`, `人物`, `npcs`, `characters`) for `在场: true`
-        for (top_k, top_v) in root {
-            if let Value::Object(map) = top_v {
-                if top_k.contains("世界") || top_k.eq_ignore_ascii_case("world") {
-                    for loc_key in ["地点", "位置", "当前地点", "location", "place"] {
-                        if let Some(s) = map.get(loc_key).and_then(Value::as_str) {
-                            let t = s.trim();
-                            if !t.is_empty() && location.is_none() {
-                                location = Some(t.to_string());
-                            }
-                        }
-                    }
-                }
-                for (name, sub) in map {
-                    if name.starts_with('$') || name.starts_with('_') {
-                        continue;
-                    }
-                    if let Value::Object(char_obj) = sub {
-                        let is_present = char_obj
-                            .get("在场")
-                            .or_else(|| char_obj.get("present"))
-                            .or_else(|| char_obj.get("in_scene"))
-                            .and_then(|v| match v {
-                                Value::Bool(b) => Some(*b),
-                                Value::String(s) => {
-                                    let t = s.trim();
-                                    Some(matches!(t, "true" | "是" | "在场" | "1"))
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or(false);
-                        if is_present {
-                            push_actor(name);
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     if let Some(scene_tbl) = active_memory_tables.iter().find(|t| t.id == "tbl_scene") {
         if let Some(row) = scene_tbl.rows.first() {
@@ -8167,10 +8650,9 @@ fn collect_present_npcs_and_location_for_rag(
     (actors, location)
 }
 
-/// Enrich History RAG query when user input is short (`< 24` chars, e.g. `去办公室赴会`) by
-/// attaching active/present NPC names and current location alongside the latest turn tail so
-/// archived encounters with the same character (e.g. an earlier 300k transfer in the office)
-/// are reliably recalled into `@D1`.
+/// Build a bounded (`<= 320` chars) History RAG query that ALWAYS combines compact user input
+/// (up to `160` chars), live present NPCs, live scene location, and compact previous-turn tail
+/// cues so archived/evicted turns are recalled reliably regardless of user input length.
 pub(crate) fn build_history_rag_query(
     user_text: &str,
     history_pairs: &[HistoryTurnPair],
@@ -8178,30 +8660,67 @@ pub(crate) fn build_history_rag_query(
     active_memory_tables: &[TheaterMemoryTable],
     player_name: &str,
 ) -> String {
-    let trimmed = user_text.trim();
-    if trimmed.chars().count() >= 24 {
-        return trimmed.to_string();
-    }
+    const MAX_TOTAL_CHARS: usize = 320;
+    const MAX_USER_CHARS: usize = 160;
+
+    let compact_ws = |s: &str| -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+
+    let user_compact = compact_ws(user_text.trim());
+    let user_part: String = user_compact.chars().take(MAX_USER_CHARS).collect();
     let (present_npcs, location) =
         collect_present_npcs_and_location_for_rag(active_stat_data, active_memory_tables, player_name);
+
     let mut parts: Vec<String> = Vec::new();
-    if !trimmed.is_empty() {
-        parts.push(trimmed.to_string());
+    let mut used_chars = 0usize;
+    let push_part = |parts: &mut Vec<String>, used_chars: &mut usize, part: String| {
+        if part.is_empty() {
+            return;
+        }
+        let sep = if parts.is_empty() { 0 } else { 1 };
+        let avail = MAX_TOTAL_CHARS.saturating_sub(*used_chars + sep);
+        if avail == 0 {
+            return;
+        }
+        let clipped: String = part.chars().take(avail).collect();
+        let len = clipped.chars().count();
+        if len > 0 {
+            *used_chars += sep + len;
+            parts.push(clipped);
+        }
+    };
+
+    if !user_part.is_empty() {
+        push_part(&mut parts, &mut used_chars, user_part.clone());
     }
-    if !present_npcs.is_empty() {
-        parts.push(present_npcs.join(" "));
+    let extra_npcs: Vec<String> = present_npcs
+        .into_iter()
+        .filter(|npc| !user_part.contains(npc.as_str()))
+        .collect();
+    if !extra_npcs.is_empty() {
+        push_part(&mut parts, &mut used_chars, extra_npcs.join(" "));
     }
     if let Some(loc) = location {
-        if !trimmed.contains(&loc) {
-            parts.push(loc);
+        if !user_part.contains(&loc) {
+            push_part(&mut parts, &mut used_chars, loc);
         }
     }
-    if let Some(prev_a) = history_pairs.last().map(|p| p.assistant_text.trim()) {
-        if !prev_a.is_empty() {
-            let cleaned = strip_status_blocks_for_prompt(prev_a);
-            let tail: String = cleaned.chars().rev().take(240).collect::<String>().chars().rev().collect();
-            if !tail.trim().is_empty() {
-                parts.push(tail.trim().to_string());
+    let sep = if parts.is_empty() { 0 } else { 1 };
+    let tail_budget = MAX_TOTAL_CHARS.saturating_sub(used_chars + sep);
+    if tail_budget >= 16 {
+        if let Some(prev_a) = history_pairs.last().map(|p| p.assistant_text.trim()) {
+            if !prev_a.is_empty() {
+                let cleaned = compact_ws(&strip_status_blocks_for_prompt(prev_a));
+                let cleaned_chars = cleaned.chars().count();
+                let tail: String = if cleaned_chars > tail_budget {
+                    cleaned.chars().skip(cleaned_chars - tail_budget).collect()
+                } else {
+                    cleaned
+                };
+                if !tail.trim().is_empty() {
+                    push_part(&mut parts, &mut used_chars, tail.trim().to_string());
+                }
             }
         }
     }
@@ -8210,7 +8729,9 @@ pub(crate) fn build_history_rag_query(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::HashMap;
+
+use super::*;
     use crate::domain::stage::{LorebookHitTrace, LorebookPosition, LorebookSelectiveLogic};
 
     fn dummy_lorebook_entry(id: &str, name: &str, content: &str) -> LorebookEntry {
@@ -8876,6 +9397,98 @@ mod tests {
         assert!(q.contains("顾清影"), "present NPC must be appended to short RAG query");
         assert!(q.contains("班主任办公室"));
         assert!(!q.contains("柳若曦"), "offscreen NPC must not pollute present RAG query");
+    }
+
+    #[test]
+    fn build_history_rag_query_enriches_long_user_input_and_caps_at_320_chars() {
+        let stat_data = json!({
+            "世界": {
+                "当前地点": ["二楼201室", "昨晚过夜的房间"],
+                "时间": ["1602-08-02 07:15", "清晨"]
+            },
+            "角色": {
+                "洛蕾莱": { "在场": [true, "醒在床边"] },
+                "希尔维娅": { "在场": true },
+                "菲奥娜": { "在场": false }
+            }
+        });
+        let long_user_input = "我揉了揉发酸的肩膀，披上外套走到窗边，回头看了一眼还裹着被子的大家，轻声问道：昨晚我们不是一直在屋里休息吗，怎么信上说起花房的事了？";
+        assert!(long_user_input.chars().count() >= 50);
+        let history_pairs = vec![HistoryTurnPair {
+            node_id: Some("turn_34".into()),
+            user_text: Some("早上好".into()),
+            assistant_text: "清晨阳光照进窗台，桌角放着一封尚未拆封的火漆信件与昨夜留下的丝带。".into(),
+            attachments: Vec::new(),
+        }];
+
+        let q = build_history_rag_query(
+            long_user_input,
+            &history_pairs,
+            Some(&stat_data),
+            &[],
+            "薇尔莉特",
+        );
+        assert!(
+            q.chars().count() <= 320,
+            "RAG query must stay bounded <= 320 chars, got {}",
+            q.chars().count()
+        );
+        assert!(q.contains("我揉了揉发酸的肩膀"));
+        assert!(q.contains("洛蕾莱"), "long user input must still include present NPCs");
+        assert!(q.contains("希尔维娅"));
+        assert!(!q.contains("菲奥娜"), "offscreen NPC must remain excluded");
+        assert!(q.contains("二楼201室"), "long user input must still include live statData location");
+        assert!(q.contains("火漆信件"), "long user input must still include previous-turn tail cues");
+    }
+
+    #[tokio::test]
+    async fn resolve_evicted_history_rag_falls_back_to_latest_evicted_tail_when_query_misses() {
+        let mut active_candidates = HashMap::new();
+        active_candidates.insert(
+            "turn_32".to_string(),
+            HistoryRagCandidate {
+                node_id: "turn_32".into(),
+                chapter_index: 32,
+                time_label: Some("1602-08-01 21:40".into()),
+                user_text: "回到二楼走廊".into(),
+                assistant_text: "大家决定回201室休息。".into(),
+            },
+        );
+        let t33_prefix = "前置铺垫描写。".repeat(80);
+        active_candidates.insert(
+            "turn_33".to_string(),
+            HistoryRagCandidate {
+                node_id: "turn_33".into(),
+                chapter_index: 33,
+                time_label: Some("1602-08-01 23:50".into()),
+                user_text: "关上房门".into(),
+                assistant_text: format!("{t33_prefix}直到天明，四人都留在201室的床榻上，菲奥娜整夜未曾来过。"),
+            },
+        );
+
+        let rt = tokio::runtime::Handle::current();
+        let excerpts = tokio::task::spawn_blocking(move || {
+            resolve_evicted_history_rag_excerpts(
+                &["turn_32".to_string(), "turn_33".to_string()],
+                &active_candidates,
+                "完全不相关的查询词组量子力学",
+                &rt,
+                LocalE5Embedder::new(),
+                HistoryEmbeddingCache::new(),
+            )
+        })
+        .await
+        .expect("blocking task");
+
+        assert!(
+            excerpts.iter().any(|e| {
+                e.node_id == "turn_33"
+                    && e.excerpt.contains("四人都留在201室的床榻上")
+                    && e.excerpt.chars().count() <= 425
+            }),
+            "most recently evicted turn T33 must never vanish even when lexical/semantic recall misses: {:?}",
+            excerpts
+        );
     }
 
     #[test]

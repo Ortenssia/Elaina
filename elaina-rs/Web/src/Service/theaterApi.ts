@@ -383,8 +383,217 @@ export interface PromptPrefixDiff {
 }
 
 export const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD = 8;
+export const WORLD_LAWS_MAX_PER_CARD = 6;
 
 export type WorldAudienceScope = "public" | "restricted";
+
+export interface TheaterWorldLawItem {
+  id: string;
+  title: string;
+  premise: string;
+  consequencePattern: string;
+  triggerKeywords: string[];
+  audience: WorldAudienceScope;
+  sourceIds: string[];
+  enabled: boolean;
+  userEdited: boolean;
+}
+
+export interface TheaterCardWorldLawsCache {
+  schemaVersion: number;
+  cardId: string;
+  sourceFingerprint: string;
+  generatedAt: number;
+  modelUsed?: string | null;
+  laws: TheaterWorldLawItem[];
+}
+
+export interface TheaterCardWorldLawsResponse {
+  cardId: string;
+  cache: TheaterCardWorldLawsCache | null;
+  currentFingerprint: string;
+  isStale: boolean;
+}
+
+export interface TheaterDistillCardWorldLawsResponse {
+  cardId: string;
+  cache: TheaterCardWorldLawsCache;
+  cached: boolean;
+  generatedCount: number;
+}
+
+export interface TheaterSaveCardWorldLawsResponse {
+  cardId: string;
+  cache: TheaterCardWorldLawsCache;
+}
+
+export type TheaterLedgerQuantityState =
+  | { kind: "unknown" }
+  | { kind: "known"; amount: number; scale?: number };
+
+export type TheaterLedgerOwner =
+  | { kind: "theater_managed" }
+  | { kind: "card_mvu"; path: string };
+
+export type TheaterLedgerObligationKind =
+  | "debt"
+  | "delivery"
+  | "supply_contract"
+  | "lease"
+  | "custom";
+
+export type TheaterLedgerObligationStatus =
+  | "open"
+  | "partially_settled"
+  | "fulfilled"
+  | "waived"
+  | "disputed"
+  | "cancelled";
+
+export interface TheaterLedgerResourceAccount {
+  id: string;
+  label: string;
+  unit: string;
+  scale: number;
+  owner: TheaterLedgerOwner;
+  balance: TheaterLedgerQuantityState;
+  shortageThreshold?: number | null;
+  updatedAtNodeId?: string | null;
+}
+
+export interface TheaterLedgerObligation {
+  id: string;
+  title: string;
+  kind: TheaterLedgerObligationKind;
+  creditor: string;
+  debtor: string;
+  unit: string;
+  scale: number;
+  remaining: TheaterLedgerQuantityState;
+  settledTotal: number;
+  dueHint?: string | null;
+  status: TheaterLedgerObligationStatus;
+  extinguishesRuleIds: string[];
+  extinguishesAgendaTags: string[];
+  evidenceNote: string;
+  createdAtNodeId?: string | null;
+  updatedAtNodeId?: string | null;
+}
+
+export type TheaterLedgerOp =
+  | {
+      op: "upsert_resource";
+      id: string;
+      label: string;
+      unit: string;
+      scale?: number;
+      owner: TheaterLedgerOwner;
+      balance: TheaterLedgerQuantityState;
+      shortageThreshold?: number | null;
+    }
+  | {
+      op: "adjust_resource";
+      resourceId: string;
+      delta: number;
+    }
+  | {
+      op: "observe_mvu_balance";
+      resourceId: string;
+      amount: number;
+    }
+  | {
+      op: "upsert_obligation";
+      id: string;
+      title: string;
+      kind: TheaterLedgerObligationKind;
+      creditor: string;
+      debtor: string;
+      unit: string;
+      scale?: number;
+      remaining: TheaterLedgerQuantityState;
+      dueHint?: string | null;
+      extinguishesRuleIds?: string[];
+      extinguishesAgendaTags?: string[];
+      evidenceNote?: string;
+    }
+  | {
+      op: "record_settlement";
+      obligationId: string;
+      resourceId?: string | null;
+      amount: number;
+      markFulfilled?: boolean;
+    }
+  | {
+      op: "extend_due";
+      obligationId: string;
+      newDueHint: string;
+    }
+  | {
+      op: "transition_obligation";
+      obligationId: string;
+      nextStatus: TheaterLedgerObligationStatus;
+    }
+  | {
+      op: "reverse_receipt";
+      targetReceiptId: string;
+    };
+
+export interface TheaterLedgerEntry {
+  receiptId: string;
+  nodeId: string;
+  nodeRevision: number;
+  createdAt: number;
+  op: TheaterLedgerOp;
+  note: string;
+}
+
+export interface TheaterResourceLedgerSummary {
+  schemaVersion: number;
+  resources: TheaterLedgerResourceAccount[];
+  openObligations: TheaterLedgerObligation[];
+  closedObligations: TheaterLedgerObligation[];
+  recentEntries: TheaterLedgerEntry[];
+  totalEntryCount: number;
+}
+
+export interface TheaterGetResourceLedgerResponse {
+  sessionId: string;
+  summary: TheaterResourceLedgerSummary;
+}
+
+export interface TheaterApplyLedgerOpResponse {
+  sessionId: string;
+  appliedNew: boolean;
+  summary: TheaterResourceLedgerSummary;
+  session: TheaterSession;
+}
+
+export function formatTheaterLedgerAmount(
+  amount: number,
+  unit: string,
+  scale = 0,
+): string {
+  const safeScale = Number.isFinite(scale) && scale > 0 ? Math.min(6, Math.trunc(scale)) : 0;
+  const numeric = safeScale > 0 ? amount / 10 ** safeScale : amount;
+  const formatted = numeric.toLocaleString("en-US", {
+    minimumFractionDigits: safeScale > 0 ? safeScale : 0,
+    maximumFractionDigits: safeScale,
+  });
+  const trimmedUnit = unit.trim();
+  return trimmedUnit ? `${formatted} ${trimmedUnit}` : formatted;
+}
+
+export function formatTheaterLedgerQuantity(
+  quantity: TheaterLedgerQuantityState | null | undefined,
+  unit: string,
+  fallbackScale = 0,
+): string {
+  if (!quantity || quantity.kind !== "known") {
+    return "未知";
+  }
+  const scale = typeof quantity.scale === "number" ? quantity.scale : fallbackScale;
+  return formatTheaterLedgerAmount(quantity.amount, unit, scale);
+}
 
 export interface WorldCuratedPremise {
   id: string;
@@ -1447,6 +1656,7 @@ export interface TheaterSession {
   branchPersonaDossiers?: Record<string, TheaterBranchPersonaState>;
   mindJournalSummary?: TheaterMindJournalSummary;
   worldInferenceEnabled?: boolean;
+  resourceLedgerSummary?: TheaterResourceLedgerSummary | null;
   universalStatusConfig?: TheaterUniversalStatusConfig | null;
   branchUniversalStates?: Record<string, TheaterUniversalWorldState>;
   compaction?: TheaterCompactionSettings;
@@ -1711,6 +1921,7 @@ export interface TheaterStateSnapshot {
     string | { personaId?: string | null; userNameOverride?: string | null } | null | undefined
   >;
   cardWorldInferenceRules?: Record<string, WorldCuratedRule[]>;
+  cardWorldLaws?: Record<string, TheaterCardWorldLawsCache>;
   injectTypographyGuide?: boolean;
   subscriptions?: TheaterAssetSubscription[];
   activeAudioSurface?: string | null;
@@ -2786,6 +2997,29 @@ export const theaterApi = {
       cardId: params.cardId,
       rules: params.rules.slice(0, WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD),
     }),
+  getCardWorldLaws: (cardId: string) =>
+    commandBus.theaterGetCardWorldLaws<TheaterCardWorldLawsResponse>(cardId),
+  distillCardWorldLaws: (params: {
+    cardId: string;
+    sessionId?: string | null;
+    forceRefresh?: boolean;
+  }) => commandBus.theaterDistillCardWorldLaws<TheaterDistillCardWorldLawsResponse>(params),
+  saveCardWorldLaws: (params: { cardId: string; laws: TheaterWorldLawItem[] }) =>
+    commandBus.theaterSaveCardWorldLaws<TheaterSaveCardWorldLawsResponse>({
+      cardId: params.cardId,
+      laws: params.laws.slice(0, WORLD_LAWS_MAX_PER_CARD),
+    }),
+  getResourceLedger: (sessionId: string) =>
+    commandBus.theaterGetResourceLedger<TheaterGetResourceLedgerResponse>(sessionId),
+  applyLedgerOp: (params: {
+    sessionId: string;
+    receiptId: string;
+    op: TheaterLedgerOp;
+    note?: string;
+  }) =>
+    commandBus
+      .theaterApplyLedgerOp<TheaterApplyLedgerOpResponse>(params)
+      .then(hydrateSessionEnvelope),
   setTypographyGuide: (enabled: boolean) =>
     commandBus.setTheaterTypographyGuide<{ injectTypographyGuide: boolean }>(enabled),
   acquireAudioLease: () => commandBus.manageTheaterAudioLease("acquire"),

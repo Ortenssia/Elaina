@@ -2,12 +2,19 @@
 
 use super::*;
 use crate::domain::stage::{
-    build_mind_journal_summary as build_domain_mind_journal_summary, sanitize_world_curated_rules,
-    TheaterMindJournal, TheaterMindJournalSummary, WorldCuratedRule,
+    build_mind_journal_summary as build_domain_mind_journal_summary,
+    build_resource_ledger_summary as build_domain_resource_ledger_summary,
+    sanitize_world_curated_rules, TheaterCardWorldLawsCache, TheaterMindJournal,
+    TheaterMindJournalSummary, TheaterResourceLedgerJournal, TheaterResourceLedgerSummary,
+    WorldCuratedRule,
 };
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 fn deserialize_capped_card_world_rules<'de, D>(
@@ -111,6 +118,8 @@ pub struct TheaterStoryNode {
     pub chat_metadata: Option<serde_json::Map<String, Value>>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, Value>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub content_revision: u64,
     pub created_at: String,
 }
 
@@ -382,6 +391,8 @@ pub struct TheaterSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mind_journal: Option<TheaterMindJournal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_ledger: Option<TheaterResourceLedgerJournal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub universal_status_config: Option<TheaterUniversalStatusConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: BTreeMap<String, TheaterUniversalWorldState>,
@@ -477,6 +488,8 @@ pub(super) struct TheaterStoryNodeDiskRef<'a> {
     pub chat_metadata: Option<&'a serde_json::Map<String, Value>>,
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: &'a serde_json::Map<String, Value>,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub content_revision: u64,
     pub created_at: &'a str,
 }
 
@@ -494,6 +507,7 @@ impl<'a> TheaterStoryNodeDiskRef<'a> {
             lorebook_state: n.lorebook_state.as_ref(),
             chat_metadata: n.chat_metadata.as_ref(),
             extra: &n.extra,
+            content_revision: n.content_revision,
             created_at: &n.created_at,
         }
     }
@@ -567,6 +581,8 @@ pub(super) struct TheaterSessionDiskRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mind_journal: Option<&'a TheaterMindJournal>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_ledger: Option<&'a TheaterResourceLedgerJournal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
@@ -635,6 +651,7 @@ impl<'a> TheaterSessionDiskRef<'a> {
             persona_analyzer_config: s.persona_analyzer_config.as_ref(),
             branch_persona_dossiers: &s.branch_persona_dossiers,
             mind_journal: s.mind_journal.as_ref(),
+            resource_ledger: s.resource_ledger.as_ref(),
             universal_status_config: s.universal_status_config.as_ref(),
             branch_universal_states: &s.branch_universal_states,
             world_inference_enabled: s.world_inference_enabled,
@@ -760,6 +777,8 @@ pub(super) struct TheaterStoryNodeIpcRef<'a> {
     pub chat_metadata: Option<FilteredIpcMapRef<'a>>,
     #[serde(skip_serializing_if = "FilteredIpcMapRef::is_empty_after_filter")]
     pub extra: FilteredIpcMapRef<'a>,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub content_revision: u64,
     pub created_at: &'a str,
 }
 
@@ -781,6 +800,7 @@ impl<'a> TheaterStoryNodeIpcRef<'a> {
                 .map(FilteredIpcMapRef)
                 .filter(|m| !m.is_empty_after_filter()),
             extra: FilteredIpcMapRef(&n.extra),
+            content_revision: n.content_revision,
             created_at: &n.created_at,
         }
     }
@@ -856,6 +876,8 @@ pub(super) struct TheaterSessionIpcRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mind_journal_summary: Option<TheaterMindJournalSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_ledger_summary: Option<TheaterResourceLedgerSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
@@ -922,6 +944,7 @@ impl<'a> TheaterSessionIpcRef<'a> {
             persona_analyzer_config: s.persona_analyzer_config.as_ref(),
             branch_persona_dossiers: &s.branch_persona_dossiers,
             mind_journal_summary: s.build_mind_journal_summary(),
+            resource_ledger_summary: s.build_resource_ledger_summary(),
             universal_status_config: s.universal_status_config.as_ref(),
             branch_universal_states: &s.branch_universal_states,
             world_inference_enabled: s.world_inference_enabled,
@@ -1362,6 +1385,19 @@ impl TheaterSession {
         ))
     }
 
+    /// Build the lightweight branch-local `TheaterResourceLedgerSummary` for IPC transport.
+    /// Returns `None` when the session has no `resource_ledger` journal yet so legacy IPC
+    /// payloads remain unchanged and well below the 2.5 MiB ceiling.
+    pub fn build_resource_ledger_summary(&self) -> Option<TheaterResourceLedgerSummary> {
+        let journal = self.resource_ledger.as_ref()?;
+        let ancestor_ids: Vec<String> = self
+            .path_node_refs(self.active_leaf_id.as_deref())
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
+        Some(build_domain_resource_ledger_summary(journal, &ancestor_ids))
+    }
+
     /// Canonicalize `stat_data` onto `TheaterStoryNode.stat_data` and strip redundant copies
     /// from `node.stage_turn.stat_data` so persisted story nodes store `stat_data` only once.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1435,6 +1471,7 @@ impl TheaterSession {
                     lorebook_state: None,
                     chat_metadata: None,
                     extra: std::mem::take(&mut pending_user_extra),
+                    content_revision: 0,
                     created_at: turn.created_at.clone(),
                 });
                 parent_id = Some(node_id);
@@ -2087,6 +2124,7 @@ pub(crate) struct TheaterCatalog {
     pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
     pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
     pub card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
+    pub card_world_laws: BTreeMap<String, TheaterCardWorldLawsCache>,
     pub card_gallery_dirs: BTreeMap<String, String>,
     pub inject_typography_guide: bool,
     pub card_vars: BTreeMap<String, BTreeMap<String, String>>,
@@ -2137,6 +2175,8 @@ pub(super) struct LegacyTheaterCatalog {
         deserialize_with = "deserialize_capped_card_world_rules"
     )]
     pub card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_world_laws: BTreeMap<String, TheaterCardWorldLawsCache>,
     #[serde(default)]
     pub card_gallery_dirs: BTreeMap<String, String>,
     #[serde(default)]
@@ -2465,6 +2505,8 @@ pub(super) struct TheaterCatalogMetaRef<'a> {
     pub(super) card_universal_status_prefs: &'a BTreeMap<String, TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) card_world_inference_rules: &'a BTreeMap<String, Vec<WorldCuratedRule>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_world_laws: &'a BTreeMap<String, TheaterCardWorldLawsCache>,
     pub(super) card_gallery_dirs: &'a BTreeMap<String, String>,
     pub(super) inject_typography_guide: bool,
     pub(super) card_vars: &'a BTreeMap<String, BTreeMap<String, String>>,
@@ -2492,6 +2534,7 @@ impl<'a> TheaterCatalogMetaRef<'a> {
             card_consciousness_prefs: &catalog.card_consciousness_prefs,
             card_universal_status_prefs: &catalog.card_universal_status_prefs,
             card_world_inference_rules: &catalog.card_world_inference_rules,
+            card_world_laws: &catalog.card_world_laws,
             card_gallery_dirs: &catalog.card_gallery_dirs,
             inject_typography_guide: catalog.inject_typography_guide,
             card_vars: &catalog.card_vars,
@@ -2545,6 +2588,8 @@ pub(super) struct TheaterCatalogMetaOwned {
         deserialize_with = "deserialize_capped_card_world_rules"
     )]
     pub(super) card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_world_laws: BTreeMap<String, TheaterCardWorldLawsCache>,
     #[serde(default)]
     pub(super) card_gallery_dirs: BTreeMap<String, String>,
     #[serde(default)]
@@ -2583,6 +2628,7 @@ impl TheaterCatalogMetaOwned {
                 .map(|(k, v)| (k.clone(), sanitize_world_curated_rules(v.clone())))
                 .filter(|(_, v)| !v.is_empty())
                 .collect(),
+            card_world_laws: catalog.card_world_laws.clone(),
             card_gallery_dirs: catalog.card_gallery_dirs.clone(),
             inject_typography_guide: catalog.inject_typography_guide,
             card_vars: catalog.card_vars.clone(),
@@ -3417,6 +3463,7 @@ mod disk_persistence_tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: now.clone(),
             }],
             active_leaf_id: Some("node_1".into()),
@@ -3448,6 +3495,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -3582,6 +3630,7 @@ mod disk_persistence_tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: now.clone(),
             }],
             active_leaf_id: Some("root".into()),
@@ -3613,6 +3662,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -3790,6 +3840,7 @@ mod disk_persistence_tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: now.clone(),
             }],
             active_leaf_id: Some("node_mvu".into()),
@@ -3821,6 +3872,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -3898,6 +3950,7 @@ mod disk_persistence_tests {
                 lorebook_state: None,
                 chat_metadata: meta,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: now.clone(),
             }
         };
@@ -3950,6 +4003,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -4026,6 +4080,7 @@ mod disk_persistence_tests {
             lorebook_state: None,
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: "2026-12-26T00:00:00Z".into(),
         };
 
@@ -4071,6 +4126,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -4417,6 +4473,7 @@ mod disk_persistence_tests {
                     lorebook_state: None,
                     chat_metadata: None,
                     extra: serde_json::Map::new(),
+                    content_revision: 0,
                     created_at: "2026-12-26T00:00:00Z".into(),
                 },
                 TheaterStoryNode {
@@ -4431,6 +4488,7 @@ mod disk_persistence_tests {
                     lorebook_state: None,
                     chat_metadata: None,
                     extra: serde_json::Map::new(),
+                    content_revision: 0,
                     created_at: "2026-12-26T00:01:00Z".into(),
                 },
             ],
@@ -4463,6 +4521,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -4595,6 +4654,7 @@ mod disk_persistence_tests {
                     lorebook_state: None,
                     chat_metadata: Some(node0_cm),
                     extra: node0_extra,
+                    content_revision: 0,
                     created_at: "2026-12-26T00:00:00Z".into(),
                 },
                 TheaterStoryNode {
@@ -4609,6 +4669,7 @@ mod disk_persistence_tests {
                     lorebook_state: None,
                     chat_metadata: Some(node1_cm),
                     extra: node1_extra,
+                    content_revision: 0,
                     created_at: "2026-12-26T00:01:00Z".into(),
                 },
             ],
@@ -4641,6 +4702,7 @@ mod disk_persistence_tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,

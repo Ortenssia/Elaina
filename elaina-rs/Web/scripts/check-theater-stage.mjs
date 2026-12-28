@@ -4935,6 +4935,68 @@ try {
     );
   }
 
+  // 58. Frontend Sparks (续写灵感) regressions: CoT-safe <options> extraction, reload precedence & composer draft replacement
+  {
+    const cotWithRealOptions58 = [
+      "<think_nya>",
+      "构思回复时参考示例：",
+      "<options>",
+      "1. 思考草稿里的假选项一",
+      "2. 思考草稿里的假选项二",
+      "</options>",
+      "</think_nya>",
+      "<game>窗外晨雾未散，她轻声推开了书房的门。</game>",
+      "<options>",
+      "1. 递上一杯温热的红茶",
+      "2. 询问她昨夜留下的信件",
+      "3. 陪她走到露台吹吹风",
+      "</options>",
+    ].join("\n");
+    assert.deepEqual(
+      rich.extractTheaterNativeSparks(cotWithRealOptions58),
+      ["递上一杯温热的红茶", "询问她昨夜留下的信件", "陪她走到露台吹吹风"],
+      "extractTheaterNativeSparks must ignore <options> inside <think_nya> and harvest only real outer <options>",
+    );
+
+    const cotOnlySamples58 = [
+      "<think_nya><options>1. 仅在思考块内一\n2. 仅在思考块内二</options></think_nya>\n<game>正文没有选项。</game>",
+      "<think><options>1. 假选项A\n2. 假选项B</options></think>\n正文内容",
+      "<thought><options>1. 假选项A\n2. 假选项B</options></thought>\n正文内容",
+      "<reasoning><options>1. 假选项A\n2. 假选项B</options></reasoning>\n正文内容",
+      "<cot><options>1. 假选项A\n2. 假选项B</options></cot>\n正文内容",
+      "<think_nya>未闭合的思考草稿 <options>1. 截断假选项一\n2. 截断假选项二</options>",
+      "<thought><small>1️⃣ 思维链内小字选项一 2️⃣ 思维链内小字选项二</small></thought>\n正文内容",
+    ];
+    for (const sample of cotOnlySamples58) {
+      assert.deepEqual(
+        rich.extractTheaterNativeSparks(sample),
+        [],
+        `extractTheaterNativeSparks must return [] when sparks markup only appears inside thinking/CoT block: ${sample.slice(0, 48)}`,
+      );
+    }
+
+    // Static invariant: clicking a spark in TheaterComposerToolbar replaces composer draft instead of appending
+    assert.match(
+      composerToolbarSrc,
+      /displayedSparksList\.map\([\s\S]*?onRestoreComposerDraft\(\{\s*id:\s*Date\.now\(\),\s*text:\s*spark,\s*mode:\s*"replace",\s*\}\)/,
+      "Clicking a spark in TheaterComposerToolbar must use mode: 'replace' instead of concatenating drafts",
+    );
+
+    // Static invariant: expanding a spark in TheaterWindow replaces composer draft instead of appending
+    assert.match(
+      windowSrc,
+      /const handleExpandSpark = useCallback\([\s\S]*?setRestoreComposerDraft\(\{\s*id:\s*Date\.now\(\),\s*text:\s*res\.draft,\s*mode:\s*"replace"\s*\}\)/,
+      "handleExpandSpark in TheaterWindow must use mode: 'replace' instead of appending onto previous draft",
+    );
+
+    // Static invariant: sparksSourceInfo prefers non-generic saved suggestedActions when distinct from nativeSparks
+    assert.match(
+      windowSrc,
+      /const savedMatchesNative =[\s\S]*?if \(saved\.length > 0 && !isGeneric && \(normalizedNative\.length === 0 \|\| !savedMatchesNative\)\) \{\s*return \{\s*sparks: saved,\s*source: "saved",\s*modelUsed: null,\s*\};\s*\}\s*if \(normalizedNative\.length > 0\) \{\s*return \{ sparks: normalizedNative, source: "native", modelUsed: null \};/,
+      "sparksSourceInfo must prefer user-regenerated non-generic suggestedActions over old nativeSparks on reload",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

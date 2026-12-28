@@ -268,6 +268,34 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
         "theater_get_mind_history" => {
             Some(dispatch_theater_get_mind_history(theater, payload))
         }
+        "theater_get_card_world_laws" => {
+            let card_id = payload
+                .get("cardId")
+                .or_else(|| payload.get("card_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if card_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_get_card_world_laws requires non-empty 'card_id'".into(),
+                )));
+            }
+            Some(theater.get_card_world_laws(card_id))
+        }
+        "theater_get_resource_ledger" => {
+            let session_id = payload
+                .get("sessionId")
+                .or_else(|| payload.get("session_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if session_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_get_resource_ledger requires non-empty 'session_id'".into(),
+                )));
+            }
+            Some(theater.get_resource_ledger(session_id))
+        }
         _ => None,
     }
 }
@@ -469,6 +497,148 @@ impl crate::runtime::AppRuntime {
                 };
                 match rules_res {
                     Ok(rules) => Some(self.theater.set_card_world_rules(card_id, rules)),
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            "theater_get_card_world_laws" => {
+                let card_id = command
+                    .payload
+                    .get("cardId")
+                    .or_else(|| command.payload.get("card_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if card_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_get_card_world_laws requires non-empty 'card_id'".into(),
+                    )));
+                }
+                Some(self.theater.get_card_world_laws(card_id))
+            }
+            "theater_distill_card_world_laws" => {
+                let card_id = command
+                    .payload
+                    .get("cardId")
+                    .or_else(|| command.payload.get("card_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if card_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_distill_card_world_laws requires non-empty 'card_id'".into(),
+                    )));
+                }
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let force_refresh = command
+                    .payload
+                    .get("forceRefresh")
+                    .or_else(|| command.payload.get("force_refresh"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .distill_card_world_laws(card_id, session_id, force_refresh, &config)
+                        .await,
+                )
+            }
+            "theater_save_card_world_laws" => {
+                let card_id = command
+                    .payload
+                    .get("cardId")
+                    .or_else(|| command.payload.get("card_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if card_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_save_card_world_laws requires non-empty 'card_id'".into(),
+                    )));
+                }
+                let laws_res = match command.payload.get("laws") {
+                    Some(val) if !val.is_null() => {
+                        serde_json::from_value::<Vec<crate::domain::stage::WorldLawItem>>(
+                            val.clone(),
+                        )
+                        .map_err(|e| {
+                            AppError::Parse(format!("Invalid theater_save_card_world_laws payload: {e}"))
+                        })
+                    }
+                    _ => Ok(Vec::new()),
+                };
+                match laws_res {
+                    Ok(laws) => Some(self.theater.save_card_world_laws(card_id, laws)),
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            "theater_get_resource_ledger" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_get_resource_ledger requires non-empty 'session_id'".into(),
+                    )));
+                }
+                Some(self.theater.get_resource_ledger(session_id))
+            }
+            "theater_apply_ledger_op" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_apply_ledger_op requires non-empty 'session_id'".into(),
+                    )));
+                }
+                let receipt_id = command
+                    .payload
+                    .get("receiptId")
+                    .or_else(|| command.payload.get("receipt_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if receipt_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_apply_ledger_op requires non-empty 'receipt_id'".into(),
+                    )));
+                }
+                let raw_op = match command.payload.get("op") {
+                    Some(val) if !val.is_null() => val.clone(),
+                    _ => {
+                        return Some(Err(AppError::Parse(
+                            "theater_apply_ledger_op requires 'op'".into(),
+                        )));
+                    }
+                };
+                let parsed_op = serde_json::from_value::<crate::domain::stage::LedgerOp>(raw_op)
+                    .map_err(|e| {
+                        AppError::Parse(format!("Invalid theater_apply_ledger_op 'op' payload: {e}"))
+                    });
+                let note = command
+                    .payload
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                match parsed_op {
+                    Ok(op) => Some(self.theater.apply_ledger_op(session_id, receipt_id, op, note)),
                     Err(e) => Some(Err(e)),
                 }
             }

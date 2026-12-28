@@ -755,6 +755,7 @@ impl TheaterManager {
                         lorebook_state: None,
                         chat_metadata: None,
                         extra: prev_extra,
+                        content_revision: 0,
                         created_at: prev_date,
                     });
                     if prev_hidden {
@@ -833,6 +834,7 @@ impl TheaterManager {
                     } else {
                         Map::new()
                     },
+                    content_revision: 0,
                     created_at: send_date.clone(),
                 });
                 if is_active {
@@ -867,6 +869,7 @@ impl TheaterManager {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: u_extra,
+                content_revision: 0,
                 created_at: u_date,
             });
             if u_hidden {
@@ -970,6 +973,7 @@ impl TheaterManager {
             persona_analyzer_config: card.ruby_analyzer_config.clone(),
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
@@ -1641,6 +1645,7 @@ mod archive_io_tests {
             lorebook_state: None,
             chat_metadata: None,
             extra: Map::new(),
+            content_revision: 0,
             created_at: now,
         }
     }

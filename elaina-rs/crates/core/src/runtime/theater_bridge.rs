@@ -1591,6 +1591,7 @@ impl TheaterManager {
                             lorebook_state: None,
                             chat_metadata: None,
                             extra: serde_json::Map::new(),
+                            content_revision: 0,
                             created_at: now,
                         });
                         session.active_leaf_id = Some(node_id);
@@ -1632,6 +1633,7 @@ impl TheaterManager {
                             lorebook_state: None,
                             chat_metadata: None,
                             extra: serde_json::Map::new(),
+                            content_revision: 0,
                             created_at: now,
                         });
                         session.active_leaf_id = Some(node_id);
@@ -5459,6 +5461,7 @@ mod tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: now.clone(),
             };
             sess.story_nodes.push(mk_sibling("sib_a", "分支A回复"));

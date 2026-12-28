@@ -2434,6 +2434,7 @@ mod tests {
             lorebook_state: None,
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: "2026-12-26T00:00:00Z".into(),
         };
 
@@ -2466,6 +2467,7 @@ mod tests {
             lorebook_state: None,
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: "2026-12-26T00:01:00Z".into(),
         };
 
@@ -2519,6 +2521,7 @@ mod tests {
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,

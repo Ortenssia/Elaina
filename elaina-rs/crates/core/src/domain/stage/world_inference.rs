@@ -233,6 +233,8 @@ pub struct WorldInferenceInput {
     pub active_source_ids: Vec<String>,
     #[serde(default)]
     pub recent_suppression_keys: Vec<String>,
+    #[serde(default)]
+    pub extinguished_rule_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_token_budget: Option<usize>,
 }
@@ -2355,6 +2357,31 @@ fn scope_tag_for(audience: WorldAudienceScope, place: Option<&str>) -> String {
     }
 }
 
+/// Identifies `ResourceShortage` records emitted directly from the deterministic Phase 5B
+/// resource ledger (distinct from third-party/un-delivered rumor or supplier stock shortages
+/// that remain strictly delivery-gated by `DeliveredNews` / `DisclosedOutcome`).
+fn is_authoritative_ledger_shortage(rec: &WorldPremiseRecord) -> bool {
+    if rec.kind != WorldPremiseKind::ResourceShortage {
+        return false;
+    }
+    let src = rec.source_id.trim().to_ascii_lowercase();
+    let id = rec.id.trim().to_ascii_lowercase();
+    let subj = rec
+        .subject_id
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    src.starts_with("ledger:")
+        || src.starts_with("ledger_")
+        || src.starts_with("resource_ledger")
+        || src.contains("resource_ledger")
+        || id.starts_with("ledger:")
+        || id.starts_with("ledger_")
+        || id.starts_with("resource_ledger")
+        || subj.starts_with("ledger:")
+        || subj.starts_with("resource_ledger")
+}
+
 /// Pure, bounded world-inference evaluation.
 ///
 /// Guarantees:
@@ -2541,11 +2568,27 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         .map(|r| r.text.to_ascii_lowercase())
         .collect();
 
+    let extinguished_rules: HashSet<String> = input
+        .extinguished_rule_ids
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
     for rule in bounded_rules {
         if curated_rules_checked >= WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD {
             break;
         }
         if !rule.enabled || !rule.approved_by_director {
+            continue;
+        }
+        let rule_id_lower = rule.id.trim().to_ascii_lowercase();
+        let rule_id_bare = rule_id_lower.strip_prefix("law:").unwrap_or(&rule_id_lower);
+        if !extinguished_rules.is_empty()
+            && (extinguished_rules.contains(&rule_id_lower)
+                || extinguished_rules.contains(rule_id_bare))
+        {
+            saw_resolved = true;
             continue;
         }
         if rule.scope.audience != WorldAudienceScope::Public {
@@ -2657,6 +2700,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         .collect();
 
     // 4. Auto-pair eligible records (strictly capped at `<= 32` checked pairs; distinct-premise guard).
+    let mut paired_ledger_shortage_ids: HashSet<&str> = HashSet::new();
     'pair_loop: for i in 0..eligible.len() {
         for j in (i + 1)..eligible.len() {
             if checked_pairs >= WORLD_INFERENCE_MAX_PAIRS {
@@ -2868,8 +2912,100 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
                 } else {
                     saw_unsupported_clock = true;
                 }
+                continue;
+            }
+
+            // D. Deterministic Ledger `ResourceShortage` + open `PublicCommitment` sharing context.
+            let ledger_shortage_comm = if is_authoritative_ledger_shortage(a)
+                && b.kind == WorldPremiseKind::PublicCommitment
+            {
+                Some((a, b))
+            } else if is_authoritative_ledger_shortage(b)
+                && a.kind == WorldPremiseKind::PublicCommitment
+            {
+                Some((b, a))
+            } else {
+                None
+            };
+
+            if let Some((shortage_rec, comm_rec)) = ledger_shortage_comm {
+                if records_share_context(shortage_rec, comm_rec) {
+                    paired_ledger_shortage_ids.insert(shortage_rec.id.as_str());
+                    let mut premises = vec![shortage_rec.id.clone(), comm_rec.id.clone()];
+                    premises.sort();
+                    let cue = format!(
+                        "资源承压：{}；相关契约：{}。",
+                        shortage_rec.text.trim(),
+                        comm_rec.text.trim()
+                    );
+                    let scope_tag = scope_tag_for(
+                        WorldAudienceScope::Public,
+                        input.scene_place.as_deref(),
+                    );
+                    let dedup_key = build_dedup_key(
+                        WorldInferenceKind::Obligation,
+                        &premises,
+                        &occurrence,
+                        &scope_tag,
+                        &input.branch_origin,
+                        "",
+                    );
+                    provisional.push(ProvisionalEntry {
+                        priority_rank: 2,
+                        premises: premises.clone(),
+                        rule_id: String::new(),
+                        candidate: WorldInferenceCandidate {
+                            dedup_key,
+                            at_node: input.node_id.clone(),
+                            source_revision: input.source_revision.clone(),
+                            premises,
+                            kind: WorldInferenceKind::Obligation,
+                            expires: expires.clone(),
+                            cue,
+                            priority_rank: 2,
+                        },
+                    });
+                } else {
+                    saw_not_relevant = true;
+                }
             }
         }
+    }
+
+    // 4E. Standalone high-priority deterministic ledger `ResourceShortage` cues
+    //     (for depleted ledger accounts not already paired with an open commitment or delivery).
+    for rec in &eligible {
+        if !is_authoritative_ledger_shortage(rec)
+            || paired_ledger_shortage_ids.contains(rec.id.as_str())
+        {
+            continue;
+        }
+        let premises = vec![rec.id.trim().to_string()];
+        let cue = format!("资源紧缺：{}。", rec.text.trim());
+        let scope_tag = scope_tag_for(WorldAudienceScope::Public, input.scene_place.as_deref());
+        let dedup_key = build_dedup_key(
+            WorldInferenceKind::Dependency,
+            &premises,
+            &occurrence,
+            &scope_tag,
+            &input.branch_origin,
+            "ledger_shortage",
+        );
+        provisional.push(ProvisionalEntry {
+            priority_rank: 2,
+            premises: premises.clone(),
+            rule_id: "ledger_shortage".to_string(),
+            candidate: WorldInferenceCandidate {
+                dedup_key,
+                at_node: input.node_id.clone(),
+                source_revision: input.source_revision.clone(),
+                premises,
+                kind: WorldInferenceKind::Dependency,
+                expires: expires.clone(),
+                cue,
+                priority_rank: 2,
+            },
+        });
     }
 
     // 5. Priority sort & deterministic tie-breaking across BOTH curated rules and auto-pairs,
@@ -2939,7 +3075,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             clock_status: Some(clock_status),
             kind: Some(cand.kind),
             premises: cand.premises.clone(),
-            depth: Some(2),
+            depth: Some(cand.premises.len() as u32),
             cue_chars: Some(cue_chars),
             cue_estimated_tokens: Some(cue_estimated_tokens),
             cue_preview: Some(cand.cue.clone()),
@@ -4908,5 +5044,222 @@ mod tests {
         assert!(source_is_active(&entry_only, "lore:lore_4#L18"));
         assert!(source_is_active(&entry_only, "lore:lore_4"));
         assert!(!source_is_active(&entry_only, "lore:lore_other#L1"));
+    }
+
+    #[test]
+    fn phase5_extinguished_rule_ids_suppress_settled_curated_and_world_law_rules() {
+        let debt_rule = WorldCuratedRule {
+            id: "rule_debt_collection".into(),
+            card_revision: "v1".into(),
+            title: "逾期租金催收".into(),
+            premise_a: WorldCuratedPremise {
+                id: "p_rent_contract".into(),
+                source_id: "lore:rent".into(),
+                text: "每月租金逾期将触发催收".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "p_rent_notice".into(),
+                source_id: "lore:landlord".into(),
+                text: "房东按月核对欠账".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: None,
+                era: None,
+            },
+            triggers: vec!["租金".into(), "欠款".into()],
+            weakest_consequence: "逾期租金未清时，房东可能登门核对账目。".into(),
+            invalidating_evidence: vec![],
+            enabled: true,
+            approved_by_director: true,
+        };
+        let world_law_rule = WorldCuratedRule {
+            id: "law:guild_levy".into(),
+            card_revision: "v1".into(),
+            title: "行会税费规律".into(),
+            premise_a: WorldCuratedPremise {
+                id: "p_guild_a".into(),
+                source_id: "lore:guild".into(),
+                text: "行会季度税费未缴将限制出货".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "p_guild_b".into(),
+                source_id: "card:main".into(),
+                text: "商铺受行会章程约束".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: None,
+                era: None,
+            },
+            triggers: vec!["行会".into(), "税费".into()],
+            weakest_consequence: "行会税费未结清可能影响商铺出货审批。".into(),
+            invalidating_evidence: vec![],
+            enabled: true,
+            approved_by_director: true,
+        };
+
+        // 1. Active before extinguishing.
+        let active_input = WorldInferenceInput {
+            enabled: true,
+            node_id: "n_active".into(),
+            branch_origin: "b1".into(),
+            scene_text: "谈起本月租金与欠款安排。".into(),
+            curated_rules: vec![debt_rule.clone()],
+            active_card_revision: "v1".into(),
+            active_source_ids: vec!["lore:rent".into(), "lore:landlord".into()],
+            ..Default::default()
+        };
+        let out_active = evaluate_world_inference(&active_input);
+        assert!(out_active.diagnostic.adopted);
+
+        // 2. Extinguished direct curated rule ID (case-insensitive + trimmed) -> Resolved, suppressed!
+        let out_ext_direct = evaluate_world_inference(&WorldInferenceInput {
+            extinguished_rule_ids: vec!["  RULE_DEBT_COLLECTION ".into()],
+            ..active_input
+        });
+        assert!(!out_ext_direct.diagnostic.adopted);
+        assert!(out_ext_direct.candidate.is_none());
+        assert_eq!(
+            out_ext_direct.diagnostic.reason_code,
+            WorldInferenceReasonCode::Resolved
+        );
+
+        // 3. Extinguished `law:` projected World Law matched by bare ID -> Resolved, suppressed!
+        let out_ext_law = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_law".into(),
+            branch_origin: "b1".into(),
+            scene_text: "码头行会开始核验季度税费。".into(),
+            curated_rules: vec![world_law_rule],
+            active_card_revision: "v1".into(),
+            active_source_ids: vec!["lore:guild".into(), "card:main".into()],
+            extinguished_rule_ids: vec!["guild_levy".into()],
+            ..Default::default()
+        });
+        assert!(!out_ext_law.diagnostic.adopted);
+        assert_eq!(
+            out_ext_law.diagnostic.reason_code,
+            WorldInferenceReasonCode::Resolved
+        );
+    }
+
+    #[test]
+    fn phase5_ledger_resource_shortage_emits_bounded_cue_without_breaking_delivery_gating() {
+        let ledger_shortage = WorldPremiseRecord {
+            id: "ledger_shortage:cash".into(),
+            source_id: "ledger:cash".into(),
+            source_revision: "r1".into(),
+            subject_id: Some("ledger:cash".into()),
+            kind: WorldPremiseKind::ResourceShortage,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: vec![],
+            place: None,
+            entity_ids: vec!["cash".into(), "rent_debt".into()],
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "可用现金余额仅余 500 G（低于警戒线 1,000 G）".into(),
+        };
+
+        // 1. Standalone deterministic ledger ResourceShortage emits cleanly within <=120 chars / <=160 tokens.
+        let out_standalone = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_short_1".into(),
+            branch_origin: "b_ledger".into(),
+            records: vec![ledger_shortage.clone()],
+            strict_token_budget: Some(WORLD_INFERENCE_MAX_CUE_TOKENS),
+            ..Default::default()
+        });
+        assert!(out_standalone.diagnostic.adopted);
+        let cand_standalone = out_standalone.candidate.expect("standalone ledger shortage cue");
+        assert!(cand_standalone.cue.contains("500 G"));
+        assert!(cand_standalone.cue.chars().count() <= WORLD_INFERENCE_MAX_CUE_CHARS);
+        assert!(
+            out_standalone.diagnostic.cue_estimated_tokens.unwrap_or(999)
+                <= WORLD_INFERENCE_MAX_CUE_TOKENS
+        );
+
+        // 2. Paired with an open PublicCommitment sharing context -> Obligation cue!
+        let open_rent = WorldPremiseRecord {
+            id: "comm_rent".into(),
+            source_id: "univ:rent".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::PublicCommitment,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: vec![],
+            place: None,
+            entity_ids: vec!["rent_debt".into()],
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "月底前需支付房租 2,000 G".into(),
+        };
+        let out_paired = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_short_2".into(),
+            branch_origin: "b_ledger".into(),
+            records: vec![ledger_shortage.clone(), open_rent],
+            strict_token_budget: Some(WORLD_INFERENCE_MAX_CUE_TOKENS),
+            ..Default::default()
+        });
+        assert!(out_paired.diagnostic.adopted);
+        let cand_paired = out_paired.candidate.expect("paired ledger shortage cue");
+        assert_eq!(cand_paired.kind, WorldInferenceKind::Obligation);
+        assert!(cand_paired.cue.contains("500 G"));
+        assert!(cand_paired.cue.contains("2,000 G"));
+        assert!(cand_paired.cue.chars().count() <= WORLD_INFERENCE_MAX_CUE_CHARS);
+
+        // 3. Oversized ledger shortage (> 120 chars) is omitted whole (NEVER truncated).
+        let mut oversized = ledger_shortage;
+        oversized.text = "库存现金".repeat(40);
+        let out_over = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_short_over".into(),
+            branch_origin: "b_ledger".into(),
+            records: vec![oversized],
+            ..Default::default()
+        });
+        assert!(!out_over.diagnostic.adopted);
+        assert_eq!(out_over.diagnostic.reason_code, WorldInferenceReasonCode::OverBudget);
+
+        // 4. Non-ledger third-party ResourceShortage without delivery stays suppressed!
+        let third_party = WorldPremiseRecord {
+            id: "p_supplier_grain".into(),
+            source_id: "mvu_supplier_stock".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::ResourceShortage,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: vec![],
+            place: None,
+            entity_ids: vec!["supplier_a".into()],
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "供应商库房出现谷物短缺".into(),
+        };
+        let out_third_party = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_third".into(),
+            branch_origin: "b_ledger".into(),
+            records: vec![third_party],
+            ..Default::default()
+        });
+        assert!(!out_third_party.diagnostic.adopted);
+        assert!(out_third_party.candidate.is_none());
     }
 }

@@ -1523,6 +1523,7 @@ fn make_synth_story_node(
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-01-01T10:00:00Z".into(),
     }
 }

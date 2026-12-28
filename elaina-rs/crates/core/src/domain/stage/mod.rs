@@ -9,9 +9,11 @@ pub mod lorebook;
 pub mod memory_firewall;
 pub mod offstage_agenda;
 pub mod persona_analyzer;
+pub mod resource_ledger;
 pub mod scene_cache;
 pub mod universal_state;
 pub mod world_inference;
+pub mod world_laws;
 
 pub use beat::{
     CameraCue, PresenceLevel, SceneDirective, StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID,
@@ -54,6 +56,8 @@ pub use memory_firewall::{
     MemoryWriteTarget,
 };
 pub use offstage_agenda::*;
+pub use resource_ledger::*;
+pub use world_laws::*;
 pub use persona_analyzer::{
     apply_format_protection, default_universal_persona_analyzer_config,
     extract_ruby_analyzer_from_card_data, format_ontology_mind_body,

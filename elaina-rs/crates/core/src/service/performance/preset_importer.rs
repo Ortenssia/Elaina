@@ -125,12 +125,14 @@ pub fn import_sillytavern_preset_json(
             .or_else(|| root.get("custom_stopping_strings"))
             .or_else(|| root.get("stopping_strings")),
     );
-    let context_budget_tokens = root
-        .get("openai_max_context")
-        .or_else(|| root.get("max_context"))
-        .and_then(value_as_u64_lenient)
-        .filter(|&v| v > 0)
-        .map(|tok| (tok as usize).clamp(1_024, 2_000_000));
+    let context_budget_tokens = Some(
+        root.get("openai_max_context")
+            .or_else(|| root.get("max_context"))
+            .and_then(value_as_u64_lenient)
+            .filter(|&v| v > 0)
+            .map(|tok| (tok as usize).clamp(1_024, 2_000_000))
+            .unwrap_or(128_000),
+    );
     let context_budget_chars = context_budget_tokens
         .map(|tok| tok.saturating_mul(3).clamp(4_000, 3_000_000))
         .unwrap_or(384_000);
@@ -2248,5 +2250,19 @@ mod tests {
         let reimported = import_sillytavern_preset_json(&exported, None).expect("reimport");
         assert_eq!(reimported.prefill_mode, PrefillMode::Disabled);
         assert!(reimported.assistant_prefill.is_empty());
+    }
+
+    #[test]
+    fn import_sillytavern_preset_defaults_missing_context_budget_tokens_to_128k() {
+        let raw = r#"{
+            "name": "Legacy External Preset Without Max Context",
+            "prompts": [
+                {"identifier": "main", "name": "Main", "role": "system", "content": "System"},
+                {"identifier": "chatHistory", "name": "History", "marker": true}
+            ]
+        }"#;
+        let preset = import_sillytavern_preset_json(raw, None).expect("import preset");
+        assert_eq!(preset.sampling.context_budget_tokens, Some(128_000));
+        assert_eq!(preset.sampling.context_budget_chars, 384_000);
     }
 }

@@ -1768,6 +1768,94 @@ export const commandBus = {
       rules: params.rules,
     }),
 
+  theaterGetCardWorldLaws: async <T = unknown>(cardId: string): Promise<T> => {
+    const commonPayload = {
+      cardId,
+      card_id: cardId,
+    };
+    try {
+      return await dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+        scope: "theater_get_card_world_laws",
+        ...commonPayload,
+      });
+    } catch (err) {
+      const msg = String(err ?? "").toLowerCase();
+      if (msg.includes("unsupported") || msg.includes("unknown")) {
+        return dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+          action: "theater_get_card_world_laws",
+          ...commonPayload,
+        });
+      }
+      throw err;
+    }
+  },
+
+  theaterDistillCardWorldLaws: <T = unknown>(params: {
+    cardId: string;
+    sessionId?: string | null;
+    forceRefresh?: boolean;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_distill_card_world_laws",
+      cardId: params.cardId,
+      card_id: params.cardId,
+      ...(params.sessionId !== undefined && params.sessionId !== null
+        ? { sessionId: params.sessionId, session_id: params.sessionId }
+        : {}),
+      ...(params.forceRefresh !== undefined
+        ? { forceRefresh: params.forceRefresh, force_refresh: params.forceRefresh }
+        : {}),
+    }),
+
+  theaterSaveCardWorldLaws: <T = unknown>(params: {
+    cardId: string;
+    laws: unknown[];
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_save_card_world_laws",
+      cardId: params.cardId,
+      card_id: params.cardId,
+      laws: params.laws,
+    }),
+
+  theaterGetResourceLedger: async <T = unknown>(sessionId: string): Promise<T> => {
+    const commonPayload = {
+      sessionId,
+      session_id: sessionId,
+    };
+    try {
+      return await dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+        scope: "theater_get_resource_ledger",
+        ...commonPayload,
+      });
+    } catch (err) {
+      const msg = String(err ?? "").toLowerCase();
+      if (msg.includes("unsupported") || msg.includes("unknown")) {
+        return dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+          action: "theater_get_resource_ledger",
+          ...commonPayload,
+        });
+      }
+      throw err;
+    }
+  },
+
+  theaterApplyLedgerOp: <T = unknown>(params: {
+    sessionId: string;
+    receiptId: string;
+    op: unknown;
+    note?: string;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_apply_ledger_op",
+      sessionId: params.sessionId,
+      session_id: params.sessionId,
+      receiptId: params.receiptId,
+      receipt_id: params.receiptId,
+      op: params.op,
+      ...(params.note !== undefined ? { note: params.note } : {}),
+    }),
+
   listTheaterCardGalleryFiles: <T = unknown>(cardId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
       scope: "theater_card_gallery_files",

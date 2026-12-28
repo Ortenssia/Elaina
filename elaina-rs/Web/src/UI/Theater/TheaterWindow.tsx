@@ -1547,13 +1547,10 @@ export default function TheaterWindow() {
       const fromRaw = rawOutputText ? extractTheaterNativeSparks(rawOutputText) : [];
       nativeSparks = fromRaw.length > 0 ? fromRaw : extractTheaterNativeSparks(beatsDisplayText);
     }
-    if (nativeSparks.length > 0) {
-      return { sparks: nativeSparks, source: "native", modelUsed: null };
-    }
-    const saved = (latestStageTurn.suggestedActions ?? []).filter((s) => s.trim().length > 0);
-    if (saved.length === 0) {
-      return { sparks: [], source: "empty", modelUsed: null };
-    }
+    const normalizedNative = nativeSparks.map((s) => s.trim()).filter((s) => s.length > 0);
+    const saved = (latestStageTurn.suggestedActions ?? [])
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
     const genericFallbackSet = new Set([
       "继续追问细节",
       "轻轻回应她的情绪",
@@ -1562,7 +1559,27 @@ export default function TheaterWindow() {
       "打量一下周围的环境",
       "先表达自己的来意",
     ]);
-    const isGeneric = saved.every((item) => genericFallbackSet.has(item.trim()));
+    const isGeneric = saved.length > 0 && saved.every((item) => genericFallbackSet.has(item));
+    const savedMatchesNative =
+      saved.length > 0 &&
+      saved.length === normalizedNative.length &&
+      saved.every((item, idx) => item === normalizedNative[idx]);
+
+    // When `suggestedActions` contains valid non-generic entries that differ from `nativeSparks`
+    // (e.g. user regenerated `综合` sparks via `换一批` and reloaded the session), prefer `saved`.
+    if (saved.length > 0 && !isGeneric && (normalizedNative.length === 0 || !savedMatchesNative)) {
+      return {
+        sparks: saved,
+        source: "saved",
+        modelUsed: null,
+      };
+    }
+    if (normalizedNative.length > 0) {
+      return { sparks: normalizedNative, source: "native", modelUsed: null };
+    }
+    if (saved.length === 0) {
+      return { sparks: [], source: "empty", modelUsed: null };
+    }
     return {
       sparks: saved,
       source: isGeneric ? "generic" : "saved",
@@ -3282,7 +3299,7 @@ export default function TheaterWindow() {
       try {
         const res = await theaterApi.impersonate(capturedSessionId, spark);
         if (activeSessionIdRef.current !== capturedSessionId) return;
-        setRestoreComposerDraft({ id: Date.now(), text: res.draft, mode: "append" });
+        setRestoreComposerDraft({ id: Date.now(), text: res.draft, mode: "replace" });
         setSparksPopoverOpen(false);
         theaterFoley.playClick("brass");
         showNotice("已将灵感扩写为完整台词并填入输入框");

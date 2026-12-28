@@ -434,6 +434,7 @@ fn make_story_node(
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: created_at.into(),
     }
 }

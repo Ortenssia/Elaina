@@ -3,8 +3,10 @@ import {
   THEATER_LOREBOOK_POSITION_LABELS,
   theaterApi,
   type PromptPrefixDiffComparisonKind,
+  type TheaterCardWorldLawsCache,
   type TheaterPromptAssemblyTrace,
   type TheaterPromptTraceMessage,
+  type TheaterResourceLedgerSummary,
   type TheaterSession,
   type WorldInferenceReasonCode,
 } from "../../../Service/theaterApi";
@@ -12,7 +14,7 @@ import {
   theaterPresetRuntimeHost,
   type SPresetPrepareResult,
 } from "../../../Service/theaterPresetRuntimeHost";
-import { theaterSessionStore } from "../stores";
+import { theaterSessionStore, useTheaterSessionStore } from "../stores";
 import type { CodexSharedTabProps } from "./codexTypes";
 
 export interface InspectorTabProps extends CodexSharedTabProps {
@@ -205,6 +207,17 @@ export default function InspectorTab({
     key: string;
     nonce: number;
   } | null>(null);
+  const theaterSnapshot = useTheaterSessionStore((s) => s.theaterSnapshot);
+  const [fetchedWorldLaws, setFetchedWorldLaws] = useState<{
+    cardId: string;
+    cache: TheaterCardWorldLawsCache | null;
+    isStale: boolean;
+  } | null>(null);
+  const [fetchedLedgerSummary, setFetchedLedgerSummary] = useState<{
+    sessionId: string;
+    leafId: string;
+    summary: TheaterResourceLedgerSummary | null;
+  } | null>(null);
 
   const slotRefsMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const copyTimerRef = useRef<number | null>(null);
@@ -265,6 +278,66 @@ export default function InspectorTab({
   const prevLastTraceRef = useRef<TheaterPromptAssemblyTrace | null>(
     activeSession?.lastPromptTrace ?? null,
   );
+
+  // Load per-card cached World Laws count & stale flag for the active card
+  const activeCardId = activeSession?.cardId ?? "";
+  const activeSessionId = activeSession?.id ?? "";
+  const activeLeafId = activeSession?.activeLeafId ?? "";
+  const snapshotCardWorldLaws = activeCardId
+    ? theaterSnapshot?.cardWorldLaws?.[activeCardId] ?? null
+    : null;
+
+  useEffect(() => {
+    if (!activeCardId) {
+      setFetchedWorldLaws(null);
+      return;
+    }
+    let cancelled = false;
+    void theaterApi
+      .getCardWorldLaws(activeCardId)
+      .then((res) => {
+        if (cancelled) return;
+        setFetchedWorldLaws({
+          cardId: activeCardId,
+          cache: res?.cache ?? null,
+          isStale: Boolean(res?.isStale),
+        });
+      })
+      .catch(() => {
+        // Silently ignore when backend world laws cache is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCardId, snapshotCardWorldLaws?.generatedAt]);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setFetchedLedgerSummary(null);
+      return;
+    }
+    if (activeSession?.resourceLedgerSummary) {
+      setFetchedLedgerSummary(null);
+      return;
+    }
+    let cancelled = false;
+    void theaterApi
+      .getResourceLedger(activeSessionId)
+      .then((res) => {
+        if (cancelled) return;
+        setFetchedLedgerSummary({
+          sessionId: activeSessionId,
+          leafId: activeLeafId,
+          summary: res?.summary ?? null,
+        });
+      })
+      .catch(() => {
+        // Silently ignore when ledger summary is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, activeLeafId, activeSession?.resourceLedgerSummary]);
 
   // Sync automatically on session switch or when a new real turn trace arrives
   // (send, continue, regenerate), while preserving manual live preview for the current turn.
@@ -572,6 +645,31 @@ export default function InspectorTab({
   const worldCuratedRulesChecked = worldTrace?.curatedRulesChecked ?? 0;
   const worldFilteredPrivateCount = worldTrace?.filteredPrivateCount ?? 0;
   const worldPremises = worldTrace?.premises ?? [];
+
+  const effectiveWorldLawsCache =
+    snapshotCardWorldLaws ??
+    (fetchedWorldLaws && fetchedWorldLaws.cardId === activeCardId
+      ? fetchedWorldLaws.cache
+      : null);
+  const worldLawsList = effectiveWorldLawsCache?.laws ?? [];
+  const worldLawsTotalCount = worldLawsList.length;
+  const worldLawsEnabledCount = worldLawsList.filter((l) => l.enabled).length;
+  const worldLawsIsStale =
+    fetchedWorldLaws && fetchedWorldLaws.cardId === activeCardId
+      ? fetchedWorldLaws.isStale
+      : false;
+
+  const effectiveLedgerSummary =
+    activeSession?.resourceLedgerSummary ??
+    (fetchedLedgerSummary &&
+    fetchedLedgerSummary.sessionId === activeSessionId &&
+    fetchedLedgerSummary.leafId === activeLeafId
+      ? fetchedLedgerSummary.summary
+      : null);
+  const openObligationsCount = effectiveLedgerSummary?.openObligations?.length ?? 0;
+  const closedObligationsCount = effectiveLedgerSummary?.closedObligations?.length ?? 0;
+  const hasPhase5BranchSummary =
+    worldLawsTotalCount > 0 || openObligationsCount > 0 || closedObligationsCount > 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3.5">
@@ -1024,6 +1122,41 @@ export default function InspectorTab({
                     >
                       {worldTrace.cuePreview}
                     </div>
+                  )}
+                </div>
+              )}
+
+              {hasPhase5BranchSummary && (
+                <div
+                  data-testid="inspector-world-laws-ledger-status"
+                  className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t pt-1.5 text-[11px] leading-snug ${
+                    isDarkCodex
+                      ? "border-slate-700/75 text-slate-300"
+                      : "border-[#E5D5B8] text-[#5B4631]"
+                  }`}
+                >
+                  {worldLawsTotalCount > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono">
+                      <span>
+                        世界规律: {worldLawsEnabledCount}/{worldLawsTotalCount}
+                      </span>
+                      {worldLawsIsStale && (
+                        <span
+                          className={`rounded px-1 py-0.2 text-[10px] font-sans ${
+                            isDarkCodex
+                              ? "bg-amber-500/20 text-amber-200"
+                              : "bg-[#FBF3E0] text-[#7A531B]"
+                          }`}
+                        >
+                          待刷新
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  {(openObligationsCount > 0 || closedObligationsCount > 0) && (
+                    <span className="font-mono">
+                      未决契约: {openObligationsCount} · 已结清: {closedObligationsCount}
+                    </span>
                   )}
                 </div>
               )}

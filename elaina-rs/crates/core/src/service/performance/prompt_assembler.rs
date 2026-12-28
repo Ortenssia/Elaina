@@ -746,6 +746,8 @@ pub struct PromptAssemblyExtras<'a> {
             bool,
         ) -> Option<crate::domain::stage::WorldInferenceOutput>,
     >,
+    pub resolve_evicted_history_rag:
+        Option<&'a dyn Fn(&[String]) -> Vec<RecalledHistoryExcerpt>>,
 }
 
 impl std::fmt::Debug for PromptAssemblyExtras<'_> {
@@ -765,7 +767,36 @@ impl std::fmt::Debug for PromptAssemblyExtras<'_> {
                 "evaluate_world_inference",
                 &self.evaluate_world_inference.as_ref().map(|_| "<fn>"),
             )
+            .field(
+                "resolve_evicted_history_rag",
+                &self.resolve_evicted_history_rag.as_ref().map(|_| "<fn>"),
+            )
             .finish()
+    }
+}
+
+fn format_recalled_history_header(item: &RecalledHistoryExcerpt) -> String {
+    match item
+        .time_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(label) => format!("[第 {} 幕 · {} · 往日原文摘录]", item.chapter_index, label),
+        None => format!("[第 {} 幕原文摘录]", item.chapter_index),
+    }
+}
+
+fn format_recalled_history_excerpt(item: &RecalledHistoryExcerpt) -> String {
+    format!("{}\n{}", format_recalled_history_header(item), item.excerpt.trim())
+}
+
+fn format_recalled_memories_heading(current_time_label: Option<&str>) -> String {
+    match current_time_label {
+        Some(cur_time) => format!(
+            "# 远古剧情精准召回（当前时间基准：{cur_time}；以下均为过往剧情原文摘录，请严格核对时间先后，切勿将前几日事件误述为今日发生）"
+        ),
+        None => "# 远古剧情精准召回（当前时间线过往原文片段，供细节核对，请注意与当前时间区分）".to_string(),
     }
 }
 
@@ -1867,25 +1898,11 @@ pub fn assemble_theater_prompt_with_extras(
     if !input.recalled_memories.is_empty() {
         let mut lines = Vec::with_capacity(input.recalled_memories.len());
         for item in input.recalled_memories {
-            let header = match item
-                .time_label
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(label) => format!("[第 {} 幕 · {} · 往日原文摘录]", item.chapter_index, label),
-                None => format!("[第 {} 幕原文摘录]", item.chapter_index),
-            };
-            lines.push(format!("{header}\n{}", item.excerpt.trim()));
+            lines.push(format_recalled_history_excerpt(item));
         }
         let active_stat = input.stat_data.or(cbs_state.stat_data);
         let current_time_label = active_stat.and_then(extract_story_time_label_from_stat_data);
-        let rag_heading = match current_time_label {
-            Some(ref cur_time) => format!(
-                "# 远古剧情精准召回（当前时间基准：{cur_time}；以下均为过往剧情原文摘录，请严格核对时间先后，切勿将前几日事件误述为今日发生）"
-            ),
-            None => "# 远古剧情精准召回（当前时间线过往原文片段，供细节核对，请注意与当前时间区分）".to_string(),
-        };
+        let rag_heading = format_recalled_memories_heading(current_time_label.as_deref());
         // Sink per-turn history RAG excerpts to `@D1` (order 86, between stage state 84 and
         // Memory Ledger 88) so dynamic RAG hits never invalidate pre-history or history KV cache.
         depth_injections.push(
@@ -2638,7 +2655,15 @@ pub fn assemble_theater_prompt_with_extras(
         .context_budget_tokens
         .filter(|&t| t > 0)
         .map(|t| t.max(1_024))
-        .unwrap_or_else(|| (preset.sampling.context_budget_chars.max(4_000) / 3).max(1_024));
+        .unwrap_or_else(|| {
+            let chars = preset.sampling.context_budget_chars.max(4_000);
+            let derived = (chars / 3).max(1_024);
+            if chars >= 200_000 {
+                derived.max(128_000)
+            } else {
+                derived
+            }
+        });
     let output_reserve_tokens =
         compute_output_reserve_tokens(preset.sampling.max_tokens, context_budget_tokens);
 
@@ -2993,6 +3018,139 @@ pub fn assemble_theater_prompt_with_extras(
     let overflowed = total_candidates > 1 && remaining_tokens > history_token_budget;
     let drop_count = compute_history_drop_count(&rendered_turns, history_token_budget);
 
+    // Post-eviction History RAG callback: eliminates the single-turn blind spot where turns
+    // evicted on the current turn (drop_count > 0) were excluded from pre-assembly RAG using
+    // the previous turn's window anchor.
+    if drop_count > 0 {
+        if let Some(resolve_evicted_fn) = extras.resolve_evicted_history_rag {
+            let evicted_ids: Vec<String> = rendered_turns[..drop_count]
+                .iter()
+                .filter_map(|t| t.node_id.clone())
+                .filter(|id| !id.trim().is_empty())
+                .collect();
+            if !evicted_ids.is_empty() {
+                let existing_ids: std::collections::HashSet<&str> = input
+                    .recalled_memories
+                    .iter()
+                    .map(|m| m.node_id.as_str())
+                    .collect();
+                let mut newly_recalled: Vec<RecalledHistoryExcerpt> = Vec::new();
+                for item in resolve_evicted_fn(&evicted_ids) {
+                    if item.excerpt.trim().is_empty() {
+                        continue;
+                    }
+                    if !existing_ids.contains(item.node_id.as_str())
+                        && !newly_recalled
+                            .iter()
+                            .any(|existing| existing.node_id == item.node_id)
+                    {
+                        newly_recalled.push(item);
+                    }
+                }
+                if !newly_recalled.is_empty() {
+                    let retained_history_tokens: usize = rendered_turns[drop_count..]
+                        .iter()
+                        .map(|t| t.tokens)
+                        .sum();
+                    let remaining_slack =
+                        history_token_budget.saturating_sub(retained_history_tokens);
+                    // Prioritize most recently evicted turns first under tight slack, then restore
+                    // chronological order when rendering into `@D1`.
+                    newly_recalled.sort_by(|a, b| {
+                        b.chapter_index
+                            .cmp(&a.chapter_index)
+                            .then_with(|| b.score.total_cmp(&a.score))
+                    });
+                    let existing_rag_idx = depth_injections
+                        .iter()
+                        .position(|inj| inj.shed_tier == Some(ShedPriority::RecalledMemories));
+                    let active_stat = input.stat_data.or(cbs_state.stat_data);
+                    let current_time_label =
+                        active_stat.and_then(extract_story_time_label_from_stat_data);
+                    let rag_heading =
+                        format_recalled_memories_heading(current_time_label.as_deref());
+                    let heading_overhead = if existing_rag_idx.is_some() {
+                        2
+                    } else {
+                        estimate_prompt_tokens(&rag_heading).saturating_add(6)
+                    };
+                    let mut budget_left = remaining_slack.saturating_sub(heading_overhead);
+                    let mut accepted: Vec<(usize, String)> = Vec::new();
+                    for item in newly_recalled {
+                        let formatted = format_recalled_history_excerpt(&item);
+                        let tok_cost = estimate_prompt_tokens(&formatted).saturating_add(2);
+                        if tok_cost <= budget_left {
+                            budget_left = budget_left.saturating_sub(tok_cost);
+                            accepted.push((item.chapter_index, formatted));
+                        } else if accepted.is_empty() && budget_left >= 40 {
+                            let header = format_recalled_history_header(&item);
+                            let header_toks = estimate_prompt_tokens(&header).saturating_add(4);
+                            let body_tok_budget = budget_left.saturating_sub(header_toks);
+                            if body_tok_budget >= 20 {
+                                let max_chars = body_tok_budget.saturating_mul(2).min(420);
+                                let body_trimmed = item.excerpt.trim();
+                                let body_chars = body_trimmed.chars().count();
+                                let clipped = if body_chars > max_chars {
+                                    let tail: String = body_trimmed
+                                        .chars()
+                                        .skip(body_chars - max_chars)
+                                        .collect();
+                                    format!("…{}", tail.trim_start())
+                                } else {
+                                    body_trimmed.to_string()
+                                };
+                                let candidate = format!("{header}\n{clipped}");
+                                let cand_toks = estimate_prompt_tokens(&candidate).saturating_add(2);
+                                if cand_toks <= budget_left {
+                                    budget_left = budget_left.saturating_sub(cand_toks);
+                                    accepted.push((item.chapter_index, candidate));
+                                }
+                            }
+                        }
+                    }
+                    if !accepted.is_empty() {
+                        accepted.sort_by_key(|(chapter_idx, _)| *chapter_idx);
+                        let added_count = accepted.len();
+                        let joined_new = accepted
+                            .into_iter()
+                            .map(|(_, block)| block)
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        let total_count = if let Some(idx) = existing_rag_idx {
+                            let existing = &mut depth_injections[idx];
+                            if !existing.content.is_empty() {
+                                existing.content.push_str("\n\n");
+                            }
+                            existing.content.push_str(&joined_new);
+                            existing.cached_tokens = None;
+                            let next_total =
+                                input.recalled_memories.len().saturating_add(added_count);
+                            existing.source =
+                                format!("历史RAG · 远古剧情精准召回 ({next_total} 段 @D1)");
+                            next_total
+                        } else {
+                            depth_injections.push(
+                                DepthInjection::new(
+                                    1,
+                                    86,
+                                    PromptRole::System,
+                                    format!("历史RAG · 远古剧情精准召回 ({added_count} 段 @D1)"),
+                                    format!("{rag_heading}\n{joined_new}"),
+                                )
+                                .with_shed_tier(ShedPriority::RecalledMemories)
+                                .with_coalesce_native_d1(),
+                            );
+                            added_count
+                        };
+                        applied_regex_names
+                            .retain(|name| !name.starts_with("历史精准召回 (RAG · "));
+                        applied_regex_names.push(format!("历史精准召回 (RAG · {total_count} 段)"));
+                    }
+                }
+            }
+        }
+    }
+
     let mut selected_history: Vec<DraftMessage> = Vec::new();
     let mut history_turns_included = 0usize;
     let mut pruned_status_turns = 0usize;
@@ -3009,6 +3167,11 @@ pub fn assemble_theater_prompt_with_extras(
         warnings.extend(turn.warnings);
         selected_history.extend(turn.msgs);
         history_turns_included += 1;
+    }
+    if total_history_len >= 4 && history_turns_included <= 2 {
+        warnings.push(format!(
+            "当前上下文预算较紧，仅保留了最近 {history_turns_included} 幕原始对话（共 {total_history_len} 幕），容易引发遗忘或细节错乱；建议在藏书阁调高预设上下文预算或开启前情归档。"
+        ));
     }
     let next_history_window_anchor_node_id = if overflowed || anchor_idx.is_some() {
         first_retained_node_id
@@ -12133,5 +12296,264 @@ mod tests {
             &mut state,
         );
         assert!(!observed_card_rendered.get());
+    }
+
+    #[test]
+    fn post_eviction_rag_recalls_just_evicted_turn_and_fires_history_collapse_warning() {
+        let mut preset = default_direct_narrative_preset();
+        // Small explicit token budget so 5 long turns collapse to 1-2 retained turns and evict T1-T3.
+        preset.sampling.context_budget_tokens = Some(1_600);
+        preset.sampling.max_tokens = Some(256);
+
+        let card = sample_card();
+        let filler = "海港夜风吹过窗棂，众人围坐在灯火旁低声交谈。".repeat(22);
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("turn_31".into()),
+                user_text: Some("第一幕行动".into()),
+                assistant_text: format!("T31_EARLY {filler}"),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("turn_32".into()),
+                user_text: Some("第二幕行动".into()),
+                assistant_text: format!("T32_PRE_EVICT {filler}"),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("turn_33".into()),
+                user_text: Some("第三幕行动".into()),
+                assistant_text: format!("T33_201_ROOM_NIGHT {filler}"),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("turn_34".into()),
+                user_text: Some("第四幕行动".into()),
+                assistant_text: format!("T34_MORNING_WINDOW {filler}"),
+                attachments: Vec::new(),
+            },
+        ];
+
+        let observed_evicted_ids = std::cell::RefCell::new(Vec::<String>::new());
+        let pre_recalled = vec![RecalledHistoryExcerpt {
+            node_id: "turn_31".into(),
+            chapter_index: 31,
+            time_label: Some("1602-08-01 21:30".into()),
+            excerpt: "PRE_EXISTING_T31_EXCERPT".into(),
+            score: 0.72,
+            matched_by_semantic: false,
+        }];
+        let resolve_evicted = |evicted_ids: &[String]| -> Vec<RecalledHistoryExcerpt> {
+            *observed_evicted_ids.borrow_mut() = evicted_ids.to_vec();
+            vec![
+                // Duplicate of pre-existing T31 must be deduplicated cleanly.
+                RecalledHistoryExcerpt {
+                    node_id: "turn_31".into(),
+                    chapter_index: 31,
+                    time_label: Some("1602-08-01 21:30".into()),
+                    excerpt: "DUPLICATE_T31_SHOULD_NOT_REPEAT".into(),
+                    score: 0.90,
+                    matched_by_semantic: false,
+                },
+                // Newly evicted T33 must be injected into @D1 on this very turn.
+                RecalledHistoryExcerpt {
+                    node_id: "turn_33".into(),
+                    chapter_index: 33,
+                    time_label: Some("1602-08-01 23:45".into()),
+                    excerpt: "昨晚四人在201室彻夜未眠，菲奥娜并不在场。".into(),
+                    score: 0.85,
+                    matched_by_semantic: false,
+                },
+            ]
+        };
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "薇尔莉特",
+            session_id: "s_post_evict_rag",
+            turn_index: 35,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "今早醒来",
+            last_char_message: "T34",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let extras = PromptAssemblyExtras {
+            resolve_evicted_history_rag: Some(&resolve_evicted),
+            ..Default::default()
+        };
+
+        let out = assemble_theater_prompt_with_extras(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "昨晚大家不是在201室睡的吗？",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "薇尔莉特",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &pre_recalled,
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &extras,
+            &ctx,
+            &mut state,
+        );
+
+        assert!(
+            out.trace.history_turns_included <= 2,
+            "expected tight budget to retain <= 2 turns, got {}",
+            out.trace.history_turns_included
+        );
+        assert!(
+            observed_evicted_ids
+                .borrow()
+                .iter()
+                .any(|id| id == "turn_32" || id == "turn_33"),
+            "post-eviction callback must receive newly evicted turn IDs: {:?}",
+            observed_evicted_ids.borrow()
+        );
+        let full_prompt: String = out
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            full_prompt.contains("昨晚四人在201室彻夜未眠，菲奥娜并不在场。"),
+            "just-evicted turn T33 must be injected into @D1 RAG on the same turn"
+        );
+        assert!(
+            !full_prompt.contains("DUPLICATE_T31_SHOULD_NOT_REPEAT"),
+            "duplicate node_id already in input.recalled_memories must not be re-injected"
+        );
+        assert!(
+            out.trace.warnings.iter().any(|w| {
+                w.contains("当前上下文预算较紧")
+                    && w.contains("共 4 幕")
+                    && w.contains("容易引发遗忘或细节错乱")
+            }),
+            "history-collapse warning must fire when total_history_len >= 4 and history_turns_included <= 2, warnings={:?}",
+            out.trace.warnings
+        );
+    }
+
+    #[test]
+    fn legacy_external_preset_240k_chars_without_token_budget_gets_128k_floor() {
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_legacy_budget",
+            turn_index: 1,
+        };
+        let run_budget = |chars: usize, tokens: Option<usize>| -> usize {
+            let mut preset = default_direct_narrative_preset();
+            preset.builtin = false;
+            preset.sampling.context_budget_chars = chars;
+            preset.sampling.context_budget_tokens = tokens;
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "你好",
+                last_char_message: "",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "",
+            };
+            let out = assemble_theater_prompt(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history: &[],
+                    current_user_text: "你好",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[],
+                    user_persona_name: "旅人",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                &ctx,
+                &mut state,
+            );
+            out.trace.context_budget_tokens
+        };
+
+        assert_eq!(
+            run_budget(240_000, None),
+            128_000,
+            "legacy 240k chars preset with context_budget_tokens: None must lift to 128k floor"
+        );
+        assert_eq!(
+            run_budget(450_000, None),
+            150_000,
+            "larger legacy char budgets above 384k must preserve chars/3"
+        );
+        assert_eq!(
+            run_budget(24_000, None),
+            8_000,
+            "explicitly small < 200k char presets must stay untouched"
+        );
+        assert_eq!(
+            run_budget(240_000, Some(64_000)),
+            64_000,
+            "explicit context_budget_tokens: Some(...) must stay untouched"
+        );
     }
 }

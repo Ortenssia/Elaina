@@ -1226,6 +1226,7 @@ impl TheaterManager {
                 if node.parent_id.is_none() {
                     edited_root = true;
                 }
+                node.content_revision = node.content_revision.saturating_add(1);
 
                 if let Some(next_user) = user_input {
                     let trimmed = next_user.trim().to_string();
@@ -1369,6 +1370,7 @@ impl TheaterManager {
                 };
                 node.stat_data = Some(next_val.clone());
                 node.stage_turn.stat_data = Some(next_val);
+                node.content_revision = node.content_revision.saturating_add(1);
                 let _ = super::universal_state::evaluate_offstage_agendas_on_turn_commit_with_prev_stat_data(
                     target,
                     &target_node_id,
@@ -1791,6 +1793,7 @@ impl TheaterManager {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: now.clone(),
             });
             target.active_leaf_id = Some(new_turn_id);
@@ -3238,6 +3241,7 @@ impl TheaterManager {
             lorebook_state: (!state.lorebook_state.entries.is_empty()).then_some(state.lorebook_state),
             chat_metadata: None,
             extra: pending_user_extra,
+            content_revision: 0,
             created_at: now.clone(),
         };
 
@@ -4720,6 +4724,7 @@ impl TheaterManager {
                 node.variables = Some(merged_local_vars.clone());
                 node.lorebook_state = (!state.lorebook_state.entries.is_empty()).then_some(state.lorebook_state);
                 node.chat_metadata = next_node_chat_meta;
+                node.content_revision = node.content_revision.saturating_add(1);
             }
             target.variables = merged_local_vars;
             if let Some(updated_tables) = next_memory_tables {
@@ -5611,6 +5616,7 @@ mod turn_engine_wave_tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: Utc::now().to_rfc3339(),
             });
             s.active_leaf_id = Some("node_branch".into());
@@ -5674,6 +5680,7 @@ mod turn_engine_wave_tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: Utc::now().to_rfc3339(),
             });
             s.active_leaf_id = Some("node_branch_2".into());
@@ -5815,6 +5822,7 @@ mod turn_engine_wave_tests {
                 lorebook_state: None,
                 chat_metadata: None,
                 extra: serde_json::Map::new(),
+                content_revision: 0,
                 created_at: Utc::now().to_rfc3339(),
             });
             s.hidden_turn_ids.push("node_branch_a".into());
@@ -6253,6 +6261,7 @@ mod turn_engine_wave_tests {
             lorebook_state: None,
             chat_metadata: None,
             extra: serde_json::Map::from_iter([("catgod_oracle".into(), json!({"userFloor": id}))]),
+            content_revision: 0,
             created_at: now.clone(),
         };
 

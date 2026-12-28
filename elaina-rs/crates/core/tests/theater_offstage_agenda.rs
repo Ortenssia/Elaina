@@ -167,6 +167,7 @@ fn make_story_node(id: &str, parent_id: Option<&str>, text: &str) -> TheaterStor
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-01-01T18:00:00Z".into(),
     }
 }
@@ -283,6 +284,7 @@ fn build_noodle_shop_session(
         persona_analyzer_config: None,
         branch_persona_dossiers: BTreeMap::new(),
         mind_journal: Some(build_noodle_shop_journal("n0")),
+        resource_ledger: None,
         universal_status_config: Some(TheaterUniversalStatusConfig {
             enabled: true,
             update_mode,
@@ -773,6 +775,7 @@ fn t09_scenario5_negative_controls_wall_clock_mere_mention_vague_time_and_no_spe
         present_actor_ids: vec![],
         player_present: false,
         interrupted_agenda_ids: vec![],
+        extinguished_obligation_tags: vec![],
     };
     let rep_wall = evaluate_offstage_agendas(&mut journal, &path_n1, &wall_clock_ctx);
     assert_eq!(rep_wall.skipped_reason.as_deref(), Some("no_triggers"));

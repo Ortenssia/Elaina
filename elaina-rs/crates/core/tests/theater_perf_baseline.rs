@@ -124,6 +124,7 @@ fn make_empty_session(id: &str, card_id: &str) -> TheaterSession {
         persona_analyzer_config: None,
         branch_persona_dossiers: BTreeMap::new(),
         mind_journal: None,
+        resource_ledger: None,
         universal_status_config: None,
         branch_universal_states: BTreeMap::new(),
         world_inference_enabled: false,
@@ -347,6 +348,7 @@ fn baseline_500_heavy_node_branch_queries() {
             lorebook_state: Some(lorebook_state),
             chat_metadata: None,
             extra: serde_json::Map::new(),
+            content_revision: 0,
             created_at: format!("2026-12-26T00:{:02}:{:02}Z", (i / 60) % 60, i % 60),
         };
 
@@ -860,6 +862,7 @@ fn baseline_turns_for_node_path_contract_parity() {
         lorebook_state: None,
         chat_metadata: None,
         extra: root_extra.clone(),
+        content_revision: 0,
         created_at: "2026-12-26T01:00:00Z".into(),
     };
 
@@ -900,6 +903,7 @@ fn baseline_turns_for_node_path_contract_parity() {
         lorebook_state: None,
         chat_metadata: None,
         extra: a1_user_extra.clone(),
+        content_revision: 0,
         created_at: "2026-12-26T01:01:00Z".into(),
     };
 
@@ -938,6 +942,7 @@ fn baseline_turns_for_node_path_contract_parity() {
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-12-26T01:02:00Z".into(),
     };
 
@@ -976,6 +981,7 @@ fn baseline_turns_for_node_path_contract_parity() {
         lorebook_state: None,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-12-26T01:03:00Z".into(),
     };
 
@@ -1339,6 +1345,7 @@ fn baseline_rp_prompt_and_branch_invariants() {
         lorebook_state: lore,
         chat_metadata: None,
         extra: serde_json::Map::new(),
+        content_revision: 0,
         created_at: "2026-12-26T02:00:00Z".into(),
     };
 

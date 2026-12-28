@@ -1700,7 +1700,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                                 onRestoreComposerDraft({
                                   id: Date.now(),
                                   text: spark,
-                                  mode: "append",
+                                  mode: "replace",
                                 });
                                 setSparksPopoverOpen(false);
                               }}

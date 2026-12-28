@@ -1152,6 +1152,51 @@ pub(super) fn build_branch_memory_table_backfill_messages(
     )
 }
 
+/// Append a concise Phase 5B deterministic ledger non-duplication note to the Memory Table
+/// sidecar extraction prompt whenever the active branch has authoritative resource/obligation
+/// ledger records, preventing Memory Tables from contradicting settled/known ledger truth.
+pub(super) fn append_ledger_memory_table_non_duplication_note(
+    messages: &mut Vec<Value>,
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+) {
+    let Some(ref journal) = session.resource_ledger else {
+        return;
+    };
+    let ancestor_ids: Vec<String> = session
+        .path_node_refs(leaf_id)
+        .into_iter()
+        .map(|n| n.id.clone())
+        .collect();
+    let Ok(ledger_state) =
+        crate::domain::stage::replay_resource_ledger_for_path(journal, &ancestor_ids)
+    else {
+        return;
+    };
+    let Some(note) =
+        crate::domain::stage::build_ledger_memory_table_non_duplication_note(&ledger_state)
+    else {
+        return;
+    };
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(sys_msg) = messages
+        .first_mut()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        if let Some(content) = sys_msg.get("content").and_then(Value::as_str) {
+            let merged = format!("{content}\n\n{trimmed}");
+            if let Some(obj) = sys_msg.as_object_mut() {
+                obj.insert("content".into(), Value::String(merged));
+            }
+            return;
+        }
+    }
+    messages.insert(0, json!({ "role": "system", "content": trimmed }));
+}
+
 impl TheaterManager {
     /// One-click AI distillation of the active story branch into `session.story_summary`.
     /// Never called automatically behind the user's back.
@@ -1353,6 +1398,11 @@ impl TheaterManager {
             &card,
             &persona.name,
             chronicles_context.as_deref(),
+        );
+        append_ledger_memory_table_non_duplication_note(
+            &mut messages,
+            &session,
+            resolved_leaf_id.as_deref(),
         );
         apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
@@ -1798,8 +1848,9 @@ impl TheaterManager {
     }
 
     /// Generate 3–4 plot-grounded continuation sparks via the lightweight sidecar/summary
-    /// model (falling back to the active model) without polluting the main story Prompt Cache,
-    /// and persist them onto the target story node.
+    /// model (falling back to the active model) without polluting the main story Prompt Cache.
+    /// Persists canonical `suggested_actions` onto the target story node ONLY for default/`综合`
+    /// style requests so directional style chips never overwrite canonical options on disk.
     pub async fn generate_sparks(
         &self,
         session_id: &str,
@@ -1807,7 +1858,16 @@ impl TheaterManager {
         style_hint: Option<&str>,
         config: &RuntimeConfig,
     ) -> Result<Value> {
-        let (session, card, persona, preset_framing, active_turns, resolved_node_id) = {
+        let (
+            session,
+            card,
+            persona,
+            preset_framing,
+            active_turns,
+            active_stat_data,
+            branch_summary,
+            resolved_node_id,
+        ) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
                 .sessions
@@ -1822,10 +1882,12 @@ impl TheaterManager {
                 .map(ToOwned::to_owned)
                 .or_else(|| session_clone.active_leaf_id.clone());
             let turns = session_clone.turns_for_node_path(target_nid.as_deref());
+            let branch_summary = session_clone.resolve_branch_story_summary(target_nid.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let active_stat_data = resolve_branch_stat_data(&turns, &card);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let preset_framing =
                 resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
@@ -1835,6 +1897,8 @@ impl TheaterManager {
                 persona,
                 preset_framing,
                 turns,
+                active_stat_data,
+                branch_summary,
                 target_nid,
             )
         };
@@ -1846,69 +1910,16 @@ impl TheaterManager {
         let (client, eff_provider, eff_model) =
             Self::resolve_sidecar_client_and_model(&session, None, config)?;
 
-        // Collect only the last 3 turns (up to ~3,600 chars) so sidecar generation is fast & cheap.
-        let mut recent_parts: Vec<String> = Vec::new();
-        let mut used_chars = 0usize;
-        for turn in active_turns.iter().rev() {
-            if recent_parts.len() >= 4 {
-                break;
-            }
-            let entry = if turn.role == "user" {
-                turn.user_input
-                    .as_deref()
-                    .map(|u| format!("【玩家 {}】{}", persona.name, u.trim()))
-                    .unwrap_or_default()
-            } else {
-                let text = turn
-                    .beats
-                    .iter()
-                    .map(|b| strip_direct_narrative_tags_for_stream(&b.display_text))
-                    .filter(|s| !s.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    String::new()
-                } else {
-                    let snippet: String = trimmed.chars().take(1400).collect();
-                    format!("【剧情】{snippet}")
-                }
-            };
-            if entry.is_empty() {
-                continue;
-            }
-            let len = entry.chars().count();
-            if !recent_parts.is_empty() && used_chars + len > 3_800 {
-                break;
-            }
-            used_chars += len;
-            recent_parts.push(entry);
-        }
-        recent_parts.reverse();
-
-        let style_clean = style_hint
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "综合")
-            .unwrap_or("综合（兼顾情感互动、观察试探、推动剧情与制造小变数）");
-
-        let card_brief: String = card.description.trim().chars().take(240).collect();
-        let sys_prompt = "你是互动剧场的续写灵感策划助手。根据最近几幕剧情，为玩家构思 4 条贴合当下情境、彼此走向截然不同的简短续写灵感。\n要求：\n1. 严格输出纯 JSON 字符串数组，例如：[\"[顺势回应] 轻声应下，顺势凑近观察对方的反应\", \"[试探反问] 故意挑眉反问，把话题引向方才藏起的细节\", ...]。\n2. 每条以 2~4 字方括号方向标签开头（如 [顺势回应] / [试探拉扯] / [推动剧情] / [意外变数]），后接 14~38 字具体可执行的玩家行动或台词。\n3. 紧密承接最后一幕的物件、情绪、对话和未解伏笔，绝不写空洞万金油。\n4. 不要输出任何解释、Markdown 代码块外的文字或思维链。";
-
-        let user_payload = format!(
-            "角色卡：{}（{}）\n玩家称呼：{}\n当前场景：{}\n期望方向：{}\n\n## 最近剧情\n{}",
-            card.name,
-            if card_brief.is_empty() { "无简述" } else { &card_brief },
-            persona.name,
-            session.current_scene_tag.as_deref().unwrap_or("当前场景"),
-            style_clean,
-            recent_parts.join("\n\n"),
+        let messages = build_generate_sparks_messages(
+            session.current_scene_tag.as_deref(),
+            active_stat_data.as_ref(),
+            &card,
+            &persona,
+            &active_turns,
+            &branch_summary,
+            style_hint,
+            &preset_framing,
         );
-
-        let mut messages = vec![
-            json!({ "role": "system", "content": sys_prompt }),
-            json!({ "role": "user", "content": user_payload }),
-        ];
-        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.82),
             max_tokens: Some(1536),
@@ -1990,8 +2001,9 @@ impl TheaterManager {
             }
         };
 
-        // Persist sparks onto the target node so flipping pages / reopening retains them.
-        let updated_session = {
+        // Persist canonical sparks onto the target node ONLY for default / `综合` requests so
+        // directional style chips (`意外转折`, `情感拉近`, etc.) never overwrite canonical options.
+        let updated_session = if should_persist_canonical_sparks(style_hint) {
             let mut catalog = self.lock_catalog();
             let sess = catalog
                 .sessions
@@ -1999,18 +2011,13 @@ impl TheaterManager {
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            sess.ensure_story_tree();
-            if let Some(ref nid) = resolved_node_id {
-                if let Some(node) = sess.story_nodes.iter_mut().find(|n| n.id == *nid) {
-                    node.stage_turn.suggested_actions = sparks.clone();
-                }
-            } else if let Some(last_node) = sess.story_nodes.last_mut() {
-                last_node.stage_turn.suggested_actions = sparks.clone();
-            }
-            sess.rebuild_active_turns();
+            apply_generated_sparks_to_session(sess, resolved_node_id.as_deref(), style_hint, &sparks);
             let cloned = sess.clone();
             self.save_single_session(&mut catalog, session_id)?;
             cloned
+        } else {
+            let mut catalog = self.lock_catalog();
+            catalog.sessions.get_cloned(session_id).unwrap_or(session)
         };
 
         Ok(json!({
@@ -3277,6 +3284,220 @@ mod tests {
     }
 }
 
+fn should_persist_canonical_sparks(style_hint: Option<&str>) -> bool {
+    style_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(true, |s| s == "综合")
+}
+
+fn apply_generated_sparks_to_session(
+    sess: &mut TheaterSession,
+    resolved_node_id: Option<&str>,
+    style_hint: Option<&str>,
+    sparks: &[String],
+) -> bool {
+    if !should_persist_canonical_sparks(style_hint) {
+        return false;
+    }
+    sess.ensure_story_tree();
+    if let Some(nid) = resolved_node_id {
+        if let Some(node) = sess.story_nodes.iter_mut().find(|n| n.id == nid) {
+            node.stage_turn.suggested_actions = sparks.to_vec();
+        }
+    } else if let Some(last_node) = sess.story_nodes.last_mut() {
+        last_node.stage_turn.suggested_actions = sparks.to_vec();
+    }
+    sess.rebuild_active_turns();
+    true
+}
+
+fn strip_sparks_markup_and_extract_summary(raw: &str) -> (String, Option<String>) {
+    static BACKGROUND_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?is)<background\b[^>]*>[\s\S]*?(?:</background\s*>|$)")
+                .expect("valid background strip regex")
+        });
+    static COMMENT_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<comment\b[^>]*>[\s\S]*?(?:</comment\s*>|$)")
+            .expect("valid comment strip regex")
+    });
+    static THINK_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?is)<(?:think|think_nya|thought|thinking)\b[^>]*>[\s\S]*?(?:</(?:think|think_nya|thought|thinking)\s*>|$)",
+        )
+        .expect("valid think strip regex")
+    });
+    static OPTIONS_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?is)<(?:option_list|options_list|action_options|action_list|choice_list|options|choices|suggestions|ta_choices|tw_choices)\b[^>]*>[\s\S]*?(?:</(?:option_list|options_list|action_options|action_list|choice_list|options|choices|suggestions|ta_choices|tw_choices)\s*>|$)",
+        )
+        .expect("valid options strip regex")
+    });
+    static SUMMARY_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<summary\b[^>]*>([\s\S]*?)</summary\s*>")
+            .expect("valid summary extract regex")
+    });
+    static GAME_WRAPPER_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)</?game\b[^>]*>").expect("valid game wrapper strip regex")
+    });
+
+    let extracted_summary = SUMMARY_BLOCK_RE
+        .captures(raw)
+        .and_then(|caps| caps.get(1))
+        .map(|m| strip_html_widgets_for_sidecar_excerpt(m.as_str()))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(260).collect::<String>());
+
+    let mut text = THINK_BLOCK_RE.replace_all(raw, "").into_owned();
+    text = BACKGROUND_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = COMMENT_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = OPTIONS_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = SUMMARY_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = GAME_WRAPPER_RE.replace_all(&text, "").into_owned();
+    let cleaned = strip_html_widgets_for_sidecar_excerpt(&text);
+    (cleaned, extracted_summary)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_generate_sparks_messages(
+    current_scene_tag: Option<&str>,
+    active_stat_data: Option<&Value>,
+    card: &CharacterCard,
+    persona: &UserPersona,
+    active_turns: &[TheaterTurn],
+    branch_summary: &str,
+    style_hint: Option<&str>,
+    preset_framing: &SidecarPresetFraming,
+) -> Vec<Value> {
+    let mut recent_parts: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    let mut seen_stage_turn = false;
+    let mut inline_summary_snippet: Option<String> = None;
+
+    for turn in active_turns.iter().rev() {
+        if recent_parts.len() >= 6 {
+            break;
+        }
+        let entry = if turn.role == "user" {
+            turn.user_input
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|u| {
+                    let snippet: String = u.chars().take(600).collect();
+                    format!("【玩家 {}】{snippet}", persona.name)
+                })
+                .unwrap_or_default()
+        } else {
+            let mut beat_texts = Vec::new();
+            for beat in &turn.beats {
+                let (cleaned, maybe_summary) =
+                    strip_sparks_markup_and_extract_summary(&beat.display_text);
+                if inline_summary_snippet.is_none() {
+                    if let Some(sum) = maybe_summary {
+                        inline_summary_snippet = Some(sum);
+                    }
+                }
+                if !cleaned.is_empty() {
+                    beat_texts.push(cleaned);
+                }
+            }
+            let joined = beat_texts.join("\n");
+            let trimmed = joined.trim();
+            if trimmed.is_empty() {
+                String::new()
+            } else {
+                let per_turn_cap = if !seen_stage_turn { 2_200 } else { 900 };
+                seen_stage_turn = true;
+                let char_count = trimmed.chars().count();
+                let snippet: String = if char_count > per_turn_cap {
+                    // Always tail-slice so the ending, door knock, dialogue, and cliffhanger survive.
+                    trimmed.chars().skip(char_count - per_turn_cap).collect()
+                } else {
+                    trimmed.to_string()
+                };
+                format!("【剧情】{snippet}")
+            }
+        };
+        if entry.is_empty() {
+            continue;
+        }
+        let len = entry.chars().count();
+        if !recent_parts.is_empty() && used_chars + len > 4_400 {
+            break;
+        }
+        used_chars += len;
+        recent_parts.push(entry);
+    }
+    recent_parts.reverse();
+
+    let style_clean = style_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "综合")
+        .unwrap_or("综合（兼顾情感互动、观察试探、推动剧情与制造小变数）");
+
+    let groundings = extract_live_scene_groundings_from_stat_data(active_stat_data, &persona.name);
+    let live_location = groundings
+        .location
+        .as_deref()
+        .or_else(|| current_scene_tag.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("当前场景");
+
+    let card_brief_clean = strip_html_widgets_for_sidecar_excerpt(&card.description);
+    let card_brief: String = card_brief_clean.chars().take(240).collect();
+    let persona_desc_clean = strip_html_widgets_for_sidecar_excerpt(&persona.description);
+    let persona_desc: String = persona_desc_clean.chars().take(480).collect();
+    let branch_summary_excerpt: String = branch_summary.trim().chars().take(600).collect();
+
+    let sys_prompt = "你是互动剧场的续写灵感策划助手。根据最近几幕剧情，为玩家构思 4 条贴合当下情境、彼此走向截然不同的简短续写灵感。\n要求：\n1. 严格输出纯 JSON 字符串数组，例如：[\"[顺势回应] 轻声应下，顺势凑近观察对方的反应\", \"[试探反问] 故意挑眉反问，把话题引向方才藏起的细节\", ...]。\n2. 每条以 2~4 字方括号方向标签开头（如 [顺势回应] / [试探拉扯] / [推动剧情] / [意外变数]），后接 14~38 字具体可执行的玩家行动或台词。\n3. 紧密承接最后一幕结尾的物件、情绪、对话、门外动静和未解伏笔，绝不写空洞万金油，绝不混淆当前地点与在场角色。\n4. 不要输出任何解释、Markdown 代码块外的文字或思维链。";
+
+    let mut header_lines = vec![
+        format!(
+            "角色卡：{}（{}）",
+            card.name,
+            if card_brief.is_empty() {
+                "无简述"
+            } else {
+                &card_brief
+            }
+        ),
+        format!("玩家称呼：{}", persona.name),
+        format!("当前地点：{live_location}"),
+    ];
+    if let Some(ref story_time) = groundings.story_time {
+        header_lines.push(format!("当前时间：{story_time}"));
+    }
+    if !groundings.present_actors.is_empty() {
+        header_lines.push(format!(
+            "当前在场角色：{}",
+            groundings.present_actors.join("、")
+        ));
+    }
+    header_lines.push(format!("期望方向：{style_clean}"));
+
+    let mut sections: Vec<String> = vec![header_lines.join("\n")];
+    if !persona_desc.is_empty() {
+        sections.push(format!("## 玩家设定\n{persona_desc}"));
+    }
+    if !branch_summary_excerpt.is_empty() {
+        sections.push(format!("## 前情摘要\n{branch_summary_excerpt}"));
+    }
+    if let Some(ref sum_snip) = inline_summary_snippet {
+        sections.push(format!("## 近期回合摘要\n{sum_snip}"));
+    }
+    if !recent_parts.is_empty() {
+        sections.push(format!("## 最近剧情\n{}", recent_parts.join("\n\n")));
+    }
+
+    let mut messages = vec![
+        json!({ "role": "system", "content": sys_prompt }),
+        json!({ "role": "user", "content": sections.join("\n\n") }),
+    ];
+    apply_sidecar_preset_framing(&mut messages, preset_framing);
+    messages
+}
+
 fn strip_html_widgets_for_sidecar_excerpt(raw: &str) -> String {
     static STYLE_SCRIPT_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| {
@@ -3512,6 +3733,197 @@ mod chronicle_backfill_tests {
         assert!(composed.contains("三十万"));
         assert!(composed.contains("二十八万保证金"));
         assert!(!composed.contains("OTHER_BRANCH_LEAK"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn build_generate_sparks_messages_tail_slices_strips_markup_and_uses_live_stat_data() {
+        let mut card = CharacterCard::default();
+        card.name = "汐歌流光".into();
+        card.description = "<style>.card{color:blue}</style>港湾庄园与魔法海潮物语。".into();
+        let persona = UserPersona {
+            id: "p_violet".into(),
+            name: "薇尔莉特".into(),
+            description: "敏锐冷静的贵族少女，擅长察言观色。".into(),
+            avatar_path: None,
+            updated_at: String::new(),
+        };
+        let head_filler = format!(
+            "UNIQUE_HEAD_OPENING_MARKER_SHOULD_BE_TRIMMED {}",
+            "中段铺垫环境描写与琐碎对话过渡段落。".repeat(200)
+        );
+        assert!(head_filler.chars().count() > 3_500);
+        let long_raw_turn = format!(
+            "<background>旧背景标注不应泄漏</background>\n\
+             <game>\n{head_filler}\n\
+             <style>.status-box{{display:flex}}</style><div class=\"status-box\">HTML状态卡片</div>\n\
+             就在201室门外忽然传来三声急促的敲门声，西奥隔着木门焦急喊道：「薇尔莉特小姐，楼下大厅出事了！」\n\
+             </game>\n\
+             <summary>昨夜四人在201室共度一夜，清晨收到菲奥娜的信件。</summary>\n\
+             <comment>作者附注：这轮埋下敲门伏笔</comment>\n\
+             <options><option>旧选项不应混入</option></options>"
+        );
+        assert!(long_raw_turn.chars().count() > 3_500);
+
+        let stage_turn: TheaterTurn = serde_json::from_value(json!({
+            "id": "turn_36",
+            "role": "stage",
+            "beats": [{
+                "schemaId": "elaina.stage-beat.v1",
+                "sequence": 1,
+                "surface": "theater",
+                "speakerId": "char",
+                "displayText": long_raw_turn,
+                "speechText": "",
+                "speechLanguage": "zh",
+                "emotion": "tense",
+                "motion": "none",
+                "pauseAfterMs": 0,
+                "finalBeat": true
+            }],
+            "createdAt": ""
+        }))
+        .unwrap();
+
+        let active_stat_data = json!({
+            "世界": {
+                "当前地点": ["二楼201室", "清晨卧室"],
+                "日期": "1602-08-02",
+                "时间": "07:20"
+            },
+            "角色": {
+                "洛蕾莱": { "在场": true },
+                "妮蔻": { "在场": [true, "在床边"] },
+                "菲奥娜": { "在场": false }
+            }
+        });
+        let framing = SidecarPresetFraming::default();
+
+        let msgs = build_generate_sparks_messages(
+            Some("misty_harbor_pier"),
+            Some(&active_stat_data),
+            &card,
+            &persona,
+            &[stage_turn],
+            "此前众人从港湾返回庄园201室过夜。",
+            Some("意外转折"),
+            &framing,
+        );
+        assert_eq!(msgs.len(), 2);
+        let usr = msgs[1]["content"].as_str().unwrap_or("");
+        assert!(
+            usr.contains("三声急促的敲门声") && usr.contains("楼下大厅出事了"),
+            "latest turn must be tail-sliced so the cliffhanger/door knock survives"
+        );
+        assert!(
+            !usr.contains("UNIQUE_HEAD_OPENING_MARKER_SHOULD_BE_TRIMMED"),
+            "early head filler beyond 2200 chars must be trimmed away"
+        );
+        assert!(!usr.contains("<game>") && !usr.contains("</game>"));
+        assert!(!usr.contains("旧背景标注不应泄漏"));
+        assert!(!usr.contains("作者附注：这轮埋下敲门伏笔"));
+        assert!(
+            !usr.contains("<style>") && !usr.contains(".status-box") && !usr.contains("<div"),
+            "HTML tags and style blocks must be stripped from sparks context"
+        );
+        assert!(!usr.contains("旧选项不应混入"));
+        assert!(
+            usr.contains("二楼201室"),
+            "live statData location must override stale current_scene_tag"
+        );
+        assert!(
+            !usr.contains("misty_harbor_pier"),
+            "stale Turn-1 current_scene_tag must not appear when statData has live location"
+        );
+        assert!(usr.contains("1602-08-02 07:20"));
+        let present_line = usr
+            .lines()
+            .find(|l| l.starts_with("当前在场角色："))
+            .expect("present actors line");
+        assert!(present_line.contains("洛蕾莱") && present_line.contains("妮蔻"));
+        assert!(
+            !present_line.contains("菲奥娜"),
+            "offscreen NPC must not be listed as present: {present_line}"
+        );
+        assert!(usr.contains("敏锐冷静的贵族少女"));
+        assert!(usr.contains("此前众人从港湾返回庄园201室过夜"));
+        assert!(usr.contains("昨夜四人在201室共度一夜"));
+    }
+
+    #[test]
+    fn non_default_spark_style_does_not_overwrite_canonical_suggested_actions() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_sparks_persist_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        let leaf_id = sess.active_leaf_id.clone().unwrap();
+        let canonical = vec![
+            "[原版选项1] 开门询问西奥".to_string(),
+            "[原版选项2] 先安抚房间里的大家".to_string(),
+        ];
+        if let Some(node) = sess.story_nodes.iter_mut().find(|n| n.id == leaf_id) {
+            node.stage_turn.suggested_actions = canonical.clone();
+        }
+        sess.rebuild_active_turns();
+
+        let twist_sparks = vec!["[意外转折] 从阳台翻窗绕到走廊后方".to_string()];
+        for non_canonical in ["意外转折", "情感拉近", "推进剧情", "试探拉扯"] {
+            let persisted = apply_generated_sparks_to_session(
+                &mut sess,
+                Some(&leaf_id),
+                Some(non_canonical),
+                &twist_sparks,
+            );
+            assert!(
+                !persisted,
+                "style '{non_canonical}' must NOT persist over canonical suggested_actions"
+            );
+            let current = &sess
+                .story_nodes
+                .iter()
+                .find(|n| n.id == leaf_id)
+                .unwrap()
+                .stage_turn
+                .suggested_actions;
+            assert_eq!(current, &canonical);
+        }
+
+        let refreshed_default = vec!["[顺势回应] 披上外衣开门迎客".to_string()];
+        assert!(apply_generated_sparks_to_session(
+            &mut sess,
+            Some(&leaf_id),
+            Some("综合"),
+            &refreshed_default,
+        ));
+        assert_eq!(
+            sess.story_nodes
+                .iter()
+                .find(|n| n.id == leaf_id)
+                .unwrap()
+                .stage_turn
+                .suggested_actions,
+            refreshed_default
+        );
+
+        let refreshed_none = vec!["[试探拉扯] 隔着门缝反问来意".to_string()];
+        assert!(apply_generated_sparks_to_session(
+            &mut sess,
+            Some(&leaf_id),
+            None,
+            &refreshed_none,
+        ));
+        assert_eq!(
+            sess.story_nodes
+                .iter()
+                .find(|n| n.id == leaf_id)
+                .unwrap()
+                .stage_turn
+                .suggested_actions,
+            refreshed_none
+        );
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

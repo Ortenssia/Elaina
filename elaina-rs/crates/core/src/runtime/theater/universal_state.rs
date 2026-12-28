@@ -3754,11 +3754,12 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
     };
     let prev_loc = prev_loc_owned.trim();
     let curr_loc = curr_loc_owned.trim();
+    let scene_entered = !curr_loc.is_empty() && curr_loc != prev_loc;
     if !curr_loc.is_empty()
-        && (!reunion_actors.is_empty() || (curr_loc != prev_loc && !present_actor_ids.is_empty()))
+        && (!reunion_actors.is_empty() || (scene_entered && !present_actor_ids.is_empty()))
     {
         let actor_ids = if !reunion_actors.is_empty() {
-            reunion_actors
+            reunion_actors.clone()
         } else {
             present_actor_ids.clone()
         };
@@ -3768,7 +3769,37 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
         });
     }
 
-    // 3. Commitment / resource change triggers.
+    // 3. Commitment / resource change triggers & real `NewsDelivered` propagation when
+    //    previously recorded offstage consequences, disclosed outcomes, or epistemic updates
+    //    cross into a present actor's scene.
+    let mut news_seen_keys: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut news_triggers: Vec<OffstageTriggerKind> = Vec::new();
+    let mut push_news_trigger = |sender: String, recipient: String, detail: String, reliable: bool| {
+        let s = sender.trim();
+        let r = recipient.trim();
+        let d = detail.trim();
+        if r.is_empty() || d.is_empty() {
+            return;
+        }
+        let dedup_key = (
+            crate::domain::stage::canonical_news_evidence_key(d),
+            normalize_ontology_npc_key(r),
+        );
+        if news_seen_keys.insert(dedup_key) {
+            news_triggers.push(OffstageTriggerKind::NewsDelivered {
+                sender: if s.is_empty() {
+                    "scene_event".to_string()
+                } else {
+                    s.to_string()
+                },
+                recipient: r.to_string(),
+                detail: d.to_string(),
+                reliable,
+            });
+        }
+    };
+
     for curr_cmt in &current_state.commitments {
         let prev_cmt = previous_state
             .commitments
@@ -3786,9 +3817,155 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
                 summary: format!("{}（{}）", curr_cmt.title, curr_cmt.status.tag_zh()),
             });
         }
+        // If an actor newly became Informed / PartiallyInformed of a commitment on this node,
+        // propagate the exact disclosed `known_detail` via `NewsDelivered`.
+        for ep in &curr_cmt.epistemic {
+            if matches!(ep.level, TheaterAwarenessLevel::Unaware) {
+                continue;
+            }
+            let detail = ep.known_detail.trim();
+            if detail.is_empty() {
+                continue;
+            }
+            let was_already_informed = prev_cmt.is_some_and(|p| {
+                p.epistemic.iter().any(|pe| {
+                    pe.actor.trim().eq_ignore_ascii_case(ep.actor.trim())
+                        && !matches!(pe.level, TheaterAwarenessLevel::Unaware)
+                        && pe.known_detail.trim().eq_ignore_ascii_case(detail)
+                })
+            });
+            if !was_already_informed {
+                let sender = if !ep.source.trim().is_empty() {
+                    ep.source.trim().to_string()
+                } else {
+                    curr_cmt.title.trim().to_string()
+                };
+                push_news_trigger(
+                    sender,
+                    ep.actor.clone(),
+                    detail.to_string(),
+                    ep.level == TheaterAwarenessLevel::Known,
+                );
+            }
+        }
     }
 
+    // Emit `NewsDelivered` when previously recorded offstage observable messages/events
+    // (`offstage_evt:*` or newly arrived scene events) cross into a present actor's scene.
+    if !present_actor_ids.is_empty() {
+        let newly_present_targets: &[String] = if !reunion_actors.is_empty() {
+            &reunion_actors
+        } else {
+            &present_actor_ids
+        };
+        for ev in &current_state.scene.recent_events {
+            let summary = ev.summary.trim();
+            if summary.is_empty() {
+                continue;
+            }
+            let is_offstage_evt = ev.id.starts_with("offstage_evt:");
+            let is_new_evt = !previous_state.scene.recent_events.iter().any(|pe| {
+                (!ev.id.trim().is_empty() && pe.id == ev.id)
+                    || pe.summary.trim().eq_ignore_ascii_case(summary)
+            });
+            let matches_curr_loc = !curr_loc.is_empty()
+                && !ev.location_name.trim().is_empty()
+                && ev.location_name.trim().eq_ignore_ascii_case(curr_loc);
+            let crosses_into_scene = (is_offstage_evt && (matches_curr_loc || !reunion_actors.is_empty() || scene_entered))
+                || (is_new_evt && matches_curr_loc && !ev.participants.is_empty());
+            if !crosses_into_scene {
+                continue;
+            }
+            let sender = ev
+                .participants
+                .first()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if !ev.location_name.trim().is_empty() {
+                        ev.location_name.trim().to_string()
+                    } else {
+                        "offstage_news".to_string()
+                    }
+                });
+            let recipients: &[String] = if is_new_evt {
+                &present_actor_ids
+            } else {
+                newly_present_targets
+            };
+            for recipient in recipients {
+                push_news_trigger(sender.clone(), recipient.clone(), summary.to_string(), true);
+            }
+        }
+
+        // Propagate previously settled offstage `Outcome` agendas whose `disclosed_to` names
+        // a present actor (or `"all"` / `"public"`) when that actor enters/reunites in scene.
+        if !reunion_actors.is_empty() || scene_entered {
+            if let Some(journal_ref) = session.mind_journal.as_ref() {
+                let views =
+                    replay_mind_journal_for_path(journal_ref, &ancestor_node_ids, None, false);
+                for view in &views {
+                    for agenda in &view.agendas {
+                        if agenda.status != TheaterMindAgendaStatus::Outcome
+                            || agenda.disclosed_to.is_empty()
+                        {
+                            continue;
+                        }
+                        let detail = agenda
+                            .outcome_ref
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| agenda.intent.trim());
+                        if detail.is_empty() {
+                            continue;
+                        }
+                        let is_public = agenda.disclosed_to.iter().any(|d| {
+                            let low = d.trim().to_ascii_lowercase();
+                            matches!(low.as_str(), "all" | "public" | "everyone" | "公开" | "众人")
+                        });
+                        for actor_id in newly_present_targets {
+                            if actor_id == &agenda.owner_id {
+                                continue;
+                            }
+                            let actor_key = normalize_ontology_npc_key(actor_id);
+                            let targeted = is_public
+                                || agenda
+                                    .disclosed_to
+                                    .iter()
+                                    .any(|d| normalize_ontology_npc_key(d) == actor_key);
+                            if targeted {
+                                push_news_trigger(
+                                    agenda.owner_id.clone(),
+                                    actor_id.clone(),
+                                    detail.to_string(),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    triggers.extend(news_triggers);
     triggers.extend(options.extra_triggers.iter().cloned());
+
+    // 4. Collect extinguished obligation tags from Lean Phase 5B deterministic resource ledger
+    //    so settled/fulfilled obligations immediately cancel dependent offstage collection agendas.
+    let extinguished_obligation_tags: Vec<String> = session
+        .resource_ledger
+        .as_ref()
+        .and_then(|journal| {
+            crate::domain::stage::replay_resource_ledger_for_path(journal, &ancestor_node_ids).ok()
+        })
+        .map(|ledger_state| {
+            let (_rule_ids, agenda_tags) =
+                crate::domain::stage::collect_extinguished_rule_and_agenda_ids(&ledger_state);
+            agenda_tags
+        })
+        .unwrap_or_default();
 
     let ctx = OffstageEvaluationContext {
         node_id: node_id.to_string(),
@@ -3798,6 +3975,7 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
         present_actor_ids,
         player_present,
         interrupted_agenda_ids: options.interrupted_agenda_ids.clone(),
+        extinguished_obligation_tags,
     };
 
     let report = {

@@ -1106,7 +1106,11 @@ const NATIVE_SPARKS_STRIP_RE =
  */
 export function extractTheaterNativeSparks(rawText: string): string[] {
   if (!rawText || !rawText.includes("<")) return [];
-  const blockMatch = rawText.match(NATIVE_SPARKS_BLOCK_RE);
+  // Strip paired & unclosed thinking/CoT blocks (`<think>`, `<think_nya>`, `<thought>`,
+  // `<reasoning>`, `<cot>`, etc.) BEFORE matching sparks blocks so CoT examples are never harvested.
+  const { prose: strippedText } = extractTheaterThinkingBlocks(rawText);
+  if (!strippedText || !strippedText.includes("<")) return [];
+  const blockMatch = strippedText.match(NATIVE_SPARKS_BLOCK_RE);
   if (blockMatch) {
     const inner = (blockMatch[2] ?? "").trim();
     if (inner) {
@@ -1164,7 +1168,7 @@ export function extractTheaterNativeSparks(rawText: string): string[] {
   }
 
   // Fallback for Ny-Gemini `<small> 1️⃣ ... 2️⃣ ... 3️⃣ ... 4️⃣ ... tips: ...</small>` choice blocks.
-  const smallMatch = rawText.match(
+  const smallMatch = strippedText.match(
     /<small\b[^>]*>([\s\S]*?1\uFE0F?\u20E3[\s\S]*?2\uFE0F?\u20E3[\s\S]*?)<\/small>/i,
   );
   if (smallMatch) {

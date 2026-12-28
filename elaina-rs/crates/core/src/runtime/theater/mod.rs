@@ -84,6 +84,7 @@ mod turn_engine;
 mod universal_state;
 mod visual_ops;
 mod workshop_ops;
+mod world_laws_ops;
 #[cfg(test)]
 mod tests;
 
@@ -328,6 +329,7 @@ impl TheaterManager {
                         card_consciousness_prefs: meta.card_consciousness_prefs,
                         card_universal_status_prefs: meta.card_universal_status_prefs,
                         card_world_inference_rules: meta.card_world_inference_rules,
+                        card_world_laws: meta.card_world_laws,
                         card_gallery_dirs: meta.card_gallery_dirs,
                         inject_typography_guide: meta.inject_typography_guide,
                         card_vars: meta.card_vars,
@@ -386,6 +388,7 @@ impl TheaterManager {
             card_consciousness_prefs: legacy.card_consciousness_prefs,
             card_universal_status_prefs: legacy.card_universal_status_prefs,
             card_world_inference_rules: legacy.card_world_inference_rules,
+            card_world_laws: legacy.card_world_laws,
             card_gallery_dirs: legacy.card_gallery_dirs,
             inject_typography_guide: legacy.inject_typography_guide,
             card_vars: legacy.card_vars,
@@ -2432,6 +2435,7 @@ impl TheaterManager {
             "cardConsciousnessPrefs": &catalog.card_consciousness_prefs,
             "cardUniversalStatusPrefs": &catalog.card_universal_status_prefs,
             "cardWorldInferenceRules": &catalog.card_world_inference_rules,
+            "cardWorldLaws": &catalog.card_world_laws,
             "injectTypographyGuide": catalog.inject_typography_guide,
             "subscriptions": catalog.subscriptions,
             "activeAudioSurface": self.audio_lease.active_surface(),
@@ -3193,6 +3197,7 @@ impl TheaterManager {
             catalog.card_consciousness_prefs.remove(card_id);
             catalog.card_universal_status_prefs.remove(card_id);
             catalog.card_world_inference_rules.remove(card_id);
+            catalog.card_world_laws.remove(card_id);
             catalog.card_gallery_dirs.remove(card_id);
             catalog.card_vars.remove(card_id);
             catalog.subscriptions.retain(|s| s.target_id != card_id);
@@ -3365,6 +3370,155 @@ impl TheaterManager {
             "cardId": card_id,
             "rules": sanitized,
             "cardWorldInferenceRules": all_rules,
+        }))
+    }
+
+    pub(super) fn get_cached_card_world_laws(
+        &self,
+        card_id: &str,
+    ) -> Vec<crate::domain::stage::WorldLawItem> {
+        let catalog = self.lock_catalog();
+        catalog
+            .card_world_laws
+            .get(card_id)
+            .map(|cache| cache.laws.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn get_resource_ledger(&self, session_id: &str) -> Result<Value> {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Err(AppError::Parse(
+                "theater_get_resource_ledger requires non-empty 'session_id'".into(),
+            ));
+        }
+        let mut catalog = self.lock_catalog();
+        let session = catalog
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+        let ancestor_ids: Vec<String> = session
+            .path_node_refs(session.active_leaf_id.as_deref())
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
+        let summary = match session.resource_ledger.as_ref() {
+            Some(journal) => {
+                crate::domain::stage::build_resource_ledger_summary(journal, &ancestor_ids)
+            }
+            None => crate::domain::stage::build_resource_ledger_summary(
+                &crate::domain::stage::TheaterResourceLedgerJournal::default(),
+                &ancestor_ids,
+            ),
+        };
+        Ok(json!({
+            "sessionId": session_id,
+            "summary": summary,
+        }))
+    }
+
+    pub fn apply_ledger_op(
+        &self,
+        session_id: &str,
+        receipt_id: String,
+        op: crate::domain::stage::LedgerOp,
+        note: String,
+    ) -> Result<Value> {
+        use std::collections::HashSet;
+        use crate::domain::stage::{
+            build_resource_ledger_summary, replay_resource_ledger_for_path,
+            validate_and_append_ledger_entry, LedgerEntry, TheaterResourceLedgerJournal,
+        };
+
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Err(AppError::Parse(
+                "theater_apply_ledger_op requires non-empty 'session_id'".into(),
+            ));
+        }
+        let receipt_id = receipt_id.trim().to_string();
+        if receipt_id.is_empty() {
+            return Err(AppError::Parse(
+                "theater_apply_ledger_op requires non-empty 'receipt_id'".into(),
+            ));
+        }
+
+        let mut catalog = self.lock_catalog();
+        let outcome = catalog
+            .sessions
+            .mutate_if_changed(session_id, |session| {
+                session.ensure_story_tree();
+                let path_nodes = session.path_node_refs(session.active_leaf_id.as_deref());
+                let mut ancestor_ids: Vec<String> =
+                    path_nodes.iter().map(|n| n.id.clone()).collect();
+                let leaf_node_id = path_nodes
+                    .last()
+                    .map(|n| n.id.clone())
+                    .or_else(|| session.active_leaf_id.clone())
+                    .unwrap_or_else(|| "__root__".to_string());
+                let leaf_revision = path_nodes.last().map(|n| n.content_revision).unwrap_or(0);
+                if ancestor_ids.is_empty() {
+                    ancestor_ids.push(leaf_node_id.clone());
+                }
+
+                let mut candidate: TheaterResourceLedgerJournal =
+                    session.resource_ledger.clone().unwrap_or_default();
+                let prev_closed_ids: HashSet<String> =
+                    replay_resource_ledger_for_path(&candidate, &ancestor_ids)
+                        .map(|st| {
+                            st.obligations
+                                .into_iter()
+                                .filter(|ob| ob.status.is_closed())
+                                .map(|ob| ob.id.trim().to_ascii_lowercase())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                let entry = LedgerEntry {
+                    receipt_id: receipt_id.clone(),
+                    node_id: leaf_node_id.clone(),
+                    node_revision: leaf_revision,
+                    created_at: Utc::now().timestamp().max(0) as u64,
+                    op: op.clone(),
+                    note: note.clone(),
+                };
+
+                match validate_and_append_ledger_entry(&mut candidate, &ancestor_ids, entry) {
+                    Ok((next_state, applied_new)) => {
+                        if applied_new {
+                            session.resource_ledger = Some(candidate.clone());
+                            let newly_closed_obligation = next_state.obligations.iter().any(|ob| {
+                                ob.status.is_closed()
+                                    && !prev_closed_ids
+                                        .contains(&ob.id.trim().to_ascii_lowercase())
+                            });
+                            if newly_closed_obligation && session.mind_journal.is_some() {
+                                let _ = universal_state::evaluate_offstage_agendas_on_turn_commit(
+                                    session,
+                                    &leaf_node_id,
+                                );
+                            }
+                            session.updated_at = Utc::now().to_rfc3339();
+                        }
+                        let summary = build_resource_ledger_summary(&candidate, &ancestor_ids);
+                        (applied_new, Ok((applied_new, summary, session.clone())))
+                    }
+                    Err(err_msg) => (false, Err(AppError::Parse(err_msg))),
+                }
+            })
+            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+
+        let (changed, op_res) = outcome;
+        let (applied_new, summary, updated_session) = op_res?;
+        if changed {
+            self.save_single_session(&mut catalog, session_id)?;
+        }
+        drop(catalog);
+        Ok(json!({
+            "sessionId": session_id,
+            "appliedNew": applied_new,
+            "summary": summary,
+            "session": serialize_session_for_ipc(&updated_session)?,
         }))
     }
 
@@ -3623,6 +3777,7 @@ impl TheaterManager {
             persona_analyzer_config: inherited_persona_analyzer_config,
             branch_persona_dossiers: BTreeMap::new(),
             mind_journal: None,
+            resource_ledger: None,
             universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
             branch_universal_states: BTreeMap::new(),
             world_inference_enabled: false,
