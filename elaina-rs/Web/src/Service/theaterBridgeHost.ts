@@ -70,6 +70,7 @@ const ALLOWED_SANDBOX_HOST_ACTIONS: Record<ExtendedSandboxToHostMessage["type"],
   elaina_session_injected_styles: true,
   elaina_session_hydrate_response: true,
   elaina_session_hydration_capability: true,
+  elaina_session_overlay_state: true,
 };
 
 const ALLOWED_SANDBOX_RPC_METHODS: Record<ExtendedSandboxRpcMethod, true> = {

@@ -87,6 +87,14 @@ function createTsLoader() {
     "utf8",
   );
 
+  const stubReactDom = join(tempDir, "__stub_react_dom.mjs");
+  writeFileSync(
+    stubReactDom,
+    `export function createPortal(children) { return children ?? null; }\n` +
+      `export default { createPortal };\n`,
+    "utf8",
+  );
+
   function resolveLocalTs(fromDir, spec) {
     const base = resolve(fromDir, spec);
     const candidates = [
@@ -131,6 +139,10 @@ function createTsLoader() {
       (full, prefix, quote, spec) => {
         if (spec === "react") {
           const relStub = relative(outDir, stubReact).replace(/\\/g, "/");
+          return `${prefix}${quote}${relStub.startsWith(".") ? relStub : `./${relStub}`}${quote}`;
+        }
+        if (spec === "react-dom") {
+          const relStub = relative(outDir, stubReactDom).replace(/\\/g, "/");
           return `${prefix}${quote}${relStub.startsWith(".") ? relStub : `./${relStub}`}${quote}`;
         }
         if (spec === "@tauri-apps/api/core") {

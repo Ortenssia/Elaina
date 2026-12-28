@@ -30,6 +30,7 @@ import {
   type SandboxLocalGalleryMap,
   type SandboxSeedContext,
   type SandboxSessionHydrationCapability,
+  type SandboxSessionOverlayState,
 } from "../../Sandbox/types";
 import {
   resolveSmartThemeTokens,
@@ -82,6 +83,8 @@ export interface TheaterHtmlWidgetProps {
   lazyMount?: boolean;
   enablePromptReadyHook?: boolean;
   isSessionScriptHost?: boolean;
+  /** Fill parent container at 100% width & height (used by floating viewport session script overlays). */
+  viewportOverlayMode?: boolean;
   onDiagnosticsChange?: (diagnostics: SandboxDiagnosticsSnapshot) => void;
   onUpdateStatData?: (statData: Record<string, unknown>, merge: boolean) => void;
   onSetMessage?: (messageId: number, message: string, swipeId?: number) => void;
@@ -98,10 +101,11 @@ export interface TheaterHtmlWidgetProps {
   onPresetUpdated?: (preset: TheaterPreset) => void;
   onCardUpdated?: (card: TheaterCharacterCard) => void;
   onGlobalRegexUpdated?: (regexes: TheaterRegexScript[]) => void;
-  onTriggerContinue?: () => void;
+  onTriggerContinue?: (overrideSession?: TheaterSession) => void;
   onContentBoundsChange?: (bounds: { contentInsetRight: number }) => void;
   onSessionInjectedStylesChange?: (styles: string[]) => void;
   onSessionHydrationCapabilityChange?: (cap: SandboxSessionHydrationCapability) => void;
+  onSessionOverlayStateChange?: (overlay: SandboxSessionOverlayState) => void;
   onSessionFragmentHydratorReady?: (
     hydrator:
       | ((fragments: Record<string, string>, messageId?: number) => Promise<Record<string, string>>)
@@ -333,6 +337,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   lazyMount = false,
   enablePromptReadyHook = false,
   isSessionScriptHost = false,
+  viewportOverlayMode = false,
   onDiagnosticsChange,
   onUpdateStatData,
   onSetMessage,
@@ -353,6 +358,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   onContentBoundsChange,
   onSessionInjectedStylesChange,
   onSessionHydrationCapabilityChange,
+  onSessionOverlayStateChange,
   onSessionFragmentHydratorReady,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -484,6 +490,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   const lastContentInsetRightRef = useRef<number | null>(null);
   const lastSessionStylesSigRef = useRef<string>("");
   const lastHydrationCapSigRef = useRef<string>("");
+  const lastOverlayStateSigRef = useRef<string>("");
   const callbacksRef = useRef({
     onDiagnosticsChange,
     onUpdateStatData,
@@ -505,6 +512,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onContentBoundsChange,
     onSessionInjectedStylesChange,
     onSessionHydrationCapabilityChange,
+    onSessionOverlayStateChange,
     onSessionFragmentHydratorReady,
   });
   callbacksRef.current = {
@@ -528,6 +536,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onContentBoundsChange,
     onSessionInjectedStylesChange,
     onSessionHydrationCapabilityChange,
+    onSessionOverlayStateChange,
     onSessionFragmentHydratorReady,
   };
 
@@ -896,6 +905,25 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           setWidgetPromptInjections(targetSid, widgetKey, msg.injections ?? fallbackPrompts ?? []);
           break;
         }
+        case "elaina_session_overlay_state": {
+          if (isSessionScriptHostRef.current && msg.overlay) {
+            const ov = msg.overlay;
+            const rects = Array.isArray(ov.rects) ? ov.rects : [];
+            const sig = `${ov.hasVisibleUi ? 1 : 0}:${ov.fullViewport ? 1 : 0}:${ov.dragging ? 1 : 0}:${rects
+              .map((r) => `${r.left},${r.top},${r.right},${r.bottom}`)
+              .join(";")}`;
+            if (sig !== lastOverlayStateSigRef.current) {
+              lastOverlayStateSigRef.current = sig;
+              callbacksRef.current.onSessionOverlayStateChange?.({
+                hasVisibleUi: Boolean(ov.hasVisibleUi),
+                fullViewport: Boolean(ov.fullViewport),
+                dragging: Boolean(ov.dragging),
+                rects,
+              });
+            }
+          }
+          break;
+        }
         case "elaina_sandbox_custom_event": {
           if (msg.eventName === "__elaina_sandbox_pointerdown") {
             window.dispatchEvent(new CustomEvent("elaina:theater-dismiss-contextmenu"));
@@ -1149,7 +1177,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
               if (effects.queuedSends && effects.queuedSends.length > 0) {
                 cbs.onSendText?.(effects.queuedSends.join("\n\n"));
               } else if (effects.triggerRequested) {
-                cbs.onTriggerContinue?.();
+                cbs.onTriggerContinue?.(effects.session);
               }
               postToSandbox({
                 channel: SANDBOX_CHANNEL,
@@ -1224,6 +1252,15 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             hasDomObserver: false,
             hasRenderListener: false,
             injectedStyleCount: 0,
+          });
+        }
+        if (lastOverlayStateSigRef.current !== "") {
+          lastOverlayStateSigRef.current = "";
+          callbacksRef.current.onSessionOverlayStateChange?.({
+            hasVisibleUi: false,
+            fullViewport: false,
+            dragging: false,
+            rects: [],
           });
         }
       }
@@ -1420,12 +1457,21 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     return () => window.clearTimeout(timerId);
   }, [isSoftEmptyFuse, instanceId]);
 
+  const effectiveCircuitBreakerReason = isSessionScriptHost ? null : circuitBreakerReason;
   const shouldRenderLiveIframe =
-    isVisibleToMount && (!circuitBreakerReason || (isSoftEmptyFuse && !emptyFuseProbeExpired));
+    isVisibleToMount &&
+    (!effectiveCircuitBreakerReason || (isSoftEmptyFuse && !emptyFuseProbeExpired));
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-full overflow-x-auto overflow-y-hidden">
-      {circuitBreakerReason && (
+    <div
+      ref={containerRef}
+      className={
+        viewportOverlayMode
+          ? "relative h-full w-full overflow-hidden"
+          : "relative w-full max-w-full overflow-x-auto overflow-y-hidden"
+      }
+    >
+      {effectiveCircuitBreakerReason && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="rounded-[10px] border border-[#C69A6B]/75 bg-[#FAF2E4]/95 px-3.5 py-3 text-[12px] leading-relaxed text-[#523922] shadow-[0_2px_10px_rgba(72,54,34,0.07)]"
@@ -1480,11 +1526,13 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       {shouldRenderLiveIframe ? (
         <div
           className={
-            circuitBreakerReason
+            effectiveCircuitBreakerReason
               ? "pointer-events-none absolute inset-x-0 top-0 -z-10 overflow-hidden opacity-0"
-              : "relative w-full"
+              : viewportOverlayMode
+                ? "relative h-full w-full"
+                : "relative w-full"
           }
-          aria-hidden={circuitBreakerReason ? true : undefined}
+          aria-hidden={effectiveCircuitBreakerReason ? true : undefined}
         >
           <iframe
             key={instanceId}
@@ -1495,15 +1543,15 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             sandbox={sandboxEnv.isIsolatedOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
             src={hostUrl}
             style={{
-              height: `${frameHeight}px`,
+              height: viewportOverlayMode ? "100%" : `${frameHeight}px`,
               colorScheme: themeHandshakeDone
                 ? resolveSmartThemeTokens(seed.stageTheme, seed.cardAccent).colorScheme
                 : "light",
             }}
             data-sandbox-theme-ready={themeHandshakeDone ? "1" : "0"}
-            className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
+            className={`block w-full border-0 bg-transparent overflow-hidden ${viewportOverlayMode ? "h-full" : ""} ${className}`}
           />
-          {!circuitBreakerReason && !scriptsReady && !isSessionScriptHost && (
+          {!effectiveCircuitBreakerReason && !scriptsReady && !isSessionScriptHost && (
             <div
               aria-hidden="true"
               data-elaina-sandbox-loading="1"
@@ -1541,8 +1589,9 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           <span>滚动至此处自动挂载「{widget.name}」……</span>
         </div>
       ) : null}
-      {((!circuitBreakerReason && (diagIssueCount > 0 || sandboxEnv.status === "degraded")) ||
-        (circuitBreakerReason && diagExpanded && diagnostics)) && (
+      {!isSessionScriptHost &&
+        ((!effectiveCircuitBreakerReason && (diagIssueCount > 0 || sandboxEnv.status === "degraded")) ||
+          (effectiveCircuitBreakerReason && diagExpanded && diagnostics)) && (
         <div
           className={`mt-1 rounded-md border px-2.5 py-1 text-[11px] font-sans ${
             isModernDiagSurface

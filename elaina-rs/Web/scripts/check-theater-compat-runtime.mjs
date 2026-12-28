@@ -4920,6 +4920,11 @@ async function runPlaywrightSandboxChecks() {
         "utf8",
       );
       writeFileSync(
+        join(scenarioQTempDir, "react-dom.mjs"),
+        "export const createPortal = (children) => children ?? null; export default { createPortal };\n",
+        "utf8",
+      );
+      writeFileSync(
         join(scenarioQTempDir, "theaterBridgeHost.mjs"),
         "export function broadcastTheaterHostEvent() {}\nexport function subscribeTheaterHostEvents() { return () => {}; }\n",
         "utf8",
@@ -4946,6 +4951,7 @@ async function runPlaywrightSandboxChecks() {
       ).outputText;
       sessionHostCode = sessionHostCode
         .replaceAll('from "react"', 'from "./react.mjs"')
+        .replaceAll('from "react-dom"', 'from "./react-dom.mjs"')
         .replaceAll('from "../../Service/theaterBridgeHost"', 'from "./theaterBridgeHost.mjs"')
         .replaceAll('from "./TheaterHtmlWidget"', 'from "./TheaterHtmlWidget.mjs"');
       writeFileSync(join(scenarioQTempDir, "TheaterSessionScriptHost.mjs"), sessionHostCode, "utf8");

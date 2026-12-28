@@ -146,6 +146,20 @@ export interface SandboxSessionHydrationCapability {
   injectedStyleCount: number;
 }
 
+export interface SandboxOverlayRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface SandboxSessionOverlayState {
+  hasVisibleUi: boolean;
+  fullViewport: boolean;
+  dragging?: boolean;
+  rects: SandboxOverlayRect[];
+}
+
 export interface SandboxHealthReport {
   phase: "early" | "settled";
   textLen: number;
@@ -379,4 +393,10 @@ export type SandboxToHostMessage =
       instanceId: string;
       type: "elaina_session_hydration_capability";
       capability: SandboxSessionHydrationCapability;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_session_overlay_state";
+      overlay: SandboxSessionOverlayState;
     };

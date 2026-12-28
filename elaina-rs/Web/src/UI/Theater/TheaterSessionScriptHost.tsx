@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   TheaterCharacterCard,
   TheaterPreset,
@@ -11,6 +12,7 @@ import type {
   SandboxDiagnosticsSnapshot,
   SandboxSeedContext,
   SandboxSessionHydrationCapability,
+  SandboxSessionOverlayState,
 } from "../../Sandbox/types";
 import {
   broadcastTheaterHostEvent,
@@ -57,7 +59,48 @@ interface TheaterSessionScriptHostProps {
   onPresetUpdated?: (preset: TheaterPreset) => void;
   onCardUpdated?: (card: TheaterCharacterCard) => void;
   onGlobalRegexUpdated?: (regexes: TheaterRegexScript[]) => void;
-  onTriggerContinue?: () => void;
+  onTriggerContinue?: (overrideSession?: TheaterSession) => void;
+}
+
+const EMPTY_SESSION_OVERLAY_STATE: SandboxSessionOverlayState = {
+  hasVisibleUi: false,
+  fullViewport: false,
+  dragging: false,
+  rects: [],
+};
+
+/**
+ * Builds a CSS `clip-path` matching only the visible floating rectangles inside a viewport-sized
+ * session script host iframe so every transparent pixel outside the floating widgets/orbs passes
+ * mouse clicks, wheel scrolling, and text selection directly through to the Theater stage below.
+ */
+export function buildSessionOverlayClipPath(
+  overlay: SandboxSessionOverlayState,
+  viewportWidth: number,
+  viewportHeight: number,
+): string {
+  if (!overlay.hasVisibleUi) return "inset(100%)";
+  if (overlay.fullViewport || overlay.dragging) return "none";
+  const rects = overlay.rects ?? [];
+  if (rects.length === 0) return "inset(100%)";
+  const vw = Math.max(1, Math.round(viewportWidth));
+  const vh = Math.max(1, Math.round(viewportHeight));
+  if (rects.length === 1) {
+    const r = rects[0];
+    const left = Math.max(0, Math.min(vw, Math.floor(r.left)));
+    const top = Math.max(0, Math.min(vh, Math.floor(r.top)));
+    const right = Math.max(left, Math.min(vw, Math.ceil(r.right)));
+    const bottom = Math.max(top, Math.min(vh, Math.ceil(r.bottom)));
+    return `inset(${top}px ${Math.max(0, vw - right)}px ${Math.max(0, vh - bottom)}px ${left}px round 16px)`;
+  }
+  const segments = rects.map((r) => {
+    const left = Math.max(0, Math.min(vw, Math.floor(r.left)));
+    const top = Math.max(0, Math.min(vh, Math.floor(r.top)));
+    const right = Math.max(left, Math.min(vw, Math.ceil(r.right)));
+    const bottom = Math.max(top, Math.min(vh, Math.ceil(r.bottom)));
+    return `M ${left},${top} H ${right} V ${bottom} H ${left} Z`;
+  });
+  return `path(evenodd, "${segments.join(" ")}")`;
 }
 
 function convertNamedImportSpecifiers(specBlock: string): string {
@@ -1145,6 +1188,22 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
     const [hostDiagnostics, setHostDiagnostics] = useState<SandboxDiagnosticsSnapshot | null>(null);
     const [diagDetailsOpen, setDiagDetailsOpen] = useState(false);
     const [diagDismissed, setDiagDismissed] = useState(false);
+    const [overlayState, setOverlayState] = useState<SandboxSessionOverlayState>(
+      EMPTY_SESSION_OVERLAY_STATE,
+    );
+    const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => ({
+      w: typeof window !== "undefined" ? window.innerWidth : 1280,
+      h: typeof window !== "undefined" ? window.innerHeight : 800,
+    }));
+
+    useEffect(() => {
+      if (typeof window === "undefined") return;
+      const syncViewport = () => {
+        setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+      };
+      window.addEventListener("resize", syncViewport);
+      return () => window.removeEventListener("resize", syncViewport);
+    }, []);
 
     const enabledScriptsKey = useMemo(
       () => enabledScripts.map((s) => `${s.id}:${fastScriptHash(s.content)}`).join("|"),
@@ -1176,6 +1235,7 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
       setHostDiagnostics(null);
       setDiagDetailsOpen(false);
       setDiagDismissed(false);
+      setOverlayState(EMPTY_SESSION_OVERLAY_STATE);
     }, [sessionId, enabledScriptsKey]);
 
     useEffect(() => {
@@ -1295,114 +1355,166 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
 
     const hostScriptErrors = hostDiagnostics?.scriptErrors ?? [];
     const showDiagPill = !diagDismissed && hostScriptErrors.length > 0;
+    const overlayActive = !panelExpanded && overlayState.hasVisibleUi;
+    const overlayClipPath = useMemo(
+      () =>
+        panelExpanded
+          ? "none"
+          : buildSessionOverlayClipPath(overlayState, viewportSize.w, viewportSize.h),
+      [panelExpanded, overlayState, viewportSize.w, viewportSize.h],
+    );
+
+    const persistentHostOverlay =
+      hostWidget && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              data-testid="theater-session-script-overlay"
+              data-overlay-active={panelExpanded || overlayActive ? "1" : "0"}
+              className={
+                panelExpanded
+                  ? "fixed right-4 bottom-16 z-[38] flex h-[min(640px,calc(100vh-120px))] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[#C8B289] bg-[#FBF7EE]/96 shadow-[0_18px_46px_rgba(32,22,12,0.28)] backdrop-blur-md"
+                  : "fixed inset-0 z-[36]"
+              }
+              style={
+                panelExpanded
+                  ? undefined
+                  : {
+                      opacity: overlayActive ? 1 : 0,
+                      pointerEvents: overlayActive ? "auto" : "none",
+                      clipPath: overlayClipPath,
+                      WebkitClipPath: overlayClipPath,
+                    }
+              }
+            >
+              {panelExpanded && (
+                <div className="flex shrink-0 items-center justify-between border-b border-[#D8C29B]/80 bg-[#F6EFE0]/95 px-3 py-1.5 text-[11.5px] font-medium text-[#4D3B28]">
+                  <span>⚙ 会话脚本视口（{enabledScripts.length} 项）</span>
+                  <button
+                    type="button"
+                    onClick={() => setPanelExpanded(false)}
+                    className="rounded px-1.5 py-0.5 text-[11px] text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
+                  >
+                    收起 ✕
+                  </button>
+                </div>
+              )}
+              <div className={panelExpanded ? "min-h-0 flex-1 w-full" : "h-full w-full"}>
+                <TheaterHtmlWidget
+                  sessionId={sessionId}
+                  widget={hostWidget}
+                  seed={seed}
+                  enablePromptReadyHook
+                  isSessionScriptHost
+                  viewportOverlayMode
+                  onSessionInjectedStylesChange={handleSessionInjectedStylesChange}
+                  onSessionHydrationCapabilityChange={handleSessionHydrationCapabilityChange}
+                  onSessionOverlayStateChange={setOverlayState}
+                  onSessionFragmentHydratorReady={handleSessionFragmentHydratorReady}
+                  onDiagnosticsChange={setHostDiagnostics}
+                  minHeight={1}
+                  maxHeight={2000}
+                  onUpdateStatData={onUpdateStatData}
+                  onSetMessage={onSetMessage}
+                  onCreateMessages={onCreateMessages}
+                  onSendText={onSendText}
+                  onSetInput={onSetInput}
+                  onNotice={onNotice}
+                  onSessionUpdated={onSessionUpdated}
+                  onWorldbooksUpdated={onWorldbooksUpdated}
+                  onGlobalVarsUpdated={onGlobalVarsUpdated}
+                  onPresetUpdated={onPresetUpdated}
+                  onCardUpdated={onCardUpdated}
+                  onGlobalRegexUpdated={onGlobalRegexUpdated}
+                  onTriggerContinue={onTriggerContinue}
+                />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null;
 
     if (!hostWidget && !showDiagPill && (hideInlineBar || visibleButtons.length === 0)) return null;
 
     return (
-      <div className={hideInlineBar && !panelExpanded && !showDiagPill ? "" : "mb-2.5"}>
-        {!hideInlineBar && visibleButtons.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#D4C09B]/75 bg-[#FBF6EB]/85 px-2.5 py-1.5 text-[11px]">
-            <span className="text-[10.5px] font-medium text-[#7A5E36]">
-              ⚙ 卡内脚本快捷栏 ({Math.max(enabledScripts.length, visibleButtons.length)})
-            </span>
-            {visibleButtons.map((btn) => (
-              <button
-                key={`${btn.scriptId}:${btn.buttonName}`}
-                type="button"
-                onClick={() => {
-                  const payload = {
-                    scriptId: btn.scriptId,
-                    button: btn.buttonName,
-                  };
-                  broadcastTheaterHostEvent(btn.buttonName, payload, undefined, {
-                    sessionId,
-                  });
-                  broadcastTheaterHostEvent(`button_clicked_${btn.buttonName}`, payload, undefined, {
-                    sessionId,
-                  });
-                }}
-                className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF8] px-2 py-0.5 text-[10.5px] font-medium text-[#4D3B28] hover:border-[#38487E] hover:text-[#2F3D6E] cursor-pointer transition-colors"
-                title={`触发脚本「${btn.scriptName}」按钮：${btn.buttonName}`}
-              >
-                {btn.buttonName}
-              </button>
-            ))}
-            {hostWidget && (
-              <button
-                type="button"
-                onClick={() => setPanelExpanded((v) => !v)}
-                className="ml-auto text-[10px] text-[#85725C] hover:text-[#3B2E24] cursor-pointer"
-              >
-                {panelExpanded ? "隐藏脚本视口 ▴" : "展开脚本视口 ▾"}
-              </button>
-            )}
-          </div>
-        )}
-        {showDiagPill && (
-          <div className="mb-1.5 rounded-md border border-[#D4B68C]/80 bg-[#FAF2E2]/95 px-2.5 py-1 text-[11px] text-[#6E3822]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span aria-hidden="true">▲</span>
-                <span className="truncate font-medium">
-                  会话脚本运行异常（{hostScriptErrors.length} 项）
+      <>
+        {((!hideInlineBar && visibleButtons.length > 0) || showDiagPill) && (
+          <div className="mb-2.5">
+            {!hideInlineBar && visibleButtons.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#D4C09B]/75 bg-[#FBF6EB]/85 px-2.5 py-1.5 text-[11px]">
+                <span className="text-[10.5px] font-medium text-[#7A5E36]">
+                  ⚙ 卡内脚本快捷栏 ({Math.max(enabledScripts.length, visibleButtons.length)})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setDiagDetailsOpen((v) => !v)}
-                  className="shrink-0 text-[#7A2A34] hover:underline cursor-pointer"
-                >
-                  {diagDetailsOpen ? "收起 ▴" : "详情 ▾"}
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDiagDismissed(true)}
-                className="shrink-0 text-[10px] text-[#85725C] hover:text-[#3B2E24] cursor-pointer"
-                title="暂时隐藏此异常提示"
-              >
-                忽略
-              </button>
-            </div>
-            {diagDetailsOpen && (
-              <div className="mt-1 space-y-0.5 border-t border-[#E4D1B1]/80 pt-1 font-mono text-[10px] leading-[1.45] break-all select-text">
-                {hostScriptErrors.map((err, idx) => (
-                  <div key={idx}>{err}</div>
+                {visibleButtons.map((btn) => (
+                  <button
+                    key={`${btn.scriptId}:${btn.buttonName}`}
+                    type="button"
+                    onClick={() => {
+                      const payload = {
+                        scriptId: btn.scriptId,
+                        button: btn.buttonName,
+                      };
+                      broadcastTheaterHostEvent(btn.buttonName, payload, undefined, {
+                        sessionId,
+                      });
+                      broadcastTheaterHostEvent(`button_clicked_${btn.buttonName}`, payload, undefined, {
+                        sessionId,
+                      });
+                    }}
+                    className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF8] px-2 py-0.5 text-[10.5px] font-medium text-[#4D3B28] hover:border-[#38487E] hover:text-[#2F3D6E] cursor-pointer transition-colors"
+                    title={`触发脚本「${btn.scriptName}」按钮：${btn.buttonName}`}
+                  >
+                    {btn.buttonName}
+                  </button>
                 ))}
+                {hostWidget && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelExpanded((v) => !v)}
+                    className="ml-auto text-[10px] text-[#85725C] hover:text-[#3B2E24] cursor-pointer"
+                  >
+                    {panelExpanded ? "隐藏脚本视口 ▴" : "展开脚本视口 ▾"}
+                  </button>
+                )}
+              </div>
+            )}
+            {showDiagPill && (
+              <div className="mb-1.5 rounded-md border border-[#D4B68C]/80 bg-[#FAF2E2]/95 px-2.5 py-1 text-[11px] text-[#6E3822]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span aria-hidden="true">▲</span>
+                    <span className="truncate font-medium">
+                      会话脚本运行异常（{hostScriptErrors.length} 项）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDiagDetailsOpen((v) => !v)}
+                      className="shrink-0 text-[#7A2A34] hover:underline cursor-pointer"
+                    >
+                      {diagDetailsOpen ? "收起 ▴" : "详情 ▾"}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDiagDismissed(true)}
+                    className="shrink-0 text-[10px] text-[#85725C] hover:text-[#3B2E24] cursor-pointer"
+                    title="暂时隐藏此异常提示"
+                  >
+                    忽略
+                  </button>
+                </div>
+                {diagDetailsOpen && (
+                  <div className="mt-1 space-y-0.5 border-t border-[#E4D1B1]/80 pt-1 font-mono text-[10px] leading-[1.45] break-all select-text">
+                    {hostScriptErrors.map((err, idx) => (
+                      <div key={idx}>{err}</div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
-        {hostWidget && (
-          <div className={panelExpanded ? "block" : "h-0 overflow-hidden opacity-0 pointer-events-none"}>
-            <TheaterHtmlWidget
-              sessionId={sessionId}
-              widget={hostWidget}
-              seed={seed}
-              enablePromptReadyHook
-              isSessionScriptHost
-              onSessionInjectedStylesChange={handleSessionInjectedStylesChange}
-              onSessionHydrationCapabilityChange={handleSessionHydrationCapabilityChange}
-              onSessionFragmentHydratorReady={handleSessionFragmentHydratorReady}
-              onDiagnosticsChange={setHostDiagnostics}
-              minHeight={panelExpanded ? 120 : 1}
-              maxHeight={panelExpanded ? 1200 : 1}
-              onUpdateStatData={onUpdateStatData}
-              onSetMessage={onSetMessage}
-              onCreateMessages={onCreateMessages}
-              onSendText={onSendText}
-              onSetInput={onSetInput}
-              onNotice={onNotice}
-              onSessionUpdated={onSessionUpdated}
-              onWorldbooksUpdated={onWorldbooksUpdated}
-              onGlobalVarsUpdated={onGlobalVarsUpdated}
-              onPresetUpdated={onPresetUpdated}
-              onCardUpdated={onCardUpdated}
-              onGlobalRegexUpdated={onGlobalRegexUpdated}
-              onTriggerContinue={onTriggerContinue}
-            />
-          </div>
-        )}
-      </div>
+        {persistentHostOverlay}
+      </>
     );
   },
 );

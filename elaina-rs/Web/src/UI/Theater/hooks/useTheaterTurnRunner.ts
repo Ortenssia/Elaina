@@ -132,7 +132,7 @@ function resolveStoryNodeById(
   return nodes.find((n) => n.id === nodeId) ?? null;
 }
 
-function resolveActiveLeafStoryNode(
+export function resolveActiveLeafStoryNode(
   session: TheaterSession | null | undefined,
 ): TheaterStoryNode | null {
   if (!session) return null;
@@ -1521,6 +1521,7 @@ export function useTheaterTurnRunner({
       if (!targetSession || !targetStoryNode || sendingRef.current || sending) return;
       const targetSessionId = targetSession.id;
       const armedGuide = guidedNote.trim();
+      const isOrphanUserLeaf = (targetStoryNode.stageTurn.beats?.length ?? 0) === 0;
       theaterFoley.playClick("soft");
       turnCancelEpochRef.current += 1;
       turnAbortControllerRef.current = new AbortController();
@@ -1534,8 +1535,11 @@ export function useTheaterTurnRunner({
       setSpresetPhase("idle");
       activeStreamTurnIdRef.current = null;
       setThinkingExpanded(null);
+      if (isOrphanUserLeaf) {
+        setViewingPageIndex(null);
+      }
       setPendingUserPrompt(targetStoryNode.userInput ?? null);
-      setPendingNewPage(false);
+      setPendingNewPage(isOrphanUserLeaf);
       if (armedGuide) {
         setDirectorPopoverOpen(false);
         setGuidedNote("");
@@ -1543,12 +1547,19 @@ export function useTheaterTurnRunner({
       setSending(true);
       setEditingNodeId(null);
       broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
-      // Pre-seed streamingTurn with existing page content so the reader watches seamless append
-      theaterStreamStore.seedFromTurn(targetStoryNode.stageTurn, targetSessionId);
-      setStreamingTurn({
-        ...targetStoryNode.stageTurn,
-        beats: targetStoryNode.stageTurn.beats,
-      });
+      if (isOrphanUserLeaf) {
+        // Standalone user turn created by `createChatMessages([{role:'user'}])` + `/trigger`:
+        // start a clean fresh stream for the new page instead of seeding an empty stub turn.
+        theaterStreamStore.reset(targetSessionId);
+        setStreamingTurn(null);
+      } else {
+        // Pre-seed streamingTurn with existing page content so the reader watches seamless append
+        theaterStreamStore.seedFromTurn(targetStoryNode.stageTurn, targetSessionId);
+        setStreamingTurn({
+          ...targetStoryNode.stageTurn,
+          beats: targetStoryNode.stageTurn.beats,
+        });
+      }
       try {
         const res = await runTurnWithSPreset(
           "continue",
@@ -1616,11 +1627,15 @@ export function useTheaterTurnRunner({
         });
         if (activeSessionIdRef.current !== targetSessionId) return;
         setActiveSession(res.session);
+        if (isOrphanUserLeaf) {
+          setViewingPageIndex(null);
+          setBeatIndex(0);
+        }
         if (res.cancelled && res.partialSaved) {
           showNotice("已停笔中止（已保留新增续写内容）");
         } else if (res.streamWarning) {
           showNotice(`续写流式中断（已保留新增内容）：${res.streamWarning}`);
-        } else {
+        } else if (!isOrphanUserLeaf) {
           showNotice("已原地续写并补全本页手稿");
         }
       } catch (err) {
@@ -1662,6 +1677,7 @@ export function useTheaterTurnRunner({
       sending,
       sendingRef,
       setActiveSession,
+      setBeatIndex,
       setDirectorPopoverOpen,
       setSending,
       setSessions,
@@ -1669,6 +1685,7 @@ export function useTheaterTurnRunner({
       setStopping,
       setStreamingTurn,
       setThinkingExpanded,
+      setViewingPageIndex,
       showNotice,
       stoppingRef,
     ],

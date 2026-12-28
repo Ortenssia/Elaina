@@ -4997,6 +4997,109 @@ try {
     );
   }
 
+  // 59. Opening `/trigger` orphan-user routing & Floating Session-Script Overlay Host
+  {
+    const sessionHostSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterSessionScriptHost.tsx"),
+      "utf8",
+    );
+    const htmlWidgetSrc = readFileSync(theaterHtmlWidgetPath, "utf8");
+    const sandboxHostSrc = readFileSync(join(webRoot, "src", "Sandbox", "host.ts"), "utf8");
+    const turnRunnerSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterTurnRunner.ts"),
+      "utf8",
+    );
+
+    // 59a. Pure `buildSessionOverlayClipPath` runtime tests
+    const clipPathMatch = sessionHostSrc.match(
+      /export function buildSessionOverlayClipPath\([\s\S]*?\n\}/,
+    );
+    assert.ok(clipPathMatch, "buildSessionOverlayClipPath must be exported from TheaterSessionScriptHost.tsx");
+    const clipPathBundle = join(tempDir, "clipPathHelper.mjs");
+    const clipPathJs = ts.transpileModule(
+      `export type SandboxSessionOverlayState = { hasVisibleUi: boolean; fullViewport: boolean; dragging?: boolean; rects: Array<{ left: number; top: number; right: number; bottom: number }> };\n${clipPathMatch[0]}`,
+      {
+        compilerOptions: {
+          module: ts.ModuleKind.ES2022,
+          target: ts.ScriptTarget.ES2022,
+        },
+      },
+    ).outputText;
+    writeFileSync(clipPathBundle, clipPathJs, "utf8");
+    const { buildSessionOverlayClipPath } = await import(pathToFileURL(clipPathBundle).href);
+    assert.equal(
+      buildSessionOverlayClipPath({ hasVisibleUi: false, fullViewport: false, rects: [] }, 1440, 900),
+      "inset(100%)",
+      "Hidden overlay must clip out 100% of viewport",
+    );
+    assert.equal(
+      buildSessionOverlayClipPath({ hasVisibleUi: true, fullViewport: true, rects: [] }, 1440, 900),
+      "none",
+      "Full-viewport modal/backdrop overlay must clear clip-path",
+    );
+    assert.equal(
+      buildSessionOverlayClipPath(
+        { hasVisibleUi: true, fullViewport: false, dragging: true, rects: [{ left: 1360, top: 700, right: 1424, bottom: 764 }] },
+        1440,
+        900,
+      ),
+      "none",
+      "Active pointer drag must temporarily clear clip-path so floating orbs drag smoothly",
+    );
+    assert.equal(
+      buildSessionOverlayClipPath(
+        { hasVisibleUi: true, fullViewport: false, rects: [{ left: 1360, top: 700, right: 1424, bottom: 764 }] },
+        1440,
+        900,
+      ),
+      "inset(700px 16px 136px 1360px round 16px)",
+      "Single floating orb rect must generate tight inset(...) clip-path with pass-through outside",
+    );
+    assert.equal(
+      buildSessionOverlayClipPath(
+        {
+          hasVisibleUi: true,
+          fullViewport: false,
+          rects: [
+            { left: 16, top: 400, right: 52, bottom: 520 },
+            { left: 1360, top: 700, right: 1424, bottom: 764 },
+          ],
+        },
+        1440,
+        900,
+      ),
+      'path(evenodd, "M 16,400 H 52 V 520 H 16 Z M 1360,700 H 1424 V 764 H 1360 Z")',
+      "Multiple floating widgets must generate multi-rect path(evenodd, ...) clip-path",
+    );
+
+    // 59b. Wiring invariants for `/trigger` orphan-user targeting & floating overlay host
+    assert.match(
+      htmlWidgetSrc,
+      /effects\.triggerRequested[\s\S]*?cbs\.onTriggerContinue\?\.\(effects\.session\)/,
+      "TheaterHtmlWidget must forward effects.session into onTriggerContinue on /trigger",
+    );
+    assert.match(
+      windowSrc,
+      /handleWidgetTriggerContinueStable[\s\S]*?resolveActiveLeafStoryNode\(effectiveSession\)/,
+      "TheaterWindow must target the active leaf node (including orphan_user nodes) on widget /trigger",
+    );
+    assert.match(
+      turnRunnerSrc,
+      /const isOrphanUserLeaf = \(targetStoryNode\.stageTurn\.beats\?\.length \?\? 0\) === 0;[\s\S]*?setPendingNewPage\(isOrphanUserLeaf\)/,
+      "useTheaterTurnRunner must transition cleanly to a new streaming page when continuing an orphan_user leaf",
+    );
+    assert.match(
+      sandboxHostSrc,
+      /type:\s*"elaina_session_overlay_state"/,
+      "Sandbox/host.ts must emit elaina_session_overlay_state for floating session script UIs",
+    );
+    assert.match(
+      sessionHostSrc,
+      /createPortal\([\s\S]*?data-testid="theater-session-script-overlay"[\s\S]*?viewportOverlayMode/,
+      "TheaterSessionScriptHost must mount its persistent iframe in a document.body portal with viewportOverlayMode",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

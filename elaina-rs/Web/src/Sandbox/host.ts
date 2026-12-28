@@ -17,8 +17,10 @@ import {
 import type {
   HostToSandboxMessage,
   SandboxHealthReport,
+  SandboxOverlayRect,
   SandboxSeedContext,
   SandboxSessionHydrationCapability,
+  SandboxSessionOverlayState,
 } from "./types";
 import {
   detectRequiredVendors,
@@ -4217,6 +4219,12 @@ export function bootSandboxHost(): void {
   let sessionHasDomObserver = false;
   let sessionInjectedStyleCount = 0;
   let lastEmittedCapabilitySig = "";
+  let lastEmittedOverlaySig = "";
+  let sessionOverlayRafPending = false;
+  let sessionOverlayBootTimers: number[] = [];
+  let sessionOverlayPointerDown = false;
+  let sessionOverlayDragging = false;
+  let sessionOverlayPointerStart: { x: number; y: number } | null = null;
   const initialHostStyles = new WeakSet<HTMLStyleElement>();
   for (const st of Array.from(document.querySelectorAll<HTMLStyleElement>("style"))) {
     initialHostStyles.add(st);
@@ -4262,16 +4270,269 @@ export function bootSandboxHost(): void {
     scheduleReportHeight();
   });
   const onAnimOrTransitionEnd = (ev: Event) => {
-    if (isSessionScriptHostMode || teardownDone) return;
+    if (teardownDone) return;
     if (ev.target instanceof Node && isInsideHydrateStage(ev.target)) return;
+    if (isSessionScriptHostMode) {
+      scheduleSessionOverlayScan();
+      return;
+    }
     scheduleReportHeight();
   };
   document.addEventListener("animationend", onAnimOrTransitionEnd, true);
   document.addEventListener("transitionend", onAnimOrTransitionEnd, true);
-  window.addEventListener("resize", () => {
+  const onHostWindowResize = () => {
+    if (teardownDone) return;
+    if (isSessionScriptHostMode) {
+      scheduleSessionOverlayScan();
+      return;
+    }
     overlayPinner.handleWindowResize();
     scheduleReportHeight();
-  });
+  };
+  window.addEventListener("resize", onHostWindowResize);
+
+  const OVERLAY_SKIP_TAGS = new Set([
+    "SCRIPT",
+    "STYLE",
+    "LINK",
+    "META",
+    "NOSCRIPT",
+    "TEMPLATE",
+    "AUDIO",
+    "BR",
+    "HR",
+  ]);
+  const OVERLAY_SKIP_IDS = new Set([
+    "send_textarea",
+    "send_but",
+    "elaina-session-hydrate-stage",
+  ]);
+
+  const hasVisualSurface = (cs: CSSStyleDeclaration): boolean => {
+    if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
+    const bf =
+      cs.backdropFilter ||
+      (cs as unknown as { webkitBackdropFilter?: string }).webkitBackdropFilter ||
+      "";
+    if (bf && bf !== "none") return true;
+    const bg = (cs.backgroundColor || "").trim().toLowerCase();
+    if (bg && bg !== "transparent") {
+      const rgbaMatch = bg.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/);
+      if (rgbaMatch) {
+        if (Number(rgbaMatch[1]) > 0.02) return true;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const mergeOverlayRects = (raw: SandboxOverlayRect[], maxCount = 12): SandboxOverlayRect[] => {
+    if (raw.length <= 1) return raw;
+    const rects = raw.map((r) => ({ ...r }));
+    let mergedAny = true;
+    while (mergedAny && rects.length > 1) {
+      mergedAny = false;
+      for (let i = 0; i < rects.length; i += 1) {
+        for (let j = i + 1; j < rects.length; j += 1) {
+          const a = rects[i];
+          const b = rects[j];
+          const overlaps =
+            a.left <= b.right + 4 &&
+            a.right >= b.left - 4 &&
+            a.top <= b.bottom + 4 &&
+            a.bottom >= b.top - 4;
+          if (overlaps) {
+            a.left = Math.min(a.left, b.left);
+            a.top = Math.min(a.top, b.top);
+            a.right = Math.max(a.right, b.right);
+            a.bottom = Math.max(a.bottom, b.bottom);
+            rects.splice(j, 1);
+            mergedAny = true;
+            break;
+          }
+        }
+        if (mergedAny) break;
+      }
+    }
+    if (rects.length > maxCount) {
+      let left = rects[0].left;
+      let top = rects[0].top;
+      let right = rects[0].right;
+      let bottom = rects[0].bottom;
+      for (let i = 1; i < rects.length; i += 1) {
+        left = Math.min(left, rects[i].left);
+        top = Math.min(top, rects[i].top);
+        right = Math.max(right, rects[i].right);
+        bottom = Math.max(bottom, rects[i].bottom);
+      }
+      return [{ left, top, right, bottom }];
+    }
+    return rects;
+  };
+
+  const collectSessionOverlayState = (): SandboxSessionOverlayState => {
+    const empty: SandboxSessionOverlayState = {
+      hasVisibleUi: false,
+      fullViewport: false,
+      dragging: false,
+      rects: [],
+    };
+    if (!isSessionScriptHostMode || !document.body) return empty;
+    const vw = Math.max(0, window.innerWidth || document.documentElement?.clientWidth || 0);
+    const vh = Math.max(0, window.innerHeight || document.documentElement?.clientHeight || 0);
+    if (vw < 32 || vh < 32) return empty;
+
+    const rawRects: SandboxOverlayRect[] = [];
+    let fullViewport = false;
+    const viewportArea = vw * vh;
+    const PAD = 8;
+
+    const scanNode = (el: Element, depth: number, insidePositionedOverlay: boolean) => {
+      if (depth > 14 || fullViewport) return;
+      if (OVERLAY_SKIP_TAGS.has(el.tagName)) return;
+      if (el.id && OVERLAY_SKIP_IDS.has(el.id)) return;
+      if (isInsideHydrateStage(el)) return;
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return;
+      const opacity = Number.parseFloat(cs.opacity || "1");
+      if (Number.isFinite(opacity) && opacity <= 0.01) return;
+
+      const isPositionedOverlay = cs.position === "fixed" || cs.position === "absolute";
+      const inOverlayLayer = insidePositionedOverlay || isPositionedOverlay;
+      let capturedOwnRect = false;
+      if (inOverlayLayer && cs.pointerEvents !== "none") {
+        const rect = el.getBoundingClientRect();
+        const clLeft = Math.max(0, Math.min(vw, rect.left));
+        const clTop = Math.max(0, Math.min(vh, rect.top));
+        const clRight = Math.max(0, Math.min(vw, rect.right));
+        const clBottom = Math.max(0, Math.min(vh, rect.bottom));
+        const w = clRight - clLeft;
+        const h = clBottom - clTop;
+        if (w >= 8 && h >= 8) {
+          const areaRatio = (w * h) / viewportArea;
+          if (areaRatio >= 0.65) {
+            if (hasVisualSurface(cs) || el.tagName === "DIALOG") {
+              fullViewport = true;
+              return;
+            }
+            // Transparent full-viewport wrapper (`inset: 0`) — inspect interactive children inside.
+          } else if (
+            isPositionedOverlay ||
+            hasVisualSurface(cs) ||
+            el.tagName === "BUTTON" ||
+            el.tagName === "A" ||
+            el.tagName === "INPUT" ||
+            el.tagName === "SELECT" ||
+            el.tagName === "TEXTAREA" ||
+            el.tagName === "IFRAME" ||
+            el.tagName === "CANVAS" ||
+            el.getAttribute("role") === "button" ||
+            el.getAttribute("role") === "dialog"
+          ) {
+            rawRects.push({
+              left: Math.max(0, Math.floor(clLeft - PAD)),
+              top: Math.max(0, Math.floor(clTop - PAD)),
+              right: Math.min(vw, Math.ceil(clRight + PAD)),
+              bottom: Math.min(vh, Math.ceil(clBottom + PAD)),
+            });
+            capturedOwnRect = true;
+          }
+        }
+      }
+
+      // If this node was already captured as an interactive overlay surface, still scan children
+      // only for out-of-flow fixed/absolute popovers that may extend beyond its bounds.
+      const nextInsideOverlay = capturedOwnRect ? false : inOverlayLayer;
+      const children = el.children;
+      for (let i = 0; i < children.length; i += 1) {
+        scanNode(children[i], depth + 1, nextInsideOverlay);
+        if (fullViewport) return;
+      }
+    };
+
+    const bodyChildren = document.body.children;
+    for (let i = 0; i < bodyChildren.length; i += 1) {
+      scanNode(bodyChildren[i], 0, false);
+      if (fullViewport) break;
+    }
+
+    const merged = fullViewport ? [] : mergeOverlayRects(rawRects, 12);
+    const hasVisibleUi = fullViewport || merged.length > 0;
+    return {
+      hasVisibleUi,
+      fullViewport: fullViewport || (hasVisibleUi && sessionOverlayDragging),
+      dragging: hasVisibleUi && sessionOverlayDragging,
+      rects: merged,
+    };
+  };
+
+  const emitSessionOverlayStateNow = () => {
+    if (!isSessionScriptHostMode || teardownDone) return;
+    const overlay = collectSessionOverlayState();
+    const sig = `${overlay.hasVisibleUi ? 1 : 0}:${overlay.fullViewport ? 1 : 0}:${overlay.dragging ? 1 : 0}:${overlay.rects
+      .map((r) => `${r.left},${r.top},${r.right},${r.bottom}`)
+      .join(";")}`;
+    if (sig === lastEmittedOverlaySig) return;
+    lastEmittedOverlaySig = sig;
+    rpc.post({
+      type: "elaina_session_overlay_state",
+      overlay,
+    });
+  };
+
+  const scheduleSessionOverlayScan = () => {
+    if (!isSessionScriptHostMode || teardownDone) return;
+    if (sessionOverlayRafPending) return;
+    sessionOverlayRafPending = true;
+    window.requestAnimationFrame(() => {
+      sessionOverlayRafPending = false;
+      emitSessionOverlayStateNow();
+    });
+  };
+
+  const onSessionOverlayPointerDown = (ev: PointerEvent) => {
+    if (!isSessionScriptHostMode || teardownDone) return;
+    sessionOverlayPointerDown = true;
+    sessionOverlayPointerStart = { x: ev.clientX, y: ev.clientY };
+    sessionOverlayDragging = true;
+    emitSessionOverlayStateNow();
+  };
+  const onSessionOverlayPointerMove = (ev: PointerEvent) => {
+    if (!isSessionScriptHostMode || teardownDone || !sessionOverlayPointerDown) return;
+    if (
+      !sessionOverlayDragging &&
+      sessionOverlayPointerStart &&
+      (Math.abs(ev.clientX - sessionOverlayPointerStart.x) > 3 ||
+        Math.abs(ev.clientY - sessionOverlayPointerStart.y) > 3)
+    ) {
+      sessionOverlayDragging = true;
+      emitSessionOverlayStateNow();
+    }
+  };
+  const endSessionOverlayPointer = () => {
+    if (!isSessionScriptHostMode || teardownDone) return;
+    const wasActive = sessionOverlayPointerDown || sessionOverlayDragging;
+    sessionOverlayPointerDown = false;
+    sessionOverlayDragging = false;
+    sessionOverlayPointerStart = null;
+    if (wasActive) {
+      // Wait one frame + snap-transition window before tightening clip-path.
+      scheduleSessionOverlayScan();
+      window.setTimeout(() => scheduleSessionOverlayScan(), 260);
+    }
+  };
+  const onSessionOverlayClick = () => {
+    if (!isSessionScriptHostMode || teardownDone) return;
+    scheduleSessionOverlayScan();
+    window.setTimeout(() => scheduleSessionOverlayScan(), 80);
+  };
+  window.addEventListener("pointerdown", onSessionOverlayPointerDown, true);
+  window.addEventListener("pointermove", onSessionOverlayPointerMove, true);
+  window.addEventListener("pointerup", endSessionOverlayPointer, true);
+  window.addEventListener("pointercancel", endSessionOverlayPointer, true);
+  window.addEventListener("blur", endSessionOverlayPointer);
+  document.addEventListener("click", onSessionOverlayClick, true);
 
   const collectAndEmitSessionStyles = () => {
     if (!isSessionScriptHostMode) return;
@@ -4886,10 +5147,24 @@ export function bootSandboxHost(): void {
     );
     if (!isSessionScriptHostMode) {
       overlayPinner.schedule(undefined, true);
+    } else {
+      scheduleSessionOverlayScan();
+      for (const timer of sessionOverlayBootTimers) {
+        window.clearTimeout(timer);
+      }
+      sessionOverlayBootTimers = [150, 600, 1500].map((delay) =>
+        window.setTimeout(() => scheduleSessionOverlayScan(), delay),
+      );
     }
 
     if (typeof ResizeObserver !== "undefined" && !resizeObserver) {
-      resizeObserver = new ResizeObserver(scheduleReportHeight);
+      resizeObserver = new ResizeObserver(() => {
+        if (isSessionScriptHostMode) {
+          scheduleSessionOverlayScan();
+        } else {
+          scheduleReportHeight();
+        }
+      });
       activeResizeObserver = resizeObserver;
       if (postMountRoot) {
         resizeObserver.observe(postMountRoot);
@@ -4980,7 +5255,11 @@ export function bootSandboxHost(): void {
         }
         if (shouldReportHeight) {
           lastDomActivityAt = Date.now();
-          scheduleReportHeight();
+          if (isSessionScriptHostMode) {
+            scheduleSessionOverlayScan();
+          } else {
+            scheduleReportHeight();
+          }
           if (lastHealthWasEmpty) {
             window.requestAnimationFrame(maybeRecoverHealthOnLateContent);
           }
@@ -5085,9 +5364,23 @@ export function bootSandboxHost(): void {
       // ignore
     }
     mutationObserver = null;
+    for (const timer of sessionOverlayBootTimers) {
+      window.clearTimeout(timer);
+    }
+    sessionOverlayBootTimers = [];
+    sessionOverlayPointerDown = false;
+    sessionOverlayDragging = false;
+    sessionOverlayPointerStart = null;
     try {
       document.removeEventListener("animationend", onAnimOrTransitionEnd, true);
       document.removeEventListener("transitionend", onAnimOrTransitionEnd, true);
+      document.removeEventListener("click", onSessionOverlayClick, true);
+      window.removeEventListener("resize", onHostWindowResize);
+      window.removeEventListener("pointerdown", onSessionOverlayPointerDown, true);
+      window.removeEventListener("pointermove", onSessionOverlayPointerMove, true);
+      window.removeEventListener("pointerup", endSessionOverlayPointer, true);
+      window.removeEventListener("pointercancel", endSessionOverlayPointer, true);
+      window.removeEventListener("blur", endSessionOverlayPointer);
     } catch {
       // ignore
     }

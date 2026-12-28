@@ -77,7 +77,7 @@ export interface TheaterSessionHandlers {
   onPresetUpdated?: (nextPreset: TheaterPreset) => void;
   onCardUpdated?: (nextCard: TheaterCharacterCard) => void;
   onGlobalRegexUpdated?: (nextGlobalRegexes: TheaterRegexScript[]) => void;
-  onTriggerContinue: () => void;
+  onTriggerContinue: (overrideSession?: TheaterSession) => void;
 }
 
 const NOOP_VOID = () => {};

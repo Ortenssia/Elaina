@@ -58,7 +58,7 @@ export interface TheaterStatusDockWingProps {
   onSessionUpdated: (nextSession: TheaterSession) => void;
   onWorldbooksUpdated: (nextWorldbooks: TheaterWorldbook[]) => void;
   onGlobalVarsUpdated: (nextGlobalVars: Record<string, string>) => void;
-  onTriggerContinue: () => void;
+  onTriggerContinue: (overrideSession?: TheaterSession) => void;
 }
 
 /**

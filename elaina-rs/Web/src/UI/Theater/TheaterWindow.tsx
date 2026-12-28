@@ -127,7 +127,10 @@ import {
   useTheaterSessionController,
   type TheaterWarmModuleCache,
 } from "./hooks/useTheaterSessionController";
-import { useTheaterTurnRunner } from "./hooks/useTheaterTurnRunner";
+import {
+  resolveActiveLeafStoryNode,
+  useTheaterTurnRunner,
+} from "./hooks/useTheaterTurnRunner";
 import { useTheaterDrawingController } from "./hooks/useTheaterDrawingController";
 import { useTheaterReader } from "./hooks/useTheaterReader";
 import { useTheaterContextMenus } from "./hooks/useTheaterContextMenus";
@@ -532,8 +535,11 @@ export default function TheaterWindow() {
 
   const handleTriggerScriptShortcut = useCallback((btn: TheaterScriptShortcutItem) => {
     const payload = { scriptId: btn.scriptId, button: btn.buttonName };
-    broadcastTheaterHostEvent(btn.buttonName, payload);
-    broadcastTheaterHostEvent(`button_clicked_${btn.buttonName}`, payload);
+    const sid = activeSessionIdRef.current;
+    broadcastTheaterHostEvent(btn.buttonName, payload, undefined, { sessionId: sid });
+    broadcastTheaterHostEvent(`button_clicked_${btn.buttonName}`, payload, undefined, {
+      sessionId: sid,
+    });
   }, []);
   const handleToggleScriptViewport = useCallback(() => {
     setScriptViewportExpanded((v) => !v);
@@ -3862,9 +3868,27 @@ export default function TheaterWindow() {
     },
     [],
   );
-  const handleWidgetTriggerContinueStable = useCallback(() => {
-    void handleContinueCurrentPage();
-  }, [handleContinueCurrentPage]);
+  const handleWidgetTriggerContinueStable = useCallback(
+    (overrideSession?: TheaterSession) => {
+      const effectiveSession = overrideSession ?? activeSession;
+      if (!effectiveSession) {
+        void handleContinueCurrentPage();
+        return;
+      }
+      const leafNode = resolveActiveLeafStoryNode(effectiveSession);
+      const targetNode =
+        leafNode && (leafNode.stageTurn.beats?.length ?? 0) === 0
+          ? leafNode
+          : overrideSession
+            ? leafNode
+            : undefined;
+      void handleContinueCurrentPage({
+        session: effectiveSession,
+        ...(targetNode ? { nodeId: targetNode.id, storyNode: targetNode } : {}),
+      });
+    },
+    [activeSession, handleContinueCurrentPage],
+  );
   const handleStreamJumpToPageStable = useCallback(
     (idx: number) => {
       if (totalPages <= 1 || idx < 0 || idx >= totalPages) return;

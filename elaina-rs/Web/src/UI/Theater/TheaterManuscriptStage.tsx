@@ -143,7 +143,7 @@ export interface TheaterManuscriptStageProps {
   onPresetUpdated: (nextPreset: TheaterPreset) => void;
   onCardUpdated: (nextCard: TheaterCharacterCard) => void;
   onGlobalRegexUpdated: (nextGlobalRegexes: TheaterRegexScript[]) => void;
-  onTriggerContinue: () => void;
+  onTriggerContinue: (overrideSession?: TheaterSession) => void;
   onStreamJumpToPage: (idx: number) => void;
   cgGenerating: boolean;
   inlineCgBusyId?: string | null;
