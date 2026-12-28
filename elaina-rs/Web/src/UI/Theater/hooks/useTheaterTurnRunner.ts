@@ -71,6 +71,67 @@ function triggerDesktopTurnReadyNotification(
     .catch(() => {});
 }
 
+function formatDesktopErrorPreview(err: unknown): string {
+  const raw = String(err ?? "")
+    .replace(/^Error:\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) return "本轮生成出错，点击切回查看并重试。";
+  const httpMatch = raw.match(/HTTP\s+(\d{3})/i);
+  const msgMatch = raw.match(/"message"\s*:\s*"([^"]{1,120})"/i);
+  if (httpMatch) {
+    const code = httpMatch[1];
+    const detail = msgMatch?.[1]?.trim();
+    if (code === "429") {
+      return detail ? `接口限流 (HTTP 429)：${detail}` : "接口限流 (HTTP 429)，点击切回重试";
+    }
+    if (code.startsWith("5")) {
+      return detail
+        ? `上游服务异常 (HTTP ${code})：${detail}`
+        : `上游服务异常 (HTTP ${code})，点击切回重试`;
+    }
+    return detail ? `接口报错 (HTTP ${code})：${detail}` : `接口报错 (HTTP ${code})，点击切回查看`;
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes("handshake") || lower.includes("[connect]")) {
+    return "网络连接或握手中断，点击切回重试（原文已保留）";
+  }
+  if (lower.includes("timeout") || lower.includes("timed out")) {
+    return "模型响应超时，点击切回重试（原文已保留）";
+  }
+  return raw.slice(0, 110);
+}
+
+function triggerDesktopTurnErrorNotification(
+  cardName: string | undefined | null,
+  err: unknown,
+  actionKind: "send" | "regenerate" | "continue",
+  coverPath?: string | null,
+) {
+  try {
+    if (localStorage.getItem("elaina_theater_desktop_notify") === "0") {
+      return;
+    }
+  } catch {
+    // default enabled when storage is unavailable
+  }
+  const rawLower = String(err ?? "").toLowerCase();
+  if (rawLower.includes("abort") || rawLower.includes("cancel") || rawLower.includes("已中止")) {
+    return;
+  }
+  const preview = formatDesktopErrorPreview(err);
+  const trimmedCover = (coverPath ?? "").trim();
+  void commandBus
+    .notifyTheaterTurnReady({
+      card_name: (cardName ?? "").trim(),
+      preview_text: preview,
+      action_kind: actionKind,
+      is_error: true,
+      ...(trimmedCover ? { cover_path: trimmedCover } : {}),
+    })
+    .catch(() => {});
+}
+
 export type TheaterSpresetPhase =
   | "idle"
   | "preparing"
@@ -970,6 +1031,12 @@ export function useTheaterTurnRunner({
           }
           showNotice(`推进篇章失败（已保留原文至输入框）：${String(err)}`);
         }
+        triggerDesktopTurnErrorNotification(
+          activeCard?.name || targetSession.title,
+          err,
+          "send",
+          activeCard?.avatarPath,
+        );
       } finally {
         if (activeSendingSessionIdRef.current === targetSessionId) {
           activeSendingSessionIdRef.current = null;
@@ -1474,6 +1541,12 @@ export function useTheaterTurnRunner({
         }
         showNotice(`重演失败：${String(err)}`);
       }
+      triggerDesktopTurnErrorNotification(
+        activeCard?.name || activeSession.title,
+        err,
+        "regenerate",
+        activeCard?.avatarPath,
+      );
     } finally {
       if (activeSendingSessionIdRef.current === targetSessionId) {
         activeSendingSessionIdRef.current = null;
@@ -1660,6 +1733,12 @@ export function useTheaterTurnRunner({
           }
           showNotice(`续写失败：${String(err)}`);
         }
+        triggerDesktopTurnErrorNotification(
+          activeCard?.name || targetSession.title,
+          err,
+          "continue",
+          activeCard?.avatarPath,
+        );
       } finally {
         if (activeSendingSessionIdRef.current === targetSessionId) {
           activeSendingSessionIdRef.current = null;

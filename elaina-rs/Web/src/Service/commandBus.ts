@@ -3095,6 +3095,7 @@ export const commandBus = {
     action_kind?: "send" | "regenerate" | "continue";
     cover_path?: string | null;
     force_show?: boolean;
+    is_error?: boolean;
   }) =>
     invoke<{ shown: boolean; reason: string }>("notify_theater_turn_ready", { payload }),
 

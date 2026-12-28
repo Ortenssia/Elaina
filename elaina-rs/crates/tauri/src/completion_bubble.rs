@@ -20,6 +20,8 @@ pub struct TheaterTurnReadyPayload {
     pub cover_path: Option<String>,
     #[serde(default)]
     pub force_show: bool,
+    #[serde(default)]
+    pub is_error: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,6 +127,33 @@ pub(crate) fn palette_for_theme(theme: BubbleTheme) -> BubblePalette {
     }
 }
 
+pub(crate) fn palette_for_theme_and_status(theme: BubbleTheme, is_error: bool) -> BubblePalette {
+    let mut palette = palette_for_theme(theme);
+    if is_error {
+        match theme {
+            BubbleTheme::Light => {
+                palette.accent = Rgb(0xB8, 0x42, 0x46);
+                palette.accent_hover = Rgb(0x9A, 0x32, 0x36);
+                palette.border_hover = Rgb(0xD5, 0xA2, 0xA4);
+                palette.meta = Rgb(0xA6, 0x3B, 0x40);
+                palette.monogram_bg = Rgb(0xFA, 0xEC, 0xEC);
+                palette.monogram_border = Rgb(0xE8, 0xC6, 0xC8);
+                palette.monogram_fg = Rgb(0x9A, 0x32, 0x36);
+            }
+            BubbleTheme::Dark => {
+                palette.accent = Rgb(0xDB, 0x6B, 0x6F);
+                palette.accent_hover = Rgb(0xE8, 0x80, 0x84);
+                palette.border_hover = Rgb(0x6C, 0x43, 0x45);
+                palette.meta = Rgb(0xE4, 0x8A, 0x8D);
+                palette.monogram_bg = Rgb(0x3B, 0x28, 0x2A);
+                palette.monogram_border = Rgb(0x5A, 0x39, 0x3C);
+                palette.monogram_fg = Rgb(0xF0, 0xB4, 0xB6);
+            }
+        }
+    }
+    palette
+}
+
 /// Pure gating helper: suppress notification when `main` is already foreground, visible,
 /// and not minimized (unless `force_show` is set for explicit preview testing).
 pub(crate) fn should_show_completion_bubble(
@@ -155,6 +184,21 @@ pub(crate) fn format_action_meta(action_kind: Option<&str>) -> &'static str {
         Some("continue") => "续写完成",
         Some("regenerate") => "重演完成",
         _ => "刚刚",
+    }
+}
+
+pub(crate) fn format_action_meta_for_status(
+    action_kind: Option<&str>,
+    is_error: bool,
+) -> &'static str {
+    if is_error {
+        match action_kind {
+            Some("continue") => "续写失败",
+            Some("regenerate") => "重演失败",
+            _ => "生成失败",
+        }
+    } else {
+        format_action_meta(action_kind)
     }
 }
 
@@ -193,6 +237,14 @@ pub(crate) fn compute_cover_crop_rect(img_w: u32, img_h: u32) -> (i32, i32, i32,
 /// Strip HTML/XML/thinking/status markup and collapse whitespace into a clean, UTF-8-safe
 /// preview snippet suitable for a 2-line editorial notification body.
 pub(crate) fn sanitize_preview_snippet(raw: &str, max_chars: usize) -> String {
+    sanitize_preview_snippet_for_status(raw, max_chars, false)
+}
+
+pub(crate) fn sanitize_preview_snippet_for_status(
+    raw: &str,
+    max_chars: usize,
+    is_error: bool,
+) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(256));
     let mut in_tag = false;
     let mut last_was_space = true;
@@ -224,7 +276,11 @@ pub(crate) fn sanitize_preview_snippet(raw: &str, max_chars: usize) -> String {
     }
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
-        return "新的一幕已落笔，静候翻阅。".to_string();
+        return if is_error {
+            "本轮生成出错，点击切回查看并重试。".to_string()
+        } else {
+            "新的一幕已落笔，静候翻阅。".to_string()
+        };
     }
     let cap = max_chars.max(12);
     let count = trimmed.chars().count();
@@ -1686,9 +1742,10 @@ mod win_impl {
         }
 
         let title_text = format_bubble_title(&payload.card_name);
-        let meta_text = format_action_meta(payload.action_kind.as_deref());
+        let is_error = payload.is_error;
+        let meta_text = format_action_meta_for_status(payload.action_kind.as_deref(), is_error);
         let monogram_text = extract_monogram_glyph(&title_text);
-        let preview_text = sanitize_preview_snippet(&payload.preview_text, 88);
+        let preview_text = sanitize_preview_snippet_for_status(&payload.preview_text, 88, is_error);
         let cover_path = payload.cover_path;
 
         let app_clone = app.clone();
@@ -1703,7 +1760,7 @@ mod win_impl {
                 // Declared before any CoverBitmap/BubbleState so GDI+ shuts down strictly last.
                 let gp_guard = GdiplusGuard::start();
                 let theme = detect_windows_bubble_theme();
-                let palette = palette_for_theme(theme);
+                let palette = palette_for_theme_and_status(theme, is_error);
 
                 unsafe {
                     let hinstance = GetModuleHandleW(std::ptr::null());
@@ -1934,6 +1991,18 @@ mod tests {
         assert_eq!(format_action_meta(Some("send")), "刚刚");
         assert_eq!(format_action_meta(Some("continue")), "续写完成");
         assert_eq!(format_action_meta(Some("regenerate")), "重演完成");
+        assert_eq!(format_action_meta_for_status(None, true), "生成失败");
+        assert_eq!(format_action_meta_for_status(Some("send"), true), "生成失败");
+        assert_eq!(format_action_meta_for_status(Some("continue"), true), "续写失败");
+        assert_eq!(format_action_meta_for_status(Some("regenerate"), true), "重演失败");
+
+        let light_err = palette_for_theme_and_status(BubbleTheme::Light, true);
+        let light_ok = palette_for_theme_and_status(BubbleTheme::Light, false);
+        assert_ne!(light_err.accent, light_ok.accent);
+        assert_eq!(
+            sanitize_preview_snippet_for_status("   ", 32, true),
+            "本轮生成出错，点击切回查看并重试。"
+        );
     }
 
     #[test]
