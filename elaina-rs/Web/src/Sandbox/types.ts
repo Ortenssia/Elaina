@@ -72,6 +72,8 @@ export interface SandboxSeedContext {
   currentMessageId: number;
   lastMessageId: number;
   personaName: string;
+  personaAvatarPath?: string;
+  charAvatarPath?: string;
   stageTheme?: TheaterStageSurfaceTheme;
   cardAccent?: CardAccentPalette | null;
   charWorldbookNames?: {

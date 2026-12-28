@@ -2482,6 +2482,22 @@ export function installTavernBridge(
   };
 
   const getCurrentPersonaName = () => String(seed.personaName || "旅人");
+  const getPersonaAvatarPath = (name?: unknown): string => {
+    const requested = typeof name === "string" ? name.trim() : "";
+    const currentName = getCurrentPersonaName();
+    if (!requested || requested === "current" || requested === currentName) {
+      return typeof seed.personaAvatarPath === "string" ? seed.personaAvatarPath : "";
+    }
+    return "";
+  };
+  const getCharAvatarPath = (name?: unknown): string => {
+    const requested = typeof name === "string" ? name.trim() : "";
+    const charName = String(seed.charData?.name || "");
+    if (!requested || requested === "current" || requested === charName) {
+      return typeof seed.charAvatarPath === "string" ? seed.charAvatarPath : "";
+    }
+    return "";
+  };
   const getCharData = () => deepClone(seed.charData || { name: "" });
 
   const resolveNestedVarPath = (root: unknown, rawPath: string): unknown => {
@@ -4444,6 +4460,8 @@ export function installTavernBridge(
     getIframeName,
     reloadIframe,
     getCurrentPersonaName,
+    getPersonaAvatarPath,
+    getCharAvatarPath,
     getCharData,
     getCharacter: getCharData,
     registerMacro,
@@ -5149,6 +5167,8 @@ export function installTavernBridge(
   win.getIframeName = getIframeName;
   win.reloadIframe = reloadIframe;
   win.getCurrentPersonaName = getCurrentPersonaName;
+  win.getPersonaAvatarPath = getPersonaAvatarPath;
+  win.getCharAvatarPath = getCharAvatarPath;
   win.getCharData = getCharData;
   win.getCharacter = getCharData;
   win.registerMacro = registerMacro;

@@ -1334,6 +1334,8 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           currentMessageId: seed.currentMessageId,
           lastMessageId: seed.lastMessageId,
           personaName: seed.personaName,
+          ...(seed.personaAvatarPath ? { personaAvatarPath: seed.personaAvatarPath } : {}),
+          ...(seed.charAvatarPath ? { charAvatarPath: seed.charAvatarPath } : {}),
           stageTheme: seed.stageTheme,
           cardAccent: seed.cardAccent,
           charData: seed.charData,
@@ -1654,6 +1656,7 @@ export function buildWidgetSeedContext(params: {
   storyNodes?: TheaterStoryNode[];
   currentPageIndex: number;
   personaName: string;
+  personaAvatarPath?: string;
   stageTheme?: TheaterStageSurfaceTheme;
   cardAccent?: CardAccentPalette | null;
   card?: TheaterCharacterCard | null;
@@ -1833,6 +1836,10 @@ export function buildWidgetSeedContext(params: {
     lastMessageId,
     personaName,
     stageTheme: params.stageTheme ?? "parchment",
+    ...(params.personaAvatarPath ? { personaAvatarPath: params.personaAvatarPath } : {}),
+    ...(params.card?.avatarPath && /^(?:https?:|data:|\/gallery\?|\/proxy\?)/i.test(params.card.avatarPath)
+      ? { charAvatarPath: params.card.avatarPath }
+      : {}),
     cardAccent: params.cardAccent ?? null,
     charWorldbookNames: {
       primary: linkedNames[0] ?? null,

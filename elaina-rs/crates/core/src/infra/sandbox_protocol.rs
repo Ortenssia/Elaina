@@ -1121,8 +1121,9 @@ async fn fetch_proxy_url(
     if !bypass_cache {
         if let Some((hit, tier)) = cache.get_async(&cache_key).await {
             let ct = normalize_proxy_content_type(Some(&hit.content_type), current_url.path());
+            let body_cow = maybe_rewrite_proxied_css_bytes(&hit.bytes, &ct, &current_url);
             let resp = build_media_or_ranged_response_with_profile(
-                &hit.bytes,
+                body_cow.as_ref(),
                 &ct,
                 proxy_cache_control_for_media(hit.media_kind),
                 range_header,
@@ -1418,8 +1419,10 @@ async fn fetch_proxy_url(
                                 Some(&hit.content_type),
                                 current_url.path(),
                             );
+                            let body_cow =
+                                maybe_rewrite_proxied_css_bytes(&hit.bytes, &ct, &current_url);
                             let resp = build_media_or_ranged_response_with_profile(
-                                &hit.bytes,
+                                body_cow.as_ref(),
                                 &ct,
                                 proxy_cache_control_for_media(hit.media_kind),
                                 range_header,
@@ -1636,7 +1639,9 @@ async fn fetch_proxy_url(
                 current_url.path(),
             ) {
                 Ok((normalized_ct, media_kind)) => {
-                    let shared: Arc<[u8]> = Arc::from(body.as_slice());
+                    let body_cow =
+                        maybe_rewrite_proxied_css_bytes(&body, &normalized_ct, &current_url);
+                    let shared: Arc<[u8]> = Arc::from(body_cow.as_ref());
                     cache.insert_async(
                         cache_key,
                         shared,
@@ -1646,7 +1651,7 @@ async fn fetch_proxy_url(
                     );
                     in_flight_guard.finish_cached();
                     let resp = build_media_or_ranged_response_with_profile(
-                        &body,
+                        body_cow.as_ref(),
                         &normalized_ct,
                         proxy_cache_control_for_media(media_kind),
                         range_header,
@@ -1701,6 +1706,110 @@ async fn fetch_proxy_url(
     }
 
     in_flight_guard.finish_text_error(502, "Proxy redirect resolution failed", is_head)
+}
+
+fn percent_encode_proxy_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for &b in input.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn resolve_proxied_css_target(raw: &str, base_url: &Url) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with('#')
+        || lower.starts_with("/proxy?")
+        || lower.starts_with("/vendor/")
+        || lower.starts_with("/gallery?")
+        || lower.starts_with("/fonts/")
+    {
+        return None;
+    }
+    let resolved = base_url.join(trimmed).ok()?;
+    let validated = validate_proxy_url_static(resolved.as_str()).ok()?;
+    Some(format!(
+        "/proxy?url={}",
+        percent_encode_proxy_query_value(validated.as_str())
+    ))
+}
+
+/// Rewrites relative/remote `url(...)` and `@import "..."` references inside a proxied CSS
+/// stylesheet against its upstream URL into `/proxy?url=<encoded>` so subresources such as
+/// FontAwesome `../webfonts/fa-solid-900.woff2` or Google Fonts `.woff2` load through the
+/// sandbox proxy instead of 404ing against `elaina-sandbox.localhost`.
+pub fn rewrite_proxied_css_urls(css: &str, base_url: &Url) -> String {
+    if !css.contains("url(") && !css.contains("URL(") && !css.contains("@import") && !css.contains("@IMPORT") {
+        return css.to_string();
+    }
+    static CSS_URL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static CSS_IMPORT_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let url_re = CSS_URL_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)"#)
+            .expect("valid css url regex")
+    });
+    let after_url = url_re.replace_all(css, |caps: &regex::Captures<'_>| {
+        let raw = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .or_else(|| caps.get(3))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        match resolve_proxied_css_target(raw, base_url) {
+            Some(proxied) => format!("url(\"{proxied}\")"),
+            None => caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string(),
+        }
+    });
+
+    let import_re = CSS_IMPORT_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)(@import\s+)(?:"([^"]+)"|'([^']+)')"#)
+            .expect("valid css import regex")
+    });
+    import_re
+        .replace_all(&after_url, |caps: &regex::Captures<'_>| {
+            let prefix = caps.get(1).map(|m| m.as_str()).unwrap_or("@import ");
+            let raw = caps
+                .get(2)
+                .or_else(|| caps.get(3))
+                .map(|m| m.as_str())
+                .unwrap_or("");
+            match resolve_proxied_css_target(raw, base_url) {
+                Some(proxied) => format!("{prefix}\"{proxied}\""),
+                None => caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string(),
+            }
+        })
+        .into_owned()
+}
+
+fn maybe_rewrite_proxied_css_bytes<'a>(
+    bytes: &'a [u8],
+    content_type: &str,
+    base_url: &Url,
+) -> std::borrow::Cow<'a, [u8]> {
+    if !content_type.to_ascii_lowercase().starts_with("text/css") {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let rewritten = rewrite_proxied_css_urls(&text, base_url);
+    if rewritten.as_bytes() == bytes {
+        std::borrow::Cow::Borrowed(bytes)
+    } else {
+        std::borrow::Cow::Owned(rewritten.into_bytes())
+    }
 }
 
 pub fn sanitize_asset_rel_path(raw_path: &str) -> Option<String> {
@@ -2178,7 +2287,6 @@ mod tests {
         cache.insert("k1".into(), vec![1; 4], "text/plain".into());
         cache.insert("k2".into(), vec![2; 4], "text/plain".into());
         assert_eq!(cache.total_bytes(), 8);
-
         // Touch k1 so k2 becomes the oldest LRU entry.
         assert!(cache.get("k1").is_some());
 
@@ -2199,6 +2307,54 @@ mod tests {
         assert_eq!(freed, 8);
         assert_eq!(cache.total_bytes(), 0);
         assert!(cache.get("k1").is_none());
+    }
+
+    #[test]
+    fn rewrite_proxied_css_urls_resolves_fontawesome_relative_webfonts_and_is_idempotent() {
+        let base = Url::parse(
+            "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css",
+        )
+        .unwrap();
+        let css = r#"
+@import "extra.css";
+@font-face {
+  font-family: "Font Awesome 6 Free";
+  src: url(../webfonts/fa-solid-900.woff2) format("woff2"),
+       url('../webfonts/fa-solid-900.ttf?v=6.5.2#iefix') format("truetype"),
+       url("https://fonts.gstatic.com/s/test.woff2") format("woff2"),
+       url(data:font/woff2;base64,AAAA) format("woff2"),
+       url(#local-filter);
+}
+"#;
+        let rewritten = rewrite_proxied_css_urls(css, &base);
+        assert!(
+            rewritten.contains(
+                r#"@import "/proxy?url=https%3A%2F%2Fcdnjs.cloudflare.com%2Fajax%2Flibs%2Ffont-awesome%2F6.5.2%2Fcss%2Fextra.css""#
+            ),
+            "expected @import rewrite, got: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"url("/proxy?url=https%3A%2F%2Fcdnjs.cloudflare.com%2Fajax%2Flibs%2Ffont-awesome%2F6.5.2%2Fwebfonts%2Ffa-solid-900.woff2")"#
+            ),
+            "expected relative woff2 rewrite, got: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"url("/proxy?url=https%3A%2F%2Fcdnjs.cloudflare.com%2Fajax%2Flibs%2Ffont-awesome%2F6.5.2%2Fwebfonts%2Ffa-solid-900.ttf%3Fv%3D6.5.2%23iefix")"#
+            ),
+            "expected query/hash relative ttf rewrite, got: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"url("/proxy?url=https%3A%2F%2Ffonts.gstatic.com%2Fs%2Ftest.woff2")"#
+            ),
+            "expected absolute remote font rewrite, got: {rewritten}"
+        );
+        assert!(rewritten.contains("url(data:font/woff2;base64,AAAA)"));
+        assert!(rewritten.contains("url(#local-filter)"));
+        // Idempotent when serving already-rewritten disk-cached CSS
+        assert_eq!(rewrite_proxied_css_urls(&rewritten, &base), rewritten);
     }
 
     #[test]
