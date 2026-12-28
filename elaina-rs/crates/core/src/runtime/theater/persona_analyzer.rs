@@ -16,7 +16,8 @@ pub use crate::domain::stage::{
     parse_ontology_npc_cards, parse_ruby_analyzer_json, parse_ruby_analyzer_json_str,
     parse_single_ontology_mind_text, persona_analyzer_config_by_template,
     project_living_mind_prompt_cues, replay_mind_journal_for_path,
-    resolve_effective_discipline_note, sanitize_persona_cliches, validate_and_apply_analyzer_delta,
+    resolve_effective_discipline_note, resolve_effective_discipline_note_for_preset,
+    sanitize_persona_cliches, validate_and_apply_analyzer_delta,
     TheaterBranchPersonaState, TheaterMindActorRef, TheaterMindEventStatus,
     TheaterMindEvidenceRef, TheaterMindHistoryPage, TheaterMindJournal, TheaterMindReviewAction,
     TheaterMindReviewResult, TheaterOntologyMind, TheaterPersonaAnalyzerConfig,
@@ -2377,6 +2378,24 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
     user_text: &str,
     scope: Option<&TheaterSceneVisibilityScope>,
 ) -> Vec<AttributedLoreHit> {
+    build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
+        session,
+        leaf_id,
+        recent_turn_texts,
+        user_text,
+        scope,
+        true,
+    )
+}
+
+pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    recent_turn_texts: &[String],
+    current_user_text: &str,
+    visibility_scope: Option<&TheaterSceneVisibilityScope>,
+    include_narrative_directives: bool,
+) -> Vec<AttributedLoreHit> {
     if !session.persona_analyzer_enabled {
         return Vec::new();
     }
@@ -2393,7 +2412,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
         return Vec::new();
     }
 
-    let restricted_scope = scope.filter(|s| s.restricted);
+    let restricted_scope = visibility_scope.filter(|s| s.restricted);
     let mut hits = Vec::new();
     let mut suppressed_legacy_actor_keys: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -2431,11 +2450,16 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
                 if h.is_empty() || b.is_empty() {
                     continue;
                 }
+                let hit_display_name = if h.starts_with("[意识系统]") {
+                    h.to_string()
+                } else {
+                    format!("[意识系统] {}", h.trim_matches(['[', ']']).trim())
+                };
                 hits.push(AttributedLoreHit {
                     worldbook_name: "四元意识投影".into(),
                     hit: crate::domain::stage::LorebookMatch {
                         id: format!("__elaina_living_mind_cue_{idx}__"),
-                        name: h.to_string(),
+                        name: hit_display_name,
                         content: format!("{h}\n{b}"),
                         priority: 12,
                         order: 78 + idx as i32,
@@ -2460,7 +2484,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
         scan_corpus.push_str(line);
         scan_corpus.push('\n');
     }
-    scan_corpus.push_str(user_text);
+    scan_corpus.push_str(current_user_text);
     let scan_lc = scan_corpus.to_ascii_lowercase();
 
     for entry in &state.entries {
@@ -2696,11 +2720,18 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
             (pos, task_depth as usize)
         };
 
+        let hit_display_name = if header.is_empty() {
+            "[意识系统] 动态人设档案".to_string()
+        } else if header.starts_with("[意识系统]") {
+            header.to_string()
+        } else {
+            format!("[意识系统] {header}")
+        };
         hits.push(AttributedLoreHit {
             worldbook_name: "动态人设档案".into(),
             hit: crate::domain::stage::LorebookMatch {
                 id: format!("__elaina_persona_dossier_{}__", entry.id),
-                name: header.to_string(),
+                name: hit_display_name,
                 content: formatted_content,
                 priority: 12,
                 order: entry.order,
@@ -2718,7 +2749,9 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
         });
     }
     if !hits.is_empty() {
-        if let Some(discipline) = resolve_effective_discipline_note(&cfg) {
+        if let Some(discipline) =
+            resolve_effective_discipline_note_for_preset(&cfg, include_narrative_directives)
+        {
             hits[0].hit.content = format!("[意识演出纪律]\n{discipline}\n\n{}", hits[0].hit.content);
         }
     }
@@ -6755,6 +6788,89 @@ mod proxy_guard_tests {
         assert!(hits[0].hit.content.contains("新四元线索：核对账簿封蜡后再做决断"));
         assert!(!hits[0].hit.content.contains("旧一代重复档案内容"));
         assert!(!hits[0].hit.content.contains("隐藏潜意识推测绝不应出现在正文提示词里"));
+        assert!(hits[0].hit.name.starts_with("[意识系统]"));
+
+        // Third-party preset mode (`include_narrative_directives = false`) keeps epistemic core
+        // discipline while stripping player-agency, anti-menu, prose-style, and jargon clauses.
+        let hits_external_four = build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
+            &session,
+            Some(&leaf),
+            &[],
+            "继续",
+            None,
+            false,
+        );
+        assert_eq!(hits_external_four.len(), 1);
+        assert!(hits_external_four[0].hit.content.contains("[意识演出纪律]"));
+        assert!(hits_external_four[0].hit.content.contains("严守角色知情盲区"));
+        assert!(hits_external_four[0]
+            .hit
+            .content
+            .contains("绝不将分析推测直接写成角色内心独白"));
+        assert!(!hits_external_four[0].hit.content.contains("替{{user}}决定"));
+        assert!(!hits_external_four[0].hit.content.contains("选项菜单"));
+        assert!(!hits_external_four[0].hit.content.contains("请示收尾"));
+        assert!(!hits_external_four[0].hit.content.contains("起手式"));
+        assert!(!hits_external_four[0].hit.content.contains("哲学术语"));
+
+        // Built-in preset mode (`include_narrative_directives = true`) retains full narrative clauses.
+        assert!(hits[0].hit.content.contains("绝不替{{user}}决定台词、动作或心理"));
+        assert!(hits[0].hit.content.contains("严禁末尾用选项菜单式问句"));
+
+        // Legacy/ontology dossier path (`living_mind_lite` & `living_mind_deep`) respects narrative mode too.
+        for (tpl_cfg, core_marker) in [
+            (living_mind_lite_persona_analyzer_config(), "严守知情盲区"),
+            (
+                living_mind_deep_persona_analyzer_config(),
+                "潜台词与表里落差不直白说破",
+            ),
+        ] {
+            session.persona_analyzer_config = Some(tpl_cfg);
+            let ext_hits = build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
+                &session,
+                Some(&leaf),
+                &[],
+                "继续",
+                None,
+                false,
+            );
+            assert_eq!(ext_hits.len(), 1);
+            assert_eq!(ext_hits[0].worldbook_name, "动态人设档案");
+            assert!(ext_hits[0].hit.name.starts_with("[意识系统]"));
+            assert!(ext_hits[0].hit.content.contains("[意识演出纪律]"));
+            assert!(ext_hits[0].hit.content.contains(core_marker));
+            assert!(!ext_hits[0].hit.content.contains("替{{user}}决定"));
+            assert!(!ext_hits[0].hit.content.contains("选项菜单"));
+            assert!(!ext_hits[0].hit.content.contains("起手式"));
+
+            let builtin_hits = build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
+                &session,
+                Some(&leaf),
+                &[],
+                "继续",
+                None,
+                true,
+            );
+            assert!(builtin_hits[0].hit.content.contains("绝不替{{user}}决定"));
+            assert!(builtin_hits[0].hit.content.contains("选项菜单"));
+        }
+
+        // Custom user discipline_note override is preserved even when include_narrative_directives = false.
+        let mut custom_cfg = living_mind_lite_persona_analyzer_config();
+        custom_cfg.discipline_note = Some("自定义规则：保留{{user}}主动权。".into());
+        session.persona_analyzer_config = Some(custom_cfg);
+        let custom_hits = build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
+            &session,
+            Some(&leaf),
+            &[],
+            "继续",
+            None,
+            false,
+        );
+        assert!(custom_hits[0]
+            .hit
+            .content
+            .contains("自定义规则：保留{{user}}主动权。"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

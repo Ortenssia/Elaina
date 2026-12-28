@@ -708,6 +708,11 @@ pub struct PresetPromptCapabilities {
     pub prefer_raw_history: bool,
     /// Governs sinking non-constant `BeforeChar`/`AfterChar` lorebooks to `@D1`.
     pub sink_dynamic_lore_to_tail: bool,
+    /// Governs whether Consciousness `@D2` discipline notes append narrative/player-agency/ending/style
+    /// directives (`Some(true)` for built-in presets, `Some(false)` for third-party presets so they
+    /// retain full narrative and player-agency ownership; `None` falls back to `preset.builtin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_consciousness_narrative_directives: Option<bool>,
 }
 
 impl PresetPromptCapabilities {
@@ -717,6 +722,7 @@ impl PresetPromptCapabilities {
             wrap_marker_headers: true,
             prefer_raw_history: false,
             sink_dynamic_lore_to_tail: true,
+            allow_consciousness_narrative_directives: Some(true),
         }
     }
 
@@ -726,6 +732,7 @@ impl PresetPromptCapabilities {
             wrap_marker_headers: false,
             prefer_raw_history: true,
             sink_dynamic_lore_to_tail: false,
+            allow_consciousness_narrative_directives: Some(false),
         }
     }
 
@@ -735,6 +742,11 @@ impl PresetPromptCapabilities {
         } else {
             Self::for_external()
         }
+    }
+
+    pub fn allows_consciousness_narrative_directives(&self, preset_builtin: bool) -> bool {
+        self.allow_consciousness_narrative_directives
+            .unwrap_or(preset_builtin)
     }
 }
 
@@ -802,6 +814,14 @@ impl TheaterPreset {
         self.capabilities
             .clone()
             .unwrap_or_else(|| PresetPromptCapabilities::default_for_builtin(self.builtin))
+    }
+
+    /// Resolve whether Consciousness `@D2` discipline injection may append narrative/player-agency
+    /// directives for this preset (`true` for built-in presets, `false` for third-party presets
+    /// unless explicitly overridden on `capabilities`).
+    pub fn allows_consciousness_narrative_directives(&self) -> bool {
+        self.effective_capabilities()
+            .allows_consciousness_narrative_directives(self.builtin)
     }
 
     /// Effective `RoleMergeStrategy`, honoring SPreset `ForcedPostProcessing` when active.
@@ -1840,6 +1860,7 @@ mod tests {
                 wrap_marker_headers: true,
                 prefer_raw_history: false,
                 sink_dynamic_lore_to_tail: true,
+                allow_consciousness_narrative_directives: Some(true),
             }
         );
         assert_eq!(
@@ -1849,6 +1870,7 @@ mod tests {
                 wrap_marker_headers: false,
                 prefer_raw_history: true,
                 sink_dynamic_lore_to_tail: false,
+                allow_consciousness_narrative_directives: Some(false),
             }
         );
 
@@ -1864,6 +1886,7 @@ mod tests {
             legacy_builtin.effective_capabilities(),
             PresetPromptCapabilities::for_builtin()
         );
+        assert!(legacy_builtin.allows_consciousness_narrative_directives());
         let serialized_none = serde_json::to_value(&legacy_builtin).unwrap();
         assert!(
             serialized_none.get("capabilities").is_none(),
@@ -1881,6 +1904,35 @@ mod tests {
             legacy_external.effective_capabilities(),
             PresetPromptCapabilities::for_external()
         );
+        assert!(!legacy_external.allows_consciousness_narrative_directives());
+
+        // Legacy capabilities object without `allowConsciousnessNarrativeDirectives` falls back to `preset.builtin`.
+        let legacy_caps_external: TheaterPreset = serde_json::from_value(serde_json::json!({
+            "id": "p_legacy_caps_ext",
+            "name": "Legacy Caps External",
+            "builtin": false,
+            "capabilities": {
+                "injectStageProtocol": false,
+                "wrapMarkerHeaders": false,
+                "preferRawHistory": true,
+                "sinkDynamicLoreToTail": false
+            }
+        }))
+        .expect("deserialize legacy capabilities without narrative directive flag");
+        assert_eq!(
+            legacy_caps_external
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .allow_consciousness_narrative_directives,
+            None
+        );
+        assert!(!legacy_caps_external.allows_consciousness_narrative_directives());
+        let legacy_caps_builtin = TheaterPreset {
+            builtin: true,
+            ..legacy_caps_external.clone()
+        };
+        assert!(legacy_caps_builtin.allows_consciousness_narrative_directives());
 
         // Explicit capabilities override `builtin` default and roundtrip in camelCase.
         let custom = PresetPromptCapabilities {
@@ -1888,6 +1940,7 @@ mod tests {
             wrap_marker_headers: true,
             prefer_raw_history: true,
             sink_dynamic_lore_to_tail: false,
+            allow_consciousness_narrative_directives: None,
         };
         let mut overridden = default_direct_narrative_preset();
         overridden.capabilities = Some(custom.clone());
@@ -1904,6 +1957,29 @@ mod tests {
         let decoded: TheaterPreset = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.capabilities, Some(custom.clone()));
         assert_eq!(decoded.effective_capabilities(), custom);
+        assert!(decoded.allows_consciousness_narrative_directives());
+
+        // Explicit `Some(false)` overrides `builtin = true`, and `Some(true)` overrides `builtin = false`.
+        let mut builtin_disabled = default_direct_narrative_preset();
+        builtin_disabled.capabilities = Some(PresetPromptCapabilities {
+            allow_consciousness_narrative_directives: Some(false),
+            ..PresetPromptCapabilities::for_builtin()
+        });
+        assert!(!builtin_disabled.allows_consciousness_narrative_directives());
+        let encoded_explicit = serde_json::to_value(&builtin_disabled).unwrap();
+        assert_eq!(
+            encoded_explicit["capabilities"]["allowConsciousnessNarrativeDirectives"],
+            serde_json::json!(false)
+        );
+        let decoded_explicit: TheaterPreset = serde_json::from_value(encoded_explicit).unwrap();
+        assert!(!decoded_explicit.allows_consciousness_narrative_directives());
+
+        let mut external_enabled = legacy_external;
+        external_enabled.capabilities = Some(PresetPromptCapabilities {
+            allow_consciousness_narrative_directives: Some(true),
+            ..PresetPromptCapabilities::for_external()
+        });
+        assert!(external_enabled.allows_consciousness_narrative_directives());
     }
 
     #[test]

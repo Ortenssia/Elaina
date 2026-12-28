@@ -670,10 +670,9 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         model_override: None,
         source_label: "living-mind-lite".into(),
         template_id: Some("living_mind_lite".into()),
-        discipline_note: Some(
-            "严守知情盲区，不读心、不泄场外信息；忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁哲学术语。"
-                .into(),
-        ),
+        discipline_note: Some(format!(
+            "{LIVING_MIND_LITE_CORE_DISCIPLINE_NOTE}{LIVING_MIND_LITE_NARRATIVE_DISCIPLINE_NOTE}"
+        )),
         format_protection: TheaterPersonaFormatProtection::default(),
         tasks: vec![TheaterPersonaAnalyzerTask {
             id: "mind_lite_boundary".into(),
@@ -722,10 +721,9 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         model_override: None,
         source_label: "living-mind-deep".into(),
         template_id: Some("living_mind_deep".into()),
-        discipline_note: Some(
-            "严守知情盲区，不读心、不泄场外信息；潜台词与表里落差不直白说破，忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文哲学心理术语。"
-                .into(),
-        ),
+        discipline_note: Some(format!(
+            "{LIVING_MIND_DEEP_CORE_DISCIPLINE_NOTE}{LIVING_MIND_DEEP_NARRATIVE_DISCIPLINE_NOTE}"
+        )),
         format_protection: TheaterPersonaFormatProtection::default(),
         tasks: vec![
             TheaterPersonaAnalyzerTask {
@@ -828,10 +826,9 @@ pub fn living_mind_four_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         model_override: None,
         source_label: "living-mind-four".into(),
         template_id: Some("living_mind_four".into()),
-        discipline_note: Some(
-            "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。"
-                .into(),
-        ),
+        discipline_note: Some(format!(
+            "{LIVING_MIND_FOUR_CORE_DISCIPLINE_NOTE}{LIVING_MIND_FOUR_NARRATIVE_DISCIPLINE_NOTE}"
+        )),
         format_protection: TheaterPersonaFormatProtection::default(),
         tasks: vec![TheaterPersonaAnalyzerTask {
             id: "mind_four_journal".into(),
@@ -894,49 +891,110 @@ pub fn persona_analyzer_config_by_template(template_id: &str) -> Option<TheaterP
     }
 }
 
+// Core epistemic & personality continuity discipline (always preserved when Consciousness is on;
+// contains ZERO player-agency, anti-menu-question, prose-style, or jargon-ban directives so
+// third-party presets retain full narrative & player control).
+const LIVING_MIND_LITE_CORE_DISCIPLINE_NOTE: &str =
+    "严守知情盲区，不读心、不泄场外信息；忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。";
+const LIVING_MIND_LITE_NARRATIVE_DISCIPLINE_NOTE: &str =
+    "绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁哲学术语。";
+
+const LIVING_MIND_DEEP_CORE_DISCIPLINE_NOTE: &str =
+    "严守知情盲区，不读心、不泄场外信息；潜台词与表里落差不直白说破，忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。";
+const LIVING_MIND_DEEP_NARRATIVE_DISCIPLINE_NOTE: &str =
+    "绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文哲学心理术语。";
+
+const LIVING_MIND_FOUR_CORE_DISCIPLINE_NOTE: &str =
+    "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。";
+const LIVING_MIND_FOUR_NARRATIVE_DISCIPLINE_NOTE: &str =
+    "绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
+
 const LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不泄露场外信息；日常互动保持松弛自然、不硬造阴谋；尊重各角色底色与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。";
 const LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；忠于角色卡原作动机、执念、矛盾与条件规则，顺从、坚持、加深或抽离全凭该角色证据决定，不强行拉平性格或硬造阴谋。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。";
+const LEGACY_V3_LIVING_MIND_LITE_DISCIPLINE_NOTE: &str = "严守知情盲区，不读心、不泄场外信息；忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁哲学术语。";
+
 const LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE: &str = "严守角色知情盲区；潜台词与表里落差绝不直白说破，仅借表面策略与至多一处克制微动作流露；日常克制不硬造冲突；尊重各角色独立诉求与底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学分析腔。";
 const LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；若有潜台词与表里落差则不直白说破，依角色本色自然流露；忠于原作动机、执念、矛盾与作者条件，顺从、坚持、加深或抽离全凭证据决定，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
-const LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
+const LEGACY_V3_LIVING_MIND_DEEP_DISCIPLINE_NOTE: &str = "严守知情盲区，不读心、不泄场外信息；潜台词与表里落差不直白说破，忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文哲学心理术语。";
 
-/// Resolve the effective `@D2` bundled performance discipline note for an analyzer config.
+const LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
+const LEGACY_V3_LIVING_MIND_FOUR_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
+
+fn builtin_discipline_note_parts(template_id: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let normalized = template_id?.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "living_mind_lite" | "living-mind-lite" | "lite" => Some((
+            LIVING_MIND_LITE_CORE_DISCIPLINE_NOTE,
+            LIVING_MIND_LITE_NARRATIVE_DISCIPLINE_NOTE,
+        )),
+        "living_mind_deep" | "living-mind-deep" | "deep" => Some((
+            LIVING_MIND_DEEP_CORE_DISCIPLINE_NOTE,
+            LIVING_MIND_DEEP_NARRATIVE_DISCIPLINE_NOTE,
+        )),
+        "living_mind_four" | "living-mind-four" | "four" => Some((
+            LIVING_MIND_FOUR_CORE_DISCIPLINE_NOTE,
+            LIVING_MIND_FOUR_NARRATIVE_DISCIPLINE_NOTE,
+        )),
+        _ => None,
+    }
+}
+
+fn is_builtin_default_discipline_note(template_id: Option<&str>, note: &str) -> bool {
+    let Some(normalized) = template_id.map(|t| t.trim().to_ascii_lowercase()) else {
+        return false;
+    };
+    match normalized.as_str() {
+        "living_mind_lite" | "living-mind-lite" | "lite" => matches!(
+            note,
+            LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE
+                | LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE
+                | LEGACY_V3_LIVING_MIND_LITE_DISCIPLINE_NOTE
+        ),
+        "living_mind_deep" | "living-mind-deep" | "deep" => matches!(
+            note,
+            LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE
+                | LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE
+                | LEGACY_V3_LIVING_MIND_DEEP_DISCIPLINE_NOTE
+        ),
+        "living_mind_four" | "living-mind-four" | "four" => matches!(
+            note,
+            LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE
+                | LEGACY_V3_LIVING_MIND_FOUR_DISCIPLINE_NOTE
+        ),
+        _ => false,
+    }
+}
+
+/// Resolve the effective `@D2` bundled performance discipline note for an analyzer config,
+/// respecting whether the active preset allows Consciousness narrative/player-agency directives.
 ///
-/// Preserves explicit user/author overrides while seamlessly upgrading untouched legacy
-/// built-in `living_mind_lite` / `living_mind_deep` / `living_mind_four` snapshot notes
-/// to the latest fidelity-grounded defaults.
-pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> Option<String> {
+/// - Explicit user/author custom overrides (not matching current or legacy V1/V2/V3 built-in
+///   defaults of `cfg.template_id`) are returned verbatim regardless of
+///   `include_narrative_directives`.
+/// - Empty notes or untouched built-in defaults (current or legacy V1/V2/V3) resolve to:
+///   - `core` epistemic & personality continuity discipline ONLY when
+///     `include_narrative_directives == false` (third-party presets),
+///   - `core + narrative` when `include_narrative_directives == true` (built-in presets).
+pub fn resolve_effective_discipline_note_for_preset(
+    cfg: &TheaterPersonaAnalyzerConfig,
+    include_narrative_directives: bool,
+) -> Option<String> {
     if let Some(note) = cfg
         .discipline_note
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let normalized_tpl = cfg
-            .template_id
-            .as_deref()
-            .map(|t| t.trim().to_ascii_lowercase());
-        let is_legacy_lite_default = matches!(
-            normalized_tpl.as_deref(),
-            Some("living_mind_lite" | "living-mind-lite" | "lite")
-        ) && matches!(
-            note,
-            LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE | LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE
-        );
-        let is_legacy_deep_default = matches!(
-            normalized_tpl.as_deref(),
-            Some("living_mind_deep" | "living-mind-deep" | "deep")
-        ) && matches!(
-            note,
-            LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE | LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE
-        );
-        let is_legacy_four_default = matches!(
-            normalized_tpl.as_deref(),
-            Some("living_mind_four" | "living-mind-four" | "four")
-        ) && note == LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE;
-        if !is_legacy_lite_default && !is_legacy_deep_default && !is_legacy_four_default {
+        if !is_builtin_default_discipline_note(cfg.template_id.as_deref(), note) {
             return Some(note.to_string());
         }
+    }
+    if let Some((core, narrative)) = builtin_discipline_note_parts(cfg.template_id.as_deref()) {
+        return Some(if include_narrative_directives {
+            format!("{core}{narrative}")
+        } else {
+            core.to_string()
+        });
     }
     cfg.template_id
         .as_deref()
@@ -944,6 +1002,16 @@ pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> 
         .and_then(|tpl| tpl.discipline_note)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Resolve the effective `@D2` bundled performance discipline note for an analyzer config
+/// (built-in preset mode: includes full narrative/agency directives).
+///
+/// Preserves explicit user/author overrides while seamlessly upgrading untouched legacy
+/// built-in `living_mind_lite` / `living_mind_deep` / `living_mind_four` snapshot notes
+/// to the latest fidelity-grounded defaults.
+pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> Option<String> {
+    resolve_effective_discipline_note_for_preset(cfg, true)
 }
 
 /// Extract RUBY analyzer config from SillyTavern character card `data` object
@@ -1833,5 +1901,131 @@ mod tests {
 
         let note = resolve_effective_discipline_note(&four).expect("four discipline note");
         assert!(note.contains("盲区") && note.contains("绝不替{{user}}决定台词、动作或心理"));
+    }
+
+    #[test]
+    fn resolve_effective_discipline_note_for_preset_splits_core_and_narrative_cleanly() {
+        const NARRATIVE_FORBIDDEN_IN_CORE: &[&str] = &[
+            "绝不替{{user}}决定",
+            "替{{user}}决定",
+            "选项菜单",
+            "众人目光齐刷刷",
+            "请示收尾",
+            "起手式",
+            "感官套话",
+            "微动作",
+            "哲学",
+            "术语",
+        ];
+
+        let lite = living_mind_lite_persona_analyzer_config();
+        let deep = living_mind_deep_persona_analyzer_config();
+        let four = living_mind_four_persona_analyzer_config();
+        let universal = default_universal_persona_analyzer_config();
+
+        // (a) include_narrative_directives = false strips all player-agency/anti-menu/style/jargon
+        // clauses across all 3 Living Mind templates while keeping epistemic & fidelity clauses.
+        for (name, cfg, extra_core_marker) in [
+            ("lite", &lite, "知情盲区"),
+            ("deep", &deep, "潜台词与表里落差不直白说破"),
+            ("four", &four, "绝不将分析推测直接写成角色内心独白"),
+        ] {
+            let core = resolve_effective_discipline_note_for_preset(cfg, false)
+                .expect("core discipline note must be present");
+            assert!(
+                core.contains("盲区")
+                    && core.contains("不读心")
+                    && core.contains("场外信息")
+                    && core.contains("忠于原作动机")
+                    && core.contains("执念")
+                    && core.contains("矛盾")
+                    && core.contains(extra_core_marker),
+                "{name} core note must preserve epistemic & fidelity discipline: {core}"
+            );
+            for forbidden in NARRATIVE_FORBIDDEN_IN_CORE {
+                assert!(
+                    !core.contains(forbidden),
+                    "{name} core-only note must NOT contain narrative/agency/style clause {forbidden:?}: {core}"
+                );
+            }
+
+            // (b) include_narrative_directives = true keeps full clauses and matches legacy wrapper.
+            let full = resolve_effective_discipline_note_for_preset(cfg, true)
+                .expect("full discipline note must be present");
+            assert_eq!(Some(full.clone()), resolve_effective_discipline_note(cfg));
+            assert!(full.starts_with(&core));
+            assert!(full.contains("绝不替{{user}}决定台词、动作或心理"));
+            assert!(full.contains("严禁末尾用选项菜单式问句"));
+            assert!(full.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
+        }
+
+        // Universal template still returns None in both modes.
+        assert!(resolve_effective_discipline_note_for_preset(&universal, false).is_none());
+        assert!(resolve_effective_discipline_note_for_preset(&universal, true).is_none());
+
+        // (c) Legacy V1/V2/V3 saved snapshots and cleared notes resolve cleanly through the split.
+        let legacy_cases: &[(&TheaterPersonaAnalyzerConfig, &[&str])] = &[
+            (
+                &lite,
+                &[
+                    "",
+                    LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE,
+                    LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE,
+                    LEGACY_V3_LIVING_MIND_LITE_DISCIPLINE_NOTE,
+                ],
+            ),
+            (
+                &deep,
+                &[
+                    "",
+                    LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE,
+                    LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE,
+                    LEGACY_V3_LIVING_MIND_DEEP_DISCIPLINE_NOTE,
+                ],
+            ),
+            (
+                &four,
+                &[
+                    "",
+                    LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE,
+                    LEGACY_V3_LIVING_MIND_FOUR_DISCIPLINE_NOTE,
+                ],
+            ),
+        ];
+        for (base_cfg, snapshots) in legacy_cases {
+            let expected_core = resolve_effective_discipline_note_for_preset(base_cfg, false);
+            let expected_full = resolve_effective_discipline_note_for_preset(base_cfg, true);
+            for snap in *snapshots {
+                let mut cloned = (*base_cfg).clone();
+                cloned.discipline_note = if snap.is_empty() {
+                    None
+                } else {
+                    Some((*snap).to_string())
+                };
+                assert_eq!(
+                    resolve_effective_discipline_note_for_preset(&cloned, false),
+                    expected_core
+                );
+                assert_eq!(
+                    resolve_effective_discipline_note_for_preset(&cloned, true),
+                    expected_full
+                );
+            }
+        }
+
+        // (d) Custom user/author discipline_note override is preserved verbatim in both modes.
+        let custom_text = "作者自定义约束：严格遵循剧本阶段条件，绝不替{{user}}做决定。";
+        for base_cfg in [&lite, &deep, &four, &universal] {
+            let mut custom_cfg = base_cfg.clone();
+            custom_cfg.discipline_note = Some(custom_text.into());
+            assert_eq!(
+                resolve_effective_discipline_note_for_preset(&custom_cfg, false).as_deref(),
+                Some(custom_text)
+            );
+            assert_eq!(
+                resolve_effective_discipline_note_for_preset(&custom_cfg, true).as_deref(),
+                Some(custom_text)
+            );
+        }
     }
 }

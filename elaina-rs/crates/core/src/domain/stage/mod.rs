@@ -62,7 +62,7 @@ pub use persona_analyzer::{
     normalize_ontology_npc_key, normalize_ontology_presence, parse_ontology_npc_cards,
     parse_ruby_analyzer_json, parse_ruby_analyzer_json_str, parse_single_ontology_mind_text,
     persona_analyzer_config_by_template, resolve_effective_discipline_note,
-    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterOntologyMind,
+    resolve_effective_discipline_note_for_preset, sanitize_persona_cliches, TheaterBranchPersonaState, TheaterOntologyMind,
     TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
     TheaterPersonaFormatProtection,
 };

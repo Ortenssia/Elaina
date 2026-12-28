@@ -3809,6 +3809,7 @@ async fn external_preset_capabilities_override_drives_lore_sinking_raw_history_a
         wrap_marker_headers: true,
         prefer_raw_history: true,
         sink_dynamic_lore_to_tail: true,
+        allow_consciousness_narrative_directives: None,
     });
     assert!(
         build_continue_fallback_user_instruction(&ext_preset, "干净正文。")

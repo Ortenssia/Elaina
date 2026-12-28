@@ -6086,6 +6086,17 @@ pub(super) async fn build_turn_assembly_with_world_context(
     };
 
     let activated_lore_hit_count = final_lore_hits.len();
+    let world_eligible_lore_hits: Vec<AttributedLoreHit> = final_lore_hits
+        [..activated_lore_hit_count]
+        .iter()
+        .filter(|h| {
+            crate::service::performance::prompt_assembler::preset_allows_lorebook_position(
+                preset,
+                h.hit.position,
+            )
+        })
+        .cloned()
+        .collect();
     let world_inference_output = build_world_inference_for_turn(
         session,
         card,
@@ -6099,17 +6110,18 @@ pub(super) async fn build_turn_assembly_with_world_context(
         &visibility_scope,
         &restricted_concealed_tokens,
         &restricted_unaware_tokens,
-        &final_lore_hits[..activated_lore_hit_count],
+        &world_eligible_lore_hits,
         world_curated_rules,
         world_suppression_keys,
     );
 
-    let persona_dossier_hits = build_persona_dossier_lorebook_hits_scoped(
+    let persona_dossier_hits = build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
         session,
         branch_leaf_id,
         &turn_texts,
         user_text,
         Some(&visibility_scope),
+        preset.allows_consciousness_narrative_directives(),
     );
     final_lore_hits.extend(persona_dossier_hits);
     let universal_state_hits = build_universal_state_lorebook_hits_with_player(

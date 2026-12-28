@@ -362,6 +362,80 @@ pub fn effective_lorebook_placement(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresetSlotState {
+    Absent,
+    Disabled,
+    Enabled,
+}
+
+impl PresetSlotState {
+    fn observe(&mut self, enabled: bool) {
+        match (*self, enabled) {
+            (_, true) => *self = Self::Enabled,
+            (Self::Absent, false) => *self = Self::Disabled,
+            (Self::Disabled | Self::Enabled, false) => {}
+        }
+    }
+
+    fn is_absent(self) -> bool {
+        self == Self::Absent
+    }
+
+    fn is_disabled(self) -> bool {
+        self == Self::Disabled
+    }
+}
+
+fn resolve_preset_slot_state(preset: &TheaterPreset, identifier: &str) -> PresetSlotState {
+    let mut state = PresetSlotState::Absent;
+    for block in &preset.prompts {
+        if block.identifier == identifier {
+            state.observe(block.enabled);
+        }
+    }
+    state
+}
+
+fn preset_references_any_outlet(preset: &TheaterPreset) -> bool {
+    preset.prompts.iter().any(|block| {
+        block.enabled
+            && block
+                .content
+                .to_ascii_lowercase()
+                .contains("{{outlet::")
+    })
+}
+
+/// Returns whether `preset` allows lorebook entries at `pos` to enter the assembled prompt.
+///
+/// Single source of truth aligned with `assemble_theater_prompt_with_extras`:
+/// - `BeforeChar`: allowed unless a `worldInfoBefore` marker exists in `preset.prompts` and all
+///   occurrences are disabled (`Enabled` or `Absent` -> `true`; `Disabled` -> `false`).
+/// - `AfterChar`: allowed unless a `worldInfoAfter` marker exists in `preset.prompts` and all
+///   occurrences are disabled (`Enabled` or `Absent` -> `true`; `Disabled` -> `false`).
+/// - `EMTop` / `EMBottom`: allowed unless a `dialogueExamples` marker exists in `preset.prompts`
+///   and all occurrences are disabled (`Enabled` or `Absent` -> `true`; `Disabled` -> `false`).
+/// - `ANTop` / `ANBottom` / `AtDepth`: always allowed (injected directly via Author's Note / `@D`
+///   in-chat slots independent of pre-history marker toggles).
+/// - `Outlet`: allowed only when at least one enabled block in `preset.prompts` references
+///   `{{outlet::...}}`.
+pub fn preset_allows_lorebook_position(preset: &TheaterPreset, pos: LorebookPosition) -> bool {
+    match pos {
+        LorebookPosition::BeforeChar => {
+            !resolve_preset_slot_state(preset, "worldInfoBefore").is_disabled()
+        }
+        LorebookPosition::AfterChar => {
+            !resolve_preset_slot_state(preset, "worldInfoAfter").is_disabled()
+        }
+        LorebookPosition::EMTop | LorebookPosition::EMBottom => {
+            !resolve_preset_slot_state(preset, "dialogueExamples").is_disabled()
+        }
+        LorebookPosition::ANTop | LorebookPosition::ANBottom | LorebookPosition::AtDepth => true,
+        LorebookPosition::Outlet => preset_references_any_outlet(preset),
+    }
+}
+
 fn is_box_drawing_char(ch: char) -> bool {
     matches!(ch, '\u{2500}'..='\u{257F}' | '¦' | '｜')
 }
@@ -665,8 +739,10 @@ pub fn assemble_theater_prompt_with_extras(
     let mut outlet_lore_items: Vec<&AttributedLoreHit> = Vec::new();
     let mut depth_lore_items: Vec<(&AttributedLoreHit, usize, bool)> = Vec::new();
     for item in input.lore_hits {
+        let sink_allowed = input.sink_green_light_to_tail
+            && preset_allows_lorebook_position(preset, item.hit.position);
         let (effective_position, effective_depth) =
-            effective_lorebook_placement(&item.hit, input.sink_green_light_to_tail);
+            effective_lorebook_placement(&item.hit, sink_allowed);
         let sunk_to_tail = effective_position != item.hit.position;
         match effective_position {
             LorebookPosition::BeforeChar => before_lore_items.push(item),
@@ -883,25 +959,6 @@ pub fn assemble_theater_prompt_with_extras(
             after_cbs
         }
     };
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum PresetSlotState {
-        Absent,
-        Disabled,
-        Enabled,
-    }
-    impl PresetSlotState {
-        fn observe(&mut self, enabled: bool) {
-            match (*self, enabled) {
-                (_, true) => *self = Self::Enabled,
-                (Self::Absent, false) => *self = Self::Disabled,
-                (Self::Disabled | Self::Enabled, false) => {}
-            }
-        }
-        fn is_absent(self) -> bool {
-            self == Self::Absent
-        }
-    }
 
     let mut depth_injections: Vec<DepthInjection> = Vec::new();
     let mut cached_lore_before: Option<String> = None;
@@ -1553,20 +1610,29 @@ pub fn assemble_theater_prompt_with_extras(
             depth: *effective_depth,
             rendered_content: wi_rx.output.clone(),
         });
+        let is_persona_dossier = item.worldbook_name == "动态人设档案"
+            || item.worldbook_name == "四元意识投影"
+            || item.hit.id.starts_with("__elaina_persona_dossier_")
+            || item.hit.id.starts_with("__elaina_living_mind_");
+        let is_universal_state = item.worldbook_name == "通用世界状态档案"
+            || item.hit.id == "__elaina_universal_world_state_d2__";
+        let depth_source = if is_persona_dossier {
+            format!("动态人设档案 · {} (@D{})", item.hit.name, effective_depth)
+        } else if is_universal_state {
+            format!("通用状态 · {} (@D{})", item.hit.name, effective_depth)
+        } else if *sunk_to_tail {
+            format!("世界书「{}」@D{}（绿灯沉底）", item.hit.name, effective_depth)
+        } else {
+            format!("世界书「{}」@D{}", item.hit.name, effective_depth)
+        };
         let mut depth_inj = DepthInjection::new(
             *effective_depth,
             item.hit.order,
             item.hit.role,
-            if *sunk_to_tail {
-                format!("世界书「{}」@D{}（绿灯沉底）", item.hit.name, effective_depth)
-            } else {
-                format!("世界书「{}」@D{}", item.hit.name, effective_depth)
-            },
+            depth_source,
             wi_rx.output,
         );
-        if item.worldbook_name == "动态人设档案"
-            || item.hit.id.starts_with("__elaina_persona_dossier_")
-        {
+        if is_persona_dossier {
             depth_inj = depth_inj.with_shed_tier(ShedPriority::PersonaAnalyzer);
         }
         depth_injections.push(depth_inj);
@@ -1699,7 +1765,10 @@ pub fn assemble_theater_prompt_with_extras(
                 1,
                 86,
                 PromptRole::System,
-                format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
+                format!(
+                    "历史RAG · 远古剧情精准召回 ({} 段 @D1)",
+                    input.recalled_memories.len()
+                ),
                 format!("{rag_heading}\n{}", lines.join("\n\n")),
             )
             .with_shed_tier(ShedPriority::RecalledMemories)
@@ -2033,7 +2102,7 @@ pub fn assemble_theater_prompt_with_extras(
                     2,
                     79,
                     PromptRole::System,
-                    "世界细节公共见闻 (@D2)".into(),
+                    "世界细节提示 · 公共见闻 (@D2)".into(),
                     framed,
                 )
                 .with_shed_tier(ShedPriority::WorldInference)
@@ -2805,8 +2874,10 @@ pub fn assemble_theater_prompt_with_extras(
                 || !sp.tool_bindings.is_empty()
         });
     let card_protocol_guard = build_card_mvu_protocol_guard(
-        &pre_history,
-        &depth_injections,
+        card,
+        cached_char_post_history.as_deref(),
+        &rendered_lorebook_hits,
+        preset,
         &post_history_rel,
         has_active_spreset_request_hook,
     );
@@ -3182,19 +3253,35 @@ fn post_history_has_preset_format_envelope(post_history_rel: &[DraftMessage]) ->
 }
 
 fn build_card_mvu_protocol_guard(
-    pre_history: &[DraftMessage],
-    depth_injections: &[DepthInjection],
+    card: &CharacterCard,
+    rendered_char_post_history: Option<&str>,
+    rendered_lorebook_hits: &[RenderedLorebookHit],
+    preset: &TheaterPreset,
     post_history_rel: &[DraftMessage],
     spreset_enabled: bool,
 ) -> Option<String> {
     let mut var_tags: Vec<String> = Vec::new();
     let mut placeholder_tags: Vec<String> = Vec::new();
 
-    for msg in pre_history {
-        collect_card_mvu_protocol_tags(&msg.content, &mut var_tags, &mut placeholder_tags);
+    for card_text in [
+        card.description.as_str(),
+        card.system_prompt.as_str(),
+        card.personality.as_str(),
+        card.scenario.as_str(),
+        rendered_char_post_history.unwrap_or(""),
+    ] {
+        if !card_text.is_empty() {
+            collect_card_mvu_protocol_tags(card_text, &mut var_tags, &mut placeholder_tags);
+        }
     }
-    for inj in depth_injections {
-        collect_card_mvu_protocol_tags(&inj.content, &mut var_tags, &mut placeholder_tags);
+    for hit in rendered_lorebook_hits {
+        if hit.entry_id.starts_with("__elaina_") {
+            continue;
+        }
+        if !preset_allows_lorebook_position(preset, hit.position) {
+            continue;
+        }
+        collect_card_mvu_protocol_tags(&hit.rendered_content, &mut var_tags, &mut placeholder_tags);
     }
 
     if var_tags.is_empty() {
@@ -8608,6 +8695,7 @@ mod tests {
             wrap_marker_headers: true,
             prefer_raw_history: false,
             sink_dynamic_lore_to_tail: true,
+            allow_consciousness_narrative_directives: None,
         });
 
         let assembled = assemble_theater_prompt(
@@ -10650,5 +10738,416 @@ mod tests {
             Some("<game>\n"),
             "preset Assistant Prefill must remain the final message untouched"
         );
+    }
+
+    #[test]
+    fn preset_allows_lorebook_position_matches_enabled_disabled_and_absent_markers() {
+        use crate::domain::stage::PromptBlock;
+
+        let mk_marker = |ident: &str, enabled: bool| PromptBlock {
+            id: format!("m_{ident}_{enabled}"),
+            identifier: ident.into(),
+            name: ident.into(),
+            role: PromptRole::System,
+            content: String::new(),
+            enabled,
+            marker: true,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        };
+
+        // 1. Absent markers -> BeforeChar / AfterChar / EMTop / EMBottom allowed (fallback),
+        // AN / AtDepth allowed, Outlet disallowed without {{outlet::...}} reference.
+        let mut absent_preset = default_direct_narrative_preset();
+        absent_preset.prompts.retain(|b| {
+            !matches!(
+                b.identifier.as_str(),
+                "worldInfoBefore" | "worldInfoAfter" | "dialogueExamples"
+            )
+        });
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::BeforeChar));
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::AfterChar));
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::EMTop));
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::EMBottom));
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::ANTop));
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::ANBottom));
+        assert!(preset_allows_lorebook_position(&absent_preset, LorebookPosition::AtDepth));
+        assert!(!preset_allows_lorebook_position(&absent_preset, LorebookPosition::Outlet));
+
+        // 2. Explicitly disabled markers -> BeforeChar / AfterChar / EMTop / EMBottom disallowed;
+        // AN / AtDepth stay allowed.
+        let mut disabled_preset = absent_preset.clone();
+        disabled_preset.prompts.push(mk_marker("worldInfoBefore", false));
+        disabled_preset.prompts.push(mk_marker("worldInfoAfter", false));
+        disabled_preset.prompts.push(mk_marker("dialogueExamples", false));
+        disabled_preset.prompts.push(PromptBlock {
+            id: "disabled_outlet_ref".into(),
+            identifier: "disabled_outlet_ref".into(),
+            name: "Disabled Outlet".into(),
+            role: PromptRole::System,
+            content: "ignored {{outlet::MagicBox}}".into(),
+            enabled: false,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+        assert!(!preset_allows_lorebook_position(&disabled_preset, LorebookPosition::BeforeChar));
+        assert!(!preset_allows_lorebook_position(&disabled_preset, LorebookPosition::AfterChar));
+        assert!(!preset_allows_lorebook_position(&disabled_preset, LorebookPosition::EMTop));
+        assert!(!preset_allows_lorebook_position(&disabled_preset, LorebookPosition::EMBottom));
+        assert!(preset_allows_lorebook_position(&disabled_preset, LorebookPosition::ANTop));
+        assert!(preset_allows_lorebook_position(&disabled_preset, LorebookPosition::ANBottom));
+        assert!(preset_allows_lorebook_position(&disabled_preset, LorebookPosition::AtDepth));
+        assert!(!preset_allows_lorebook_position(&disabled_preset, LorebookPosition::Outlet));
+
+        // 3. Enabled markers (including duplicate disabled + enabled -> enabled wins) & enabled Outlet reference.
+        let mut enabled_preset = disabled_preset.clone();
+        enabled_preset.prompts.push(mk_marker("worldInfoBefore", true));
+        enabled_preset.prompts.push(mk_marker("worldInfoAfter", true));
+        enabled_preset.prompts.push(mk_marker("dialogueExamples", true));
+        enabled_preset.prompts.push(PromptBlock {
+            id: "enabled_outlet_ref".into(),
+            identifier: "enabled_outlet_ref".into(),
+            name: "Enabled Outlet".into(),
+            role: PromptRole::System,
+            content: "active {{OUTLET::MagicBox}}".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+        assert!(preset_allows_lorebook_position(&enabled_preset, LorebookPosition::BeforeChar));
+        assert!(preset_allows_lorebook_position(&enabled_preset, LorebookPosition::AfterChar));
+        assert!(preset_allows_lorebook_position(&enabled_preset, LorebookPosition::EMTop));
+        assert!(preset_allows_lorebook_position(&enabled_preset, LorebookPosition::EMBottom));
+        assert!(preset_allows_lorebook_position(&enabled_preset, LorebookPosition::Outlet));
+
+        // 4. Even when `sink_green_light_to_tail = true`, a disabled `worldInfoBefore` marker must
+        // prevent green-light BeforeChar entries from leaking into `@D1`.
+        let card = sample_card();
+        let green_before_hit = vec![AttributedLoreHit {
+            worldbook_name: "测试世界书".into(),
+            hit: LorebookMatch {
+                id: "green_before".into(),
+                name: "禁入角色前词条".into(),
+                content: "SECRET_BEFORE_CHAR_MARKER".into(),
+                priority: 10,
+                order: 50,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        }];
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_dis_wi",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "你好",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &disabled_preset,
+                card: &card,
+                history: &[],
+                current_user_text: "你好",
+                lore_hits: &green_before_hit,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: true,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        assert!(
+            assembled
+                .trace
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("SECRET_BEFORE_CHAR_MARKER")),
+            "disabled worldInfoBefore must not leak green-light BeforeChar hit even with sink_green_light_to_tail"
+        );
+    }
+
+    #[test]
+    fn card_protocol_guard_ignores_preset_only_mvu_mentions_on_non_mvu_card() {
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        if let Some(main_blk) = preset.prompts.iter_mut().find(|p| p.identifier == "main") {
+            main_blk.content = "若角色卡约定 <UpdateVariable> 或 <StatusPlaceHolderImpl/>，按卡内要求输出。".into();
+        }
+        preset.prompts.push(crate::domain::stage::PromptBlock {
+            id: "fmt_tail".into(),
+            name: "输出格式".into(),
+            identifier: "fmt_tail".into(),
+            role: PromptRole::System,
+            enabled: true,
+            marker: false,
+            content: "正文后输出 <options> 和 <summary>。".into(),
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_non_mvu_guard",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "继续",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "继续",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        assert!(
+            assembled.card_protocol_guard.is_none(),
+            "preset-only <UpdateVariable> compatibility note must not trigger card protocol guard on non-MVU cards"
+        );
+        assert!(assembled
+            .trace
+            .messages
+            .iter()
+            .all(|m| !m.content.contains(CARD_PROTOCOL_GUARD_MARKER)));
+    }
+
+    #[test]
+    fn prompt_trace_source_labels_distinguish_theater_native_injections() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        let card = sample_card();
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("n1".into()),
+                user_text: Some("第一句".into()),
+                assistant_text: "第一答".into(),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("n2".into()),
+                user_text: Some("第二句".into()),
+                assistant_text: "第二答".into(),
+                attachments: Vec::new(),
+            },
+        ];
+        let native_hits = vec![
+            AttributedLoreHit {
+                worldbook_name: "动态人设档案".into(),
+                hit: LorebookMatch {
+                    id: "__elaina_persona_dossier_mind__".into(),
+                    name: "角色意识投影".into(),
+                    content: "意识投影正文".into(),
+                    priority: 10,
+                    order: 78,
+                    position: LorebookPosition::AtDepth,
+                    depth: 2,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "通用世界状态档案".into(),
+                hit: LorebookMatch {
+                    id: "__elaina_universal_world_state_d2__".into(),
+                    name: "通用世界状态档案".into(),
+                    content: "通用状态正文".into(),
+                    priority: 12,
+                    order: 77,
+                    position: LorebookPosition::AtDepth,
+                    depth: 2,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+        ];
+        let recalled = vec![RecalledHistoryExcerpt {
+            node_id: "old_1".into(),
+            chapter_index: 1,
+            time_label: Some("第1天".into()),
+            excerpt: "往日旧事".into(),
+            score: 0.9,
+            matched_by_semantic: true,
+        }];
+        let mut tables = crate::service::performance::default_theater_memory_tables();
+        tables[0].rows.push(vec![
+            "傍晚".into(),
+            "旧教学楼".into(),
+            "晴".into(),
+            "阮轻梦".into(),
+            "窗边".into(),
+        ]);
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_trace_labels",
+            turn_index: 3,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "第三句",
+            last_char_message: "第二答",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let extras = PromptAssemblyExtras {
+            world_inference_cue: Some("今天是社团招新截止日。"),
+            ..Default::default()
+        };
+        let out = assemble_theater_prompt_with_extras(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "第三句",
+                lore_hits: &native_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &tables,
+                memory_table_enabled: true,
+                memory_table_auto_extract: false,
+                recalled_memories: &recalled,
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &extras,
+            &ctx,
+            &mut state,
+        );
+        let sources: Vec<&str> = out.trace.messages.iter().map(|m| m.source.as_str()).collect();
+        assert!(sources.iter().any(|s| s.contains("动态人设档案") && !s.starts_with("世界书「")));
+        assert!(sources.iter().any(|s| s.contains("通用状态") && !s.starts_with("世界书「")));
+        assert!(sources.iter().any(|s| s.contains("世界细节提示")));
+        assert!(sources.iter().any(|s| s.contains("历史RAG") && s.contains("远古剧情精准召回")));
+        assert!(sources.iter().any(|s| s.contains("记忆表册")));
     }
 }
