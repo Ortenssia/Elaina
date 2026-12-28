@@ -21,11 +21,10 @@ backlog and known risks. Keep this page short; history belongs in `archive/`.
 
 | Module | State | Owning route or reference |
 |---|---|---|
-| Breathing Companion & VN Theater (Lumos v2 + unified StageBeat core + Multimodal VN RP) | Active main line | [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) |
-| Lumos (desktop companion: life simulation, dialogue, memory, speech) | Active (upgrading under redesign) | [LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md) |
+| Breathing Companion & VN Theater (Lumos v2 + unified StageBeat core + Multimodal VN RP) | Active main line (`1.0.0` shipped) | [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md), [THEATER_ARCHITECTURE.md](./reference/THEATER_ARCHITECTURE.md) |
+| Lumos (desktop companion: life simulation, dialogue, memory, speech) | Active | [LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md) |
 | Agent Runtime (shared tool loop) | Maintenance | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
-| Stardust Workbench (魔女工坊) | Retiring (Phase 1 removal) | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md) |
-| Stardust Activities (Werewolf, Thorn Ruins, roleplay chapters) | Retiring (Phase 1 removal) | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
+| Stardust Workbench & Activities (Werewolf, Thorn Ruins, Coding Hub) | Retired (removed in Redesign Phase 1A–1C; legacy DB tables preserved untouched) | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md), [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 
 Platform: Windows is the verified desktop runtime. Linux compatibility rules
 remain in force ([LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md));
@@ -37,24 +36,27 @@ This table is the authoritative list. A plan not listed here is historical.
 
 | Program | Purpose |
 |---|---|
-| [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Active main route: strip Stardust productivity/activity surfaces, build unified StageBeat/voice/visual core, Tier 0-2 companion perception + L0-L3 Presence, and Multimodal VN RP Theater. |
-| [COMPANION_RP_ARCHITECTURE_FLATTENING_PLAN.md](./programs/COMPANION_RP_ARCHITECTURE_FLATTENING_PLAN.md) | Five-stage heavy refactoring to converge the codebase strictly on Emotional Companion and VN RP Theater and flatten legacy OS/protocol layers. |
-| [PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md](./programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md) | Cross-stack performance, memory, bundle/binary size, and code-efficiency optimization (Waves 1–4) plus Mascot renderer evolution (WebGL2 vs native `wgpu` + DirectComposition). |
-| [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Eight verified passes of first-party code reduction. |
-| [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
-| [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
-| [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos; Workbench chat searches through its assistants' DeepSeek route or MCP servers. |
-| [GRIMOIRE_SETTINGS_AND_SPLASH_REDESIGN_PLAN.md](./programs/GRIMOIRE_SETTINGS_AND_SPLASH_REDESIGN_PLAN.md) | Sunlit cotton-rag parchment Grimoire redesign for `LoadingScreen` (`魔法扉页`) and `SettingsPanel` (`星相仪`) with canonical Elaina lineart and props. |
-| [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS variable macros, regex scripts, and dual-surface Grimoire Codex UI (`藏书阁` + `星相仪`). |
+| [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) | Active Waves 1–3 full-stack Theater audit remediation across Docs, Rust core/runtime/infra, Web frontend/sandbox, and CI/hygiene/Android packaging. |
+| [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Main product route (Phases 0–6.32 completed & history archived): pure desktop companion + unified StageBeat/voice/visual core + Multimodal VN RP Theater. |
+| [THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md) | Theater performance baseline, IPC lightweighting, story-tree indexing, cross-platform sandbox consolidation, and Codex/Window architecture governance (Steps 1–9 completed; history archived). |
+| [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS macros, regex scripts, branch memory/RAG, Codex UI, and Updates Center (Phases 1–47 history archived). |
+| [THEATER_TAVERN_DYNAMIC_STAGE_PLAN.md](./programs/THEATER_TAVERN_DYNAMIC_STAGE_PLAN.md) | Protocol-only Tavern Card V2/V3/`.charx` compatibility and dynamic stage contract (historical wave log archived). |
 | [THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md](./programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md) | Performance-bounded dual-pipeline Theater rendering (`Grimoire` vs `TavernCompat`), isolated `elaina-sandbox` protocol with lazy local vendor runtimes, standardized `TavernBridge` RPC + worldbook/floor/variable CRUD, and ST `SlashEngine`. |
-| [THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md](./programs/THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md) | Isolated V8 sandbox runtime for SillyTavern preset extensions (`SPreset` `FinalRequestProcessing`/`ToolBindings`/`OutputPreprocessing`/`ChatSquash` and preset-level `TavernHelper` lifecycle scripts) without main-window script injection. |
-| [THEATER_CARD_WORKSHOP_PLAN.md](./programs/THEATER_CARD_WORKSHOP_PLAN.md) | Integrated SillyTavern-compatible Character Card Authoring Workbench (`写卡工坊`) with V2/V3 PNG/JSON encoding, real-BPE Token linter, reviewable AI Card Copilot Diff proposals, instant hot-playtest, and external-Agent workspace directory sync. |
+| [THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md](./programs/THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md) | Isolated V8 sandbox runtime for SillyTavern preset extensions (`SPreset` Phase 1 shipped; preset-level `TavernHelper` Phase 2 deferred). |
+| [THEATER_CONSCIOUSNESS_PLAN.md](./programs/THEATER_CONSCIOUSNESS_PLAN.md) | Character continuity, actor-targeted lorebook grounding, unified visibility scope, opt-in four-part `living_mind_four` `MindJournal`, and offstage autonomous agendas (Increments A–D implemented; Increment E live eval pending). |
+| [THEATER_WORLD_SYSTEM_PLAN.md](./programs/THEATER_WORLD_SYSTEM_PLAN.md) | Bounded world inference (W0–W2d implemented) and Phase 5 branch-aware resource/agreement settlement design. |
+| [THEATER_ANDROID_AND_SYNC_PLAN.md](./programs/THEATER_ANDROID_AND_SYNC_PLAN.md) | Standalone offline Android Theater (Tauri v2 mobile, zero mobile TTS), conflict-free story-tree bidirectional sync (LAN/Tailscale + WebDAV), mobile responsive shell, and GitHub Actions APK pipeline. |
+| [COMPANION_RP_ARCHITECTURE_FLATTENING_PLAN.md](./programs/COMPANION_RP_ARCHITECTURE_FLATTENING_PLAN.md) | Five-stage refactoring to converge the codebase strictly on Emotional Companion and VN RP Theater and flatten legacy OS/protocol layers. |
+| [PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md](./programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md) | Cross-stack performance, memory, bundle/binary size, and code-efficiency optimization (Waves 1–4) plus Mascot renderer evolution (WebGL2 vs native `wgpu` + DirectComposition). |
+| [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Verified passes of first-party code reduction and zero-Python runtime cleanup. |
+| [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and governance lifecycle rules. |
+| [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | Single persisted provider model catalog across settings and Theater model pickers. |
+| [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos. |
+| [GRIMOIRE_SETTINGS_AND_SPLASH_REDESIGN_PLAN.md](./programs/GRIMOIRE_SETTINGS_AND_SPLASH_REDESIGN_PLAN.md) | Sunlit cotton-rag parchment Grimoire redesign for `LoadingScreen` and `SettingsPanel` with canonical Elaina lineart and props. |
 | [CHARACTER_ASSET_TUNING_PLAN.md](./programs/CHARACTER_ASSET_TUNING_PLAN.md) | Running record of character voice and skin tuning. |
 | [AVATAR_RIG_V4_REFACTOR_PLAN.md](./programs/AVATAR_RIG_V4_REFACTOR_PLAN.md) | Strong-contract `Avatars/` directory refactor, unified Rig manifest (`CHARACTER_RIG_SPEC.md`), shared FK skeleton, partitioned cloth soft-mesh, and zero-lag lip-sync. |
 | [AVATAR_WORKSHOP_PLAN.md](./programs/AVATAR_WORKSHOP_PLAN.md) | Wardrobe one-click `.elaina-avatar.zip` package importer (`elaina-core` + `Web`) and standalone cross-platform Grimoire Atelier (`Workshop/`). |
-| [PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](./programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md) | Path decoupling (read-only resources vs writable user data), zero-config embedded SQLite memory backend alongside PostgreSQL, and future installer/asset-pack distribution. |
-| [THEATER_ANDROID_AND_SYNC_PLAN.md](./programs/THEATER_ANDROID_AND_SYNC_PLAN.md) | Standalone offline Android Theater (Tauri v2 mobile, zero mobile TTS), conflict-free story-tree bidirectional sync (LAN/Tailscale + WebDAV), mobile responsive shell, and GitHub Actions APK pipeline. |
-| [THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md) | 9-step Theater performance baseline, IPC lightweighting, story-tree indexing, cross-platform sandbox consolidation, and Codex/Window architecture governance. |
+| [PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](./programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md) | Path decoupling (read-only resources vs writable user data), zero-config embedded SQLite memory backend alongside PostgreSQL, and installer/asset-pack distribution. |
 
 ## Now And Next
 
@@ -82,7 +84,7 @@ This table is the authoritative list. A plan not listed here is historical.
   with independent topics and reliable Workbench handoff).
 - **Code ablation**: eleven passes (15 batches) are complete; Batches 13–15 (plus Wave 1 dead UI wrapper cleanup) removed `Data/*.html` prototypes, `social-connector/`, Social Account & Mobile Control Plane (`axum`), post-Stardust dead modules, and all 5 runtime Python subprocess paths (local E5 worker, runtime PSD→PNG conversion, managed local Python TTS servers/mode-probes/exporters), reducing first-party source/prototypes by `~20,500` lines (`elaina-core --lib` at `0` warnings, `0` runtime Python spawns) while keeping remote APIs and native ONNX (`elaina-tts-native`) intact.
   See the [ablation record](./programs/CODE_ABLATION_PLAN.md).
-- **Next**: Execute [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) Phase 1 (strip Stardust Workbench, Coding Hub, and V6 Activities cleanly without dropping existing database tables), then build the unified StageBeat/voice/visual core, ambient companion perception + Presence, and Multimodal VN RP Theater.
+- **Next**: Execute [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) Waves 1–3 (documentation governance, Rust sidecar/SSRF/Android/cleanup hardening, Web drift/store/modularization fixes, and CI/Android packaging gates), followed by live acceptance of Phase 5/5.1 Theater World & Consciousness tracks.
 
 ## Paused
 
@@ -120,13 +122,13 @@ Open items from archived plans that are not on the current route.
 
 - Visual layout, animation quality, audible output and live-provider quality
   are judged by the user; background verification does not prove them.
-- The main frontend JavaScript chunk is about 574 KB; Workbench views and the
-  shared chat timeline load as separate chunks. Bundle-size warnings remain.
-- Core library tests report 52 existing warnings, mostly unused imports;
-  the Windows desktop build reports the conditional shortcut `Unsupported`
-  variant as unused. These warnings are not acceptance failures.
-- Most rendered checks share `Web/scripts/lib/playwright-browser.mjs`;
-  drawing and Hub still have their own headless-browser launch setup.
+- In `Web/dist/assets/`, the main entry chunk (`index-*.js`) is about 374 KB
+  while the lazy `TheaterWindow-*.js` chunk is about 1,111 KB; further Theater
+  bundle modularization is tracked in
+  [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md).
+- All remaining Playwright rendered checks share
+  `Web/scripts/lib/playwright-browser.mjs`; pure-Node Theater checks are being
+  wired into `Web/package.json` and CI workflows under Wave 2 remediation.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.
 - Headless Edge prints no DOM while its own update waits for a restart; run

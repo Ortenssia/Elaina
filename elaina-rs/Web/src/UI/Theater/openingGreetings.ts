@@ -61,7 +61,7 @@ function compileRegex(raw: string): RegExp | null {
  * Strips protocol tags, hidden variable initializers, inline styles/scripts, and HTML markup
  * to recover clean readable story prose while preserving natural paragraph breaks.
  */
-export function extractReadableOpeningProse(raw: string): string {
+function extractReadableOpeningProse(raw: string): string {
   if (!raw) return "";
   const sanitized = sanitizeTheaterProtocolOutput(raw, {
     stripVariableUpdates: true,
@@ -173,7 +173,7 @@ export interface MatchedInteractiveOpening {
  * `永夜小区` `[入住登记]` -> `<span data-yy-open-mount="1"></span>`) handled by enabled
  * `tavernHelperScripts` entries that mount an interactive UI.
  */
-export function findMatchingInteractiveOpeningScripts(
+function findMatchingInteractiveOpeningScripts(
   raw: string,
   regexScripts?: TheaterRegexScript[] | null,
   helperScripts?: TheaterTavernHelperScript[] | null,

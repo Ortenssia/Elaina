@@ -180,7 +180,9 @@ export function useSyncTheaterVisualBridge(
   projection: TheaterVisualState,
   handlers: TheaterVisualHandlers,
 ): void {
-  theaterVisualStore.bindHandlers(handlers);
+  useLayoutEffect(() => {
+    theaterVisualStore.bindHandlers(handlers);
+  });
   useLayoutEffect(() => {
     theaterVisualStore.setState(projection);
   }, [

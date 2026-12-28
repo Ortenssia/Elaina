@@ -1,39 +1,17 @@
 //! Theater memory ledger maintenance, sidecar sparks/impersonation, and chronicle archiving.
 
 use super::*;
+use crate::service::performance::memory_table::{
+    extract_row_values, find_column_index, find_table_index, is_explicit_clear_token,
+    is_preserve_placeholder, json_cell_to_string, normalize_row_len,
+};
 
 pub(crate) const PENDING_MEMORY_REFRESH_CAP: usize = 16;
-const MAX_MANUAL_MEMORY_TABLE_TRACKER_ENTRIES: usize = 2048;
+pub(crate) const MAX_MANUAL_MEMORY_TABLE_TRACKER_ENTRIES: usize = 2048;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ManualMemoryTableEditRecord {
     pub(crate) field_revs: std::collections::HashMap<String, u64>,
-}
-
-static MANUAL_MEMORY_TABLE_REV_SEQ: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-static MANUAL_MEMORY_TABLE_EDITS: std::sync::OnceLock<
-    Mutex<std::collections::HashMap<(String, String), ManualMemoryTableEditRecord>>,
-> = std::sync::OnceLock::new();
-
-fn manual_memory_table_edits_map(
-) -> &'static Mutex<std::collections::HashMap<(String, String), ManualMemoryTableEditRecord>> {
-    MANUAL_MEMORY_TABLE_EDITS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub(crate) fn current_manual_memory_table_rev() -> u64 {
-    MANUAL_MEMORY_TABLE_REV_SEQ.load(std::sync::atomic::Ordering::Acquire)
-}
-
-fn snapshot_manual_memory_table_record(
-    session_id: &str,
-    node_id: &str,
-) -> Option<ManualMemoryTableEditRecord> {
-    let map = manual_memory_table_edits_map()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    map.get(&(session_id.to_string(), node_id.to_string()))
-        .cloned()
 }
 
 fn is_manual_memory_key_touched(
@@ -80,154 +58,55 @@ fn find_memory_row_by_identity(
 }
 
 fn record_manual_memory_table_edit(
+    tracker: &BoundedManualEditTracker<ManualMemoryTableEditRecord>,
     session_id: &str,
     node_id: &str,
     prev: &[TheaterMemoryTable],
     next: &[TheaterMemoryTable],
 ) -> u64 {
-    let rev = MANUAL_MEMORY_TABLE_REV_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    let mut map = manual_memory_table_edits_map()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if map.len() >= MAX_MANUAL_MEMORY_TABLE_TRACKER_ENTRIES {
-        map.clear();
-    }
-    let rec = map
-        .entry((session_id.to_string(), node_id.to_string()))
-        .or_default();
-
-    for old_tbl in prev {
-        let Some(new_tbl) = next.iter().find(|t| t.id == old_tbl.id) else {
-            continue;
-        };
-        for old_row in &old_tbl.rows {
-            let Some(rk) = memory_table_row_identity(&old_tbl.id, old_row) else {
+    tracker.record_with(session_id, node_id, |rec, rev| {
+        for old_tbl in prev {
+            let Some(new_tbl) = next.iter().find(|t| t.id == old_tbl.id) else {
                 continue;
             };
-            let Some(new_idx) = find_memory_row_by_identity(&new_tbl.id, &new_tbl.rows, &rk) else {
-                rec.field_revs
-                    .insert(format!("tbl:{}.row:{rk}.deleted", old_tbl.id), rev);
-                continue;
-            };
-            let new_row = &new_tbl.rows[new_idx];
-            let max_cols = old_row.len().max(new_row.len());
-            for c in 0..max_cols {
-                let ov = old_row.get(c).map(|s| s.trim()).unwrap_or("");
-                let nv = new_row.get(c).map(|s| s.trim()).unwrap_or("");
-                if ov != nv {
+            for old_row in &old_tbl.rows {
+                let Some(rk) = memory_table_row_identity(&old_tbl.id, old_row) else {
+                    continue;
+                };
+                let Some(new_idx) = find_memory_row_by_identity(&new_tbl.id, &new_tbl.rows, &rk)
+                else {
                     rec.field_revs
-                        .insert(format!("tbl:{}.row:{rk}.col:{c}", old_tbl.id), rev);
+                        .insert(format!("tbl:{}.row:{rk}.deleted", old_tbl.id), rev);
+                    continue;
+                };
+                let new_row = &new_tbl.rows[new_idx];
+                let max_cols = old_row.len().max(new_row.len());
+                for c in 0..max_cols {
+                    let ov = old_row.get(c).map(|s| s.trim()).unwrap_or("");
+                    let nv = new_row.get(c).map(|s| s.trim()).unwrap_or("");
+                    if ov != nv {
+                        rec.field_revs
+                            .insert(format!("tbl:{}.row:{rk}.col:{c}", old_tbl.id), rev);
+                    }
                 }
             }
-        }
-        for new_row in &new_tbl.rows {
-            let Some(rk) = memory_table_row_identity(&new_tbl.id, new_row) else {
-                continue;
-            };
-            if find_memory_row_by_identity(&old_tbl.id, &old_tbl.rows, &rk).is_none() {
-                rec.field_revs
-                    .insert(format!("tbl:{}.row:{rk}.added", new_tbl.id), rev);
-                for (c, val) in new_row.iter().enumerate() {
-                    if !val.trim().is_empty() {
-                        rec.field_revs
-                            .insert(format!("tbl:{}.row:{rk}.col:{c}", new_tbl.id), rev);
+            for new_row in &new_tbl.rows {
+                let Some(rk) = memory_table_row_identity(&new_tbl.id, new_row) else {
+                    continue;
+                };
+                if find_memory_row_by_identity(&old_tbl.id, &old_tbl.rows, &rk).is_none() {
+                    rec.field_revs
+                        .insert(format!("tbl:{}.row:{rk}.added", new_tbl.id), rev);
+                    for (c, val) in new_row.iter().enumerate() {
+                        if !val.trim().is_empty() {
+                            rec.field_revs
+                                .insert(format!("tbl:{}.row:{rk}.col:{c}", new_tbl.id), rev);
+                        }
                     }
                 }
             }
         }
-    }
-    rev
-}
-
-fn find_memory_table_index(tables: &[TheaterMemoryTable], key: &str) -> Option<usize> {
-    if let Some(pos) = tables
-        .iter()
-        .position(|t| t.id.eq_ignore_ascii_case(key) || t.name == key)
-    {
-        return Some(pos);
-    }
-    let lower = key.to_ascii_lowercase();
-    if let Some(pos) = tables.iter().position(|t| {
-        t.name.to_ascii_lowercase().contains(&lower)
-            || lower.contains(&t.name.to_ascii_lowercase())
-    }) {
-        return Some(pos);
-    }
-    let alias_id = if lower.contains("人物") || lower.contains("角色") {
-        Some("tbl_characters")
-    } else if lower.contains("物品") || lower.contains("背包") || lower.contains("道具") {
-        Some("tbl_items")
-    } else if lower.contains("地图") || lower.contains("区域") || lower.contains("地点") {
-        Some("tbl_map")
-    } else if lower.contains("任务") || lower.contains("约定") || lower.contains("委托") {
-        Some("tbl_quests")
-    } else if lower.contains("事件") || lower.contains("伏笔") {
-        Some("tbl_events")
-    } else if lower.contains("场景") || lower.contains("时空") {
-        Some("tbl_scene")
-    } else {
-        None
-    };
-    alias_id.and_then(|id| tables.iter().position(|t| t.id == id))
-}
-
-fn find_memory_column_index(columns: &[String], key: &str) -> Option<usize> {
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(idx) = columns.iter().position(|c| c == trimmed) {
-        return Some(idx);
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    columns.iter().position(|c| {
-        c.to_ascii_lowercase().contains(&lower) || lower.contains(&c.to_ascii_lowercase())
     })
-}
-
-fn is_preserve_placeholder_local(val: &str) -> bool {
-    let t = val.trim();
-    t.is_empty()
-        || matches!(
-            t,
-            "—" | "-" | "不变" | "无变化" | "同前" | "保持不变" | "未变化" | "unchanged"
-        )
-}
-
-fn is_explicit_clear_token_local(val: &str) -> bool {
-    matches!(val.trim(), "清空" | "[清空]" | "<clear>")
-}
-
-fn json_cell_to_string_local(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => if *b { "是" } else { "否" }.to_string(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
-}
-
-fn extract_row_values_local(val: Option<&Value>, columns: &[String]) -> Option<Vec<String>> {
-    match val? {
-        Value::Array(arr) => Some(arr.iter().map(json_cell_to_string_local).collect()),
-        Value::Object(map) => Some(
-            columns
-                .iter()
-                .map(|col| map.get(col).map(json_cell_to_string_local).unwrap_or_default())
-                .collect(),
-        ),
-        _ => None,
-    }
-}
-
-fn normalize_row_len_local(mut row: Vec<String>, len: usize) -> Vec<String> {
-    if row.len() < len {
-        row.resize(len, String::new());
-    } else if row.len() > len {
-        row.truncate(len);
-    }
-    row
 }
 
 fn row_is_manually_modified(
@@ -337,7 +216,7 @@ pub(crate) fn apply_memory_table_json_body_with_base(
         if table_key.is_empty() {
             continue;
         }
-        let Some(target_idx) = find_memory_table_index(tables, table_key) else {
+        let Some(target_idx) = find_table_index(tables, table_key) else {
             continue;
         };
         let table_id = tables[target_idx].id.clone();
@@ -345,7 +224,7 @@ pub(crate) fn apply_memory_table_json_body_with_base(
             .iter()
             .find(|t| t.id == table_id)
             .or_else(|| {
-                find_memory_table_index(base_tables, table_key).map(|bi| &base_tables[bi])
+                find_table_index(base_tables, table_key).map(|bi| &base_tables[bi])
             });
         let target = &mut tables[target_idx];
         let col_len = target.columns.len().max(1);
@@ -353,11 +232,11 @@ pub(crate) fn apply_memory_table_json_body_with_base(
         match op.as_str() {
             "add" | "insert" | "append" => {
                 let Some(row) =
-                    extract_row_values_local(obj.get("row").or_else(|| obj.get("values")), &target.columns)
+                    extract_row_values(obj.get("row").or_else(|| obj.get("values")), &target.columns)
                 else {
                     continue;
                 };
-                let norm = normalize_row_len_local(row, col_len);
+                let norm = normalize_row_len(row, col_len);
                 if table_id == "tbl_scene" {
                     let exact_in_base = base_table
                         .map(|bt| bt.rows.iter().any(|r| r == &norm))
@@ -430,7 +309,7 @@ pub(crate) fn apply_memory_table_json_body_with_base(
                             .columns
                             .get(key_col_idx)
                             .and_then(|c| map.get(c))
-                            .map(json_cell_to_string_local)
+                            .map(json_cell_to_string)
                             .filter(|s| !s.is_empty())
                             .map(|s| s.to_ascii_lowercase())
                     });
@@ -494,10 +373,10 @@ pub(crate) fn apply_memory_table_json_body_with_base(
                     let mut new_row = vec![String::new(); col_len];
                     let mut any_non_empty = false;
                     for (col_name, val) in map {
-                        if let Some(c_idx) = find_memory_column_index(&target.columns, col_name) {
-                            let next_val = json_cell_to_string_local(val);
-                            if !is_preserve_placeholder_local(&next_val)
-                                && !is_explicit_clear_token_local(&next_val)
+                        if let Some(c_idx) = find_column_index(&target.columns, col_name) {
+                            let next_val = json_cell_to_string(val);
+                            if !is_preserve_placeholder(&next_val)
+                                && !is_explicit_clear_token(&next_val)
                             {
                                 new_row[c_idx] = next_val;
                                 any_non_empty = true;
@@ -521,14 +400,14 @@ pub(crate) fn apply_memory_table_json_body_with_base(
                 }
                 let mut changed = false;
                 for (col_name, val) in map {
-                    let Some(c_idx) = find_memory_column_index(&target.columns, col_name) else {
+                    let Some(c_idx) = find_column_index(&target.columns, col_name) else {
                         continue;
                     };
-                    let next_val = json_cell_to_string_local(val);
-                    if is_preserve_placeholder_local(&next_val) {
+                    let next_val = json_cell_to_string(val);
+                    if is_preserve_placeholder(&next_val) {
                         continue;
                     }
-                    let resolved = if is_explicit_clear_token_local(&next_val) {
+                    let resolved = if is_explicit_clear_token(&next_val) {
                         String::new()
                     } else {
                         next_val
@@ -560,11 +439,11 @@ pub(crate) fn apply_memory_table_json_body_with_base(
             }
             "update" | "upsert" | "replace" | "set" => {
                 let Some(row) =
-                    extract_row_values_local(obj.get("row").or_else(|| obj.get("values")), &target.columns)
+                    extract_row_values(obj.get("row").or_else(|| obj.get("values")), &target.columns)
                 else {
                     continue;
                 };
-                let norm = normalize_row_len_local(row, col_len);
+                let norm = normalize_row_len(row, col_len);
                 let idx_opt = obj
                     .get("index")
                     .or_else(|| obj.get("rowIndex"))
@@ -623,10 +502,10 @@ pub(crate) fn apply_memory_table_json_body_with_base(
                     let mut changed = false;
                     for c_idx in 0..col_len {
                         let inc = norm[c_idx].as_str();
-                        if is_preserve_placeholder_local(inc) {
+                        if is_preserve_placeholder(inc) {
                             continue;
                         }
-                        let resolved = if is_explicit_clear_token_local(inc) {
+                        let resolved = if is_explicit_clear_token(inc) {
                             String::new()
                         } else {
                             inc.to_string()
@@ -826,7 +705,11 @@ pub(crate) fn apply_sidecar_delta_and_propagate_with_base(
     cleaned_reply: &str,
     base_tables: &[TheaterMemoryTable],
     expected_source_fingerprint: Option<u64>,
-    manual_session_rev: Option<(&str, u64)>,
+    manual_session_rev: Option<(
+        &BoundedManualEditTracker<ManualMemoryTableEditRecord>,
+        &str,
+        u64,
+    )>,
 ) -> usize {
     target.ensure_story_tree();
     let live_fp = universal_state::story_node_content_fingerprint(target, target_node_id);
@@ -838,11 +721,11 @@ pub(crate) fn apply_sidecar_delta_and_propagate_with_base(
     if latest_at_tid.is_empty() {
         latest_at_tid = default_theater_memory_tables();
     }
-    let node_manual_rec = manual_session_rev
-        .and_then(|(sid, _)| snapshot_manual_memory_table_record(sid, target_node_id));
+    let node_manual_rec =
+        manual_session_rev.and_then(|(tracker, sid, _)| tracker.snapshot(sid, target_node_id));
     let node_guard = node_manual_rec
         .as_ref()
-        .zip(manual_session_rev.map(|(_, rev)| rev))
+        .zip(manual_session_rev.map(|(_, _, rev)| rev))
         .map(|(rec, rev)| (rec, rev));
 
     let mut node_applied_ops = 0usize;
@@ -883,11 +766,11 @@ pub(crate) fn apply_sidecar_delta_and_propagate_with_base(
             .collect();
         for cid in child_ids {
             if descendant_ids.insert(cid.clone()) {
-                let child_manual_rec = manual_session_rev
-                    .and_then(|(sid, _)| snapshot_manual_memory_table_record(sid, &cid));
+                let child_manual_rec =
+                    manual_session_rev.and_then(|(tracker, sid, _)| tracker.snapshot(sid, &cid));
                 let child_guard = child_manual_rec
                     .as_ref()
-                    .zip(manual_session_rev.map(|(_, rev)| rev))
+                    .zip(manual_session_rev.map(|(_, _, rev)| rev))
                     .map(|(rec, rev)| (rec, rev));
                 if let Some(child_node) = target.story_nodes.iter_mut().find(|n| n.id == cid) {
                     if let Some(ref mut child_tables) = child_node.memory_tables {
@@ -957,7 +840,11 @@ pub(crate) fn apply_manual_memory_table_refresh_with_base(
     cleaned_reply: &str,
     base_tables: &[TheaterMemoryTable],
     expected_source_fingerprint: Option<u64>,
-    manual_session_rev: Option<(&str, u64)>,
+    manual_session_rev: Option<(
+        &BoundedManualEditTracker<ManualMemoryTableEditRecord>,
+        &str,
+        u64,
+    )>,
 ) -> usize {
     target.ensure_story_tree();
     if let Some(orig_leaf) = captured_leaf_id {
@@ -981,11 +868,11 @@ pub(crate) fn apply_manual_memory_table_refresh_with_base(
         if latest_tables.is_empty() {
             latest_tables = default_theater_memory_tables();
         }
-        let root_manual_rec = manual_session_rev
-            .and_then(|(sid, _)| snapshot_manual_memory_table_record(sid, "__root__"));
+        let root_manual_rec =
+            manual_session_rev.and_then(|(tracker, sid, _)| tracker.snapshot(sid, "__root__"));
         let root_guard = root_manual_rec
             .as_ref()
-            .zip(manual_session_rev.map(|(_, rev)| rev))
+            .zip(manual_session_rev.map(|(_, _, rev)| rev))
             .map(|(rec, rev)| (rec, rev));
         let mut applied_ops = 0usize;
         apply_memory_table_json_body_with_base(
@@ -1252,6 +1139,7 @@ impl TheaterManager {
             .unwrap_or_else(|| "__root__".to_string());
         if tables_manually_mutated {
             record_manual_memory_table_edit(
+                &self.manual_memory_table_edits,
                 session_id,
                 &tracked_leaf_id,
                 &prev_tables,
@@ -1325,7 +1213,7 @@ impl TheaterManager {
             launch_manual_rev,
         ) = {
             let mut catalog = self.lock_catalog();
-            let launch_manual_rev = current_manual_memory_table_rev();
+            let launch_manual_rev = self.current_manual_memory_table_rev();
             let mut session_clone = catalog
                 .sessions
                 .get_cloned(session_id)
@@ -1440,7 +1328,7 @@ impl TheaterManager {
                             &cleaned_reply,
                             &base_tables,
                             source_fingerprint,
-                            Some((session_id, launch_manual_rev)),
+                            Some((&self.manual_memory_table_edits, session_id, launch_manual_rev)),
                         )
                     } else {
                         apply_manual_memory_table_refresh_with_base(
@@ -1449,7 +1337,7 @@ impl TheaterManager {
                             &cleaned_reply,
                             &base_tables,
                             source_fingerprint,
-                            Some((session_id, launch_manual_rev)),
+                            Some((&self.manual_memory_table_edits, session_id, launch_manual_rev)),
                         )
                     };
                     if applied_ops > 0 {
@@ -3031,8 +2919,12 @@ mod tests {
             "旅人",
             None,
         );
-        let legacy_msgs =
-            build_memory_table_backfill_messages(&tables, &excerpts, &card.name, "旅人");
+        let legacy_msgs = crate::service::performance::build_memory_table_backfill_messages(
+            &tables,
+            &excerpts,
+            &card.name,
+            "旅人",
+        );
         assert_eq!(non_mvu_msgs, legacy_msgs);
 
         // 2. MVU card with [initvar] lorebook fallback -> injects bounded MVU context + non-duplication rule

@@ -146,7 +146,7 @@ function createInitialReaderState(): TheaterReaderState {
 
 const baseStore = createTheaterStore<TheaterReaderState>(createInitialReaderState);
 
-export const theaterReaderSetters = {
+const theaterReaderSetters = {
   setTypography: makeStoreFieldSetter(baseStore, "typography"),
   setTavernStreamMode: makeStoreFieldSetter(baseStore, "tavernStreamMode"),
   setTavernShowLeftFolio: makeStoreFieldSetter(baseStore, "tavernShowLeftFolio"),

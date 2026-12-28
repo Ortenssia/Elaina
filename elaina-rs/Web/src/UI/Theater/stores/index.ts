@@ -7,7 +7,6 @@ export {
   type TheaterStoreUpdater,
 } from "./createTheaterStore";
 export {
-  theaterOverlaySetters,
   theaterOverlayStore,
   useTheaterOverlayStore,
   useTheaterOverlayWindowState,
@@ -17,9 +16,6 @@ export {
   type TheaterOverlayState,
 } from "./theaterOverlayStore";
 export {
-  DEFAULT_COMPACTION_DRAFT,
-  EMPTY_BRANCH_CHRONICLE_STATS,
-  theaterMemorySetters,
   theaterMemoryStore,
   useSyncTheaterMemoryBridge,
   useTheaterMemoryStore,
@@ -28,7 +24,6 @@ export {
   type TheaterMemoryState,
 } from "./theaterMemoryStore";
 export {
-  theaterReaderSetters,
   theaterReaderStore,
   useSyncTheaterReaderDossier,
   useTheaterReaderStore,
@@ -47,7 +42,6 @@ export {
   type TheaterVisualState,
 } from "./theaterVisualStore";
 export {
-  theaterCatalogSetters,
   theaterCatalogStore,
   useSyncTheaterCatalogBridge,
   useTheaterCatalogStore,
@@ -56,7 +50,6 @@ export {
   type TheaterCatalogState,
 } from "./theaterCatalogStore";
 export {
-  theaterSessionSetters,
   theaterSessionStore,
   useSyncTheaterSessionBridge,
   useTheaterSessionStore,

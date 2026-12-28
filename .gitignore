@@ -4,6 +4,8 @@ __pycache__/
 *.pyo
 *.pyd
 .conda/
+.venv/
+.ruff_cache/
 .pytest_cache/
 .coverage
 htmlcov/
@@ -16,10 +18,11 @@ htmlcov/
 # ── Node / Web ───────────────────────────────────────────────────
 **/node_modules/
 
-# ── Claude Code ──────────────────────────────────────────────────
+# ── Claude Code / Local Agent Scratch ────────────────────────────
 .claude/
 .codegraph/
 .cursor/
+.oil-ui/
 
 # ── Local configuration & secrets ────────────────────────────────
 .env
@@ -36,6 +39,7 @@ Startup/
 build/
 build_mingw/
 dist/
+elaina-rs/crates/theater-android/gen/android/
 Tool/build/cache/
 Tool/archive/
 Tool/debug/artifacts/

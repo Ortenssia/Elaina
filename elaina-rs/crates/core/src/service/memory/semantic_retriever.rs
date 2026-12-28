@@ -499,6 +499,7 @@ mod tests {
         assert_eq!(matches[0].entry.key, "relevant");
     }
 
+    #[cfg(feature = "postgres")]
     #[test]
     fn batched_cache_preserves_order_duplicates_namespaces_and_dimension_validation() {
         use crate::infra::database::postgres_memory::PostgresMemoryRepository;
@@ -535,6 +536,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "postgres")]
     #[test]
     #[ignore = "explicit disposable-database cache timing comparison"]
     fn compare_single_and_batched_cache_lookup() {

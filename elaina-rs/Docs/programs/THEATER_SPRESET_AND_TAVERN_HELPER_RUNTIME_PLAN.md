@@ -1,6 +1,6 @@
 # Theater SPreset & Preset-Level TavernHelper Runtime Plan
 
-Status: Active — Planned (2026-12-22).
+Status: Active — Phase 1 Complete; Phase 2 Deferred (2026-12-29).
 
 ## Goal
 
@@ -8,7 +8,7 @@ Enable Elaina VN Theater (`《妮可冒险谭》`) to execute modern SillyTavern
 
 ## Motivation & Measured Preset Audit
 
-Auditing real SillyTavern presets currently used with Theater (`E:\Alotofink\SillyTavern\预设\`):
+Auditing real SillyTavern presets currently used with Theater (local third-party preset corpus):
 
 | Preset | Size / Prompts | `regex_scripts` | `SPreset` | `tavern_helper.scripts` | Gap Today |
 |---|---|---|---|---|---|
@@ -98,10 +98,10 @@ Scope:
 - `elaina-rs/crates/core/src/domain/stage/codex.rs`
 - `elaina-rs/crates/core/src/service/performance/{preset_importer.rs,prompt_assembler.rs}`
 - `elaina-rs/crates/core/src/infra/providers/{openai_compat_client.rs,openai_compat_client/protocol.rs,openai_stream.rs}`
-- `elaina-rs/crates/core/src/runtime/theater.rs`
+- `elaina-rs/crates/core/src/runtime/theater/**`
 - `elaina-rs/Web/src/Sandbox/{presetRuntime.ts,tavernBridge.ts,diagnostics.ts}`
 - `elaina-rs/Web/src/Service/{commandBus.ts,theaterApi.ts,theaterPresetRuntimeHost.ts}`
-- `elaina-rs/Web/src/UI/Theater/{TheaterWindow.tsx,TheaterCodexView.tsx}`
+- `elaina-rs/Web/src/UI/Theater/{TheaterWindow.tsx,TheaterCodexView.tsx,Codex/*}`
 - `elaina-rs/Docs/STATUS.md`
 - `elaina-rs/Docs/programs/THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md`
 

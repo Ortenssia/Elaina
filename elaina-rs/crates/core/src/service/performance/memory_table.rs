@@ -1412,7 +1412,7 @@ pub fn build_memory_table_backfill_messages_with_context(
     ]
 }
 
-fn find_table_index(tables: &[TheaterMemoryTable], key: &str) -> Option<usize> {
+pub(crate) fn find_table_index(tables: &[TheaterMemoryTable], key: &str) -> Option<usize> {
     if let Some(pos) = tables
         .iter()
         .position(|t| t.id.eq_ignore_ascii_case(key) || t.name == key)
@@ -1444,7 +1444,7 @@ fn find_table_index(tables: &[TheaterMemoryTable], key: &str) -> Option<usize> {
     alias_id.and_then(|id| tables.iter().position(|t| t.id == id))
 }
 
-fn find_column_index(columns: &[String], key: &str) -> Option<usize> {
+pub(crate) fn find_column_index(columns: &[String], key: &str) -> Option<usize> {
     let trimmed = key.trim();
     if trimmed.is_empty() {
         return None;
@@ -1458,7 +1458,7 @@ fn find_column_index(columns: &[String], key: &str) -> Option<usize> {
         .position(|c| c.to_ascii_lowercase().contains(&lower) || lower.contains(&c.to_ascii_lowercase()))
 }
 
-fn is_preserve_placeholder(val: &str) -> bool {
+pub(crate) fn is_preserve_placeholder(val: &str) -> bool {
     let t = val.trim();
     t.is_empty()
         || matches!(
@@ -1467,7 +1467,7 @@ fn is_preserve_placeholder(val: &str) -> bool {
         )
 }
 
-fn is_explicit_clear_token(val: &str) -> bool {
+pub(crate) fn is_explicit_clear_token(val: &str) -> bool {
     matches!(val.trim(), "清空" | "[清空]" | "<clear>")
 }
 
@@ -1488,7 +1488,7 @@ fn merge_preserving_details(existing: &[String], incoming: &[String]) -> Vec<Str
     out
 }
 
-fn extract_row_values(val: Option<&Value>, columns: &[String]) -> Option<Vec<String>> {
+pub(crate) fn extract_row_values(val: Option<&Value>, columns: &[String]) -> Option<Vec<String>> {
     match val? {
         Value::Array(arr) => Some(arr.iter().map(json_cell_to_string).collect()),
         Value::Object(map) => Some(
@@ -1501,7 +1501,7 @@ fn extract_row_values(val: Option<&Value>, columns: &[String]) -> Option<Vec<Str
     }
 }
 
-fn json_cell_to_string(v: &Value) -> String {
+pub(crate) fn json_cell_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.trim().to_string(),
         Value::Number(n) => n.to_string(),
@@ -1511,7 +1511,7 @@ fn json_cell_to_string(v: &Value) -> String {
     }
 }
 
-fn normalize_row_len(mut row: Vec<String>, len: usize) -> Vec<String> {
+pub(crate) fn normalize_row_len(mut row: Vec<String>, len: usize) -> Vec<String> {
     if row.len() < len {
         row.resize(len, String::new());
     } else if row.len() > len {

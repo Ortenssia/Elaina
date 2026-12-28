@@ -90,6 +90,10 @@ pub struct WorldLawsDistillationPreview {
     pub budget_tier: TheaterBudgetTier,
     pub eligible_entry_count: usize,
     pub included_entry_count: usize,
+    #[serde(default)]
+    pub full_entry_count: usize,
+    #[serde(default)]
+    pub truncated_entry_count: usize,
     pub skipped_noise_count: usize,
     pub estimated_input_tokens: usize,
     pub budget_tokens: usize,
@@ -97,6 +101,8 @@ pub struct WorldLawsDistillationPreview {
     pub target_laws_min: usize,
     pub target_laws_max: usize,
     pub coverage_pct: u8,
+    #[serde(default)]
+    pub full_coverage_pct: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -644,7 +650,7 @@ pub fn build_world_laws_distillation_request_with_budget(
     let eligible_entry_count = cleaned_items.len();
     let total_lore_tokens: usize = cleaned_items.iter().map(|it| it.tokens).sum();
 
-    let mut selected_blocks: Vec<(usize, String)> = Vec::new();
+    let mut selected_blocks: Vec<(usize, String, bool)> = Vec::new();
     if !cleaned_items.is_empty() && lore_token_budget >= 64 {
         if total_lore_tokens <= lore_token_budget {
             for item in &cleaned_items {
@@ -653,7 +659,7 @@ pub fn build_world_laws_distillation_request_with_budget(
                 } else {
                     format!("[{}] {}\n{}\n\n", item.source_id, item.title, item.body)
                 };
-                selected_blocks.push((item.orig_idx, block));
+                selected_blocks.push((item.orig_idx, block, true));
             }
         } else {
             const BUCKET_WEIGHTS: [usize; 5] = [28, 24, 18, 18, 12];
@@ -708,12 +714,13 @@ pub fn build_world_laws_distillation_request_with_budget(
                     if clipped.is_empty() {
                         continue;
                     }
+                    let is_full = clipped == item.body.trim();
                     let block = format!("{header}{clipped}\n\n");
                     let used = estimate_domain_tokens(&block);
                     bucket_used[b] = bucket_used[b].saturating_add(used);
                     total_used = total_used.saturating_add(used);
                     included_orig.insert(item.orig_idx);
-                    selected_blocks.push((item.orig_idx, block));
+                    selected_blocks.push((item.orig_idx, block, is_full));
                 }
             }
 
@@ -741,23 +748,26 @@ pub fn build_world_laws_distillation_request_with_budget(
                         if clipped.is_empty() {
                             continue;
                         }
+                        let is_full = clipped == item.body.trim();
                         let block = format!("{header}{clipped}\n\n");
                         let used = estimate_domain_tokens(&block);
                         surplus = surplus.saturating_sub(used);
                         included_orig.insert(item.orig_idx);
-                        selected_blocks.push((item.orig_idx, block));
+                        selected_blocks.push((item.orig_idx, block, is_full));
                     }
                 }
             }
 
-            selected_blocks.sort_by_key(|(idx, _)| *idx);
+            selected_blocks.sort_by_key(|(idx, _, _)| *idx);
         }
     }
 
     let included_entry_count = selected_blocks.len();
+    let full_entry_count = selected_blocks.iter().filter(|(_, _, full)| *full).count();
+    let truncated_entry_count = included_entry_count.saturating_sub(full_entry_count);
     if !selected_blocks.is_empty() {
         user_content.push_str("=== 生效世界书条目 ===\n");
-        for (_, block) in selected_blocks {
+        for (_, block, _) in selected_blocks {
             user_content.push_str(&block);
         }
     }
@@ -769,11 +779,18 @@ pub fn build_world_laws_distillation_request_with_budget(
     } else {
         ((included_entry_count * 100) / eligible_entry_count).min(100) as u8
     };
+    let full_coverage_pct = if eligible_entry_count == 0 {
+        100
+    } else {
+        ((full_entry_count * 100) / eligible_entry_count).min(100) as u8
+    };
 
     let preview = WorldLawsDistillationPreview {
         budget_tier: profile.tier,
         eligible_entry_count,
         included_entry_count,
+        full_entry_count,
+        truncated_entry_count,
         skipped_noise_count,
         estimated_input_tokens,
         budget_tokens: profile.world_distill_input_tokens,
@@ -781,6 +798,7 @@ pub fn build_world_laws_distillation_request_with_budget(
         target_laws_min: min_laws,
         target_laws_max: max_laws,
         coverage_pct,
+        full_coverage_pct,
     };
 
     let messages = vec![
@@ -1741,6 +1759,48 @@ mod tests {
         assert_eq!(preview.target_laws_max, 12);
         assert_eq!(preview.output_max_tokens, 8_192);
         assert_eq!(preview.coverage_pct, 100);
+        assert_eq!(preview.full_entry_count, preview.included_entry_count);
+        assert_eq!(preview.truncated_entry_count, 0);
+        assert_eq!(preview.full_coverage_pct, 100);
         assert!(preview.estimated_input_tokens > 0);
+    }
+
+    #[test]
+    fn world_laws_preview_distinguishes_full_and_truncated_lorebook_entries() {
+        let card = CharacterCard {
+            id: "card_trunc".into(),
+            name: "测试庄园".into(),
+            ..Default::default()
+        };
+        let mut snippets: Vec<(String, String, String)> = vec![(
+            "lore:short_rule".into(),
+            "简短债务规则".into(),
+            "银行每月初核查到期债务，逾期将冻结酒坊收益权。".into(),
+        )];
+        // Add oversized entries to exceed Light's 32K input token budget and trigger bucket clipping.
+        for i in 1..=8 {
+            snippets.push((
+                format!("lore:huge_{i}"),
+                format!("帝国法典卷{i} · 制度契约与历法"),
+                format!("卷{i}细则：凡领地契约、关税、债务展期、酿造节令与祭典皆按帝国法典核验执行。").repeat(450),
+            ));
+        }
+
+        let light_profile = crate::domain::stage::TheaterBudgetTier::Light.profile();
+        let (_, preview) =
+            build_world_laws_distillation_request_with_budget(&card, &snippets, light_profile);
+        assert_eq!(
+            preview.included_entry_count,
+            preview.full_entry_count + preview.truncated_entry_count
+        );
+        assert!(
+            preview.truncated_entry_count > 0,
+            "expected oversized entries under Light tier to be marked truncated: {preview:?}"
+        );
+        assert!(
+            preview.full_entry_count >= 1,
+            "expected short entry to remain fully included: {preview:?}"
+        );
+        assert!(preview.full_coverage_pct <= preview.coverage_pct);
     }
 }

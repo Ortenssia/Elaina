@@ -1,7 +1,7 @@
 # Galgame Stage, Prompt Prefix Cache & Native Split-Graph TTS Architecture Plan
 
 **Status**: Implemented (Architecture Ready; Live GPU/ONNX Weights Pending Training Completion, 2026-12-04).
-**Aligned With**: [BREATHING_COMPANION_REDESIGN_PLAN.md](./BREATHING_COMPANION_REDESIGN_PLAN.md) and [SBV2_RP_V4_UPGRADE_PLAN.md](./SBV2_RP_V4_UPGRADE_PLAN.md).
+**Aligned With**: [BREATHING_COMPANION_REDESIGN_PLAN.md](../programs/BREATHING_COMPANION_REDESIGN_PLAN.md) and [SBV2_RP_V4_UPGRADE_PLAN.md](../programs/SBV2_RP_V4_UPGRADE_PLAN.md).
 
 ## Scope
 

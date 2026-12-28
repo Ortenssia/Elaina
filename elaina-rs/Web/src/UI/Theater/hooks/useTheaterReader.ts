@@ -20,7 +20,7 @@ import { resolveSegmentSpeakerVoice } from "../theaterVoiceCasting";
 export type TheaterReaderStatus = "idle" | "loading" | "playing" | "paused";
 export type TheaterReaderEngineMode = "dual" | "kokoro" | "indextts25";
 
-export const THEATER_READER_SPEEDS = [0.85, 1.0, 1.15, 1.3] as const;
+const THEATER_READER_SPEEDS = [0.85, 1.0, 1.15, 1.3] as const;
 
 const READER_PREFS_STORAGE_KEY = "elaina_theater_reader_prefs_v1";
 const PREFETCH_CACHE_MAX = 48;

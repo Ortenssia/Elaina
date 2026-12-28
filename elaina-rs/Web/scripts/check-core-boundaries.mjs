@@ -45,6 +45,20 @@ const RULES = [
     pcre2: true,
   },
   {
+    id: "domain-stage-concrete-layer",
+    name: "domain/stage references concrete/outer layers",
+    target: "domain/stage",
+    pattern: crateReferencePattern("runtime|service|infra|engine|renderer|plugin|ops"),
+    multiline: true,
+    pcre2: true,
+  },
+  {
+    id: "domain-stage-raw-io",
+    name: "domain/stage references raw filesystem, HTTP, or process APIs",
+    target: "domain/stage",
+    pattern: String.raw`\b(?:std::fs|reqwest|tokio::process|std::process)\b`,
+  },
+  {
     id: "domain-memory-provider-client",
     name: "domain/memory references service providers",
     target: "domain/memory",
@@ -377,6 +391,7 @@ pub fn production(_: crate::infra::ProductionViolation) {}
     );
     write("domain/life/mod.rs", "pub struct Life;\n");
     write("domain/memory/mod.rs", "pub struct Memory;\n");
+    write("domain/stage/mod.rs", "pub struct Stage;\n");
     write("domain/task.rs", "pub struct Task;\n");
     write("engine/mod.rs", "pub struct Engine;\n");
     write("service/mod.rs", "pub struct Service;\n");

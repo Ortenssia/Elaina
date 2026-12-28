@@ -40,7 +40,7 @@ export function markTheaterSlashRunning(
   }
 }
 
-export function isTheaterSlashRunning(sessionId?: string | null): boolean {
+function isTheaterSlashRunning(sessionId?: string | null): boolean {
   if (sessionId) {
     return (activeSlashCountBySession.get(sessionId) ?? 0) > 0;
   }
@@ -69,7 +69,7 @@ export function createTheaterWarmCache(): TheaterWarmModuleCache {
   };
 }
 
-export function mergeSlimCardsWithCache(
+function mergeSlimCardsWithCache(
   warmCache: TheaterWarmModuleCache,
   incomingCards: TheaterCharacterCard[],
 ): TheaterCharacterCard[] {

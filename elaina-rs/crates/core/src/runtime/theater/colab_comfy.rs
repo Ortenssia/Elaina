@@ -703,6 +703,7 @@ echo ELAINA_COLAB_BOOTSTRAP_OK
 /// `python3 -c` argument (`exec(__import__('base64').b64decode('<B64>'))`) so Windows
 /// `cmd.exe /C colab2.cmd ssh -- ...` and remote POSIX shells never corrupt newlines, `|`,
 /// `&`, `>`, `<`, `%`, or quotes.
+#[cfg(test)]
 pub fn build_colab_remote_bootstrap_exec_arg(bash_script: &str) -> String {
     let script_b64 = base64::engine::general_purpose::STANDARD.encode(bash_script.as_bytes());
     let py_wrapper = format!(

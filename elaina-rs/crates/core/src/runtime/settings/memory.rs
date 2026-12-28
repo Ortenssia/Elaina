@@ -86,7 +86,7 @@ impl super::super::AppRuntime {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
     use crate::infra::database::{

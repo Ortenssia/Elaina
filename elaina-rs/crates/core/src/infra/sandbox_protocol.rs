@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -10,6 +10,13 @@ use serde::Serialize;
 use crate::infra::media_disk_cache::{
     self, MediaDiskCache, MediaDiskCacheStats, MediaKind, PutOutcome, DEFAULT_ANDROID_MAX_BYTES,
     DEFAULT_DESKTOP_MAX_BYTES,
+};
+use crate::infra::net_ssrf::{self, SsrfSafeDnsResolver};
+
+pub use crate::infra::net_ssrf::{
+    has_explicit_env_proxy, is_allowed_dns_resolved_ip, is_public_ip, is_public_ipv4,
+    resolve_redirect_url, validate_public_http_url as validate_proxy_url_static,
+    SsrfValidationError as ProxyValidationError,
 };
 
 pub const SANDBOX_SCHEME: &str = "elaina-sandbox";
@@ -136,58 +143,6 @@ pub struct ResolvedStaticAsset {
 pub enum GalleryResolveError {
     NotReady(&'static str),
     NotFound,
-}
-
-/// Custom DNS resolver enforcing strict SSRF/DNS-rebinding IP checks inside a globally shared
-/// HTTP/2 + Keep-Alive `reqwest::Client`.
-struct SsrfSafeDnsResolver;
-
-impl reqwest::dns::Resolve for SsrfSafeDnsResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
-        Box::pin(async move {
-            let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-            if host_lower.is_empty()
-                || host_lower == "localhost"
-                || host_lower.ends_with(".localhost")
-                || host_lower.ends_with(".local")
-                || host_lower.ends_with(".internal")
-            {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("Proxy blocked forbidden host: {host_lower}"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            let stripped_v6 = host_lower.trim_start_matches('[').trim_end_matches(']');
-            if let Ok(ip) = stripped_v6.parse::<IpAddr>() {
-                if !is_public_ip(ip) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("Proxy blocked non-public literal IP: {ip}"),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
-                }
-            }
-            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
-            let mut allowed: Vec<SocketAddr> = Vec::new();
-            for addr in addrs {
-                if !is_allowed_dns_resolved_ip(addr.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("Proxy blocked private/reserved IP: {}", addr.ip()),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
-                }
-                allowed.push(addr);
-            }
-            if allowed.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Proxy DNS returned no addresses for {host}"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            let iter: reqwest::dns::Addrs = Box::new(allowed.into_iter());
-            Ok(iter)
-        })
-    }
 }
 
 fn build_direct_proxy_http_client() -> reqwest::Client {
@@ -887,172 +842,12 @@ fn text_error_response(
     )
 }
 
-pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64; // 100.64.0.0/10
-    let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19); // 198.18.0.0/15
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || o[0] == 0
-        || is_cgnat
-        || is_benchmark)
-}
-
-pub fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
-                return is_public_ipv4(mapped_v4);
-            }
-            if v6 == Ipv6Addr::LOCALHOST || v6.is_unspecified() || v6.is_multicast() {
-                return false;
-            }
-            let seg0 = v6.segments()[0];
-            let is_unique_local = (seg0 & 0xfe00) == 0xfc00; // fc00::/7
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80; // fe80::/10
-            let is_site_local = (seg0 & 0xffc0) == 0xfec0; // fec0::/10
-            !(is_unique_local || is_link_local || is_site_local)
-        }
-    }
-}
-
-fn is_tun_fake_ipv4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 198 && (o[1] == 18 || o[1] == 19) // RFC 2544 / Clash & Mihomo TUN Fake-IP (198.18.0.0/15)
-}
-
-/// Allows public IPs plus RFC 2544 TUN Fake-IP (`198.18.0.0/15`, including IPv4-mapped IPv6)
-/// only for DNS-resolved public hostnames, while continuing to reject all loopback, RFC 1918,
-/// link-local, CGNAT, and private IPv6 ranges.
-pub fn is_allowed_dns_resolved_ip(ip: IpAddr) -> bool {
-    if is_public_ip(ip) {
-        return true;
-    }
-    match ip {
-        IpAddr::V4(v4) => is_tun_fake_ipv4(v4),
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(is_tun_fake_ipv4),
-    }
-}
-
-fn has_explicit_env_proxy() -> bool {
-    [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]
-    .iter()
-    .any(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ProxyValidationError {
-    BadUrl(String),
-    ForbiddenScheme(String),
-    ForbiddenHost(String),
-    ForbiddenIp(String),
-    DnsFailure(String),
-}
-
-impl std::fmt::Display for ProxyValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::BadUrl(m) => write!(f, "Invalid proxy URL: {m}"),
-            Self::ForbiddenScheme(s) => write!(f, "Blocked non-HTTP(S) scheme: {s}"),
-            Self::ForbiddenHost(h) => write!(f, "Blocked forbidden host: {h}"),
-            Self::ForbiddenIp(ip) => write!(f, "Blocked non-public IP address: {ip}"),
-            Self::DnsFailure(e) => write!(f, "DNS lookup failed: {e}"),
-        }
-    }
-}
-
-/// Validates syntax, scheme (`http`/`https` only), hostname allowlist rules, and literal IP checks.
-pub fn validate_proxy_url_static(raw_url: &str) -> Result<Url, ProxyValidationError> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return Err(ProxyValidationError::BadUrl("empty url".into()));
-    }
-    let parsed = Url::parse(trimmed).map_err(|e| ProxyValidationError::BadUrl(e.to_string()))?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => return Err(ProxyValidationError::ForbiddenScheme(other.to_string())),
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(ProxyValidationError::BadUrl(
-            "embedded credentials disallowed".into(),
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| ProxyValidationError::BadUrl("missing host".into()))?;
-    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if host_lower.is_empty()
-        || host_lower == "localhost"
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".internal")
-    {
-        return Err(ProxyValidationError::ForbiddenHost(host_lower));
-    }
-    let stripped_v6 = host_lower.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = stripped_v6.parse::<IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err(ProxyValidationError::ForbiddenIp(ip.to_string()));
-        }
-    }
-    Ok(parsed)
-}
-
 /// Performs connect-time DNS resolution and verifies every resolved IP is public (defeating DNS rebinding).
 pub async fn resolve_and_validate_proxy_target(
     url: &Url,
 ) -> Result<SocketAddr, ProxyValidationError> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| ProxyValidationError::BadUrl("missing host".into()))?;
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| ProxyValidationError::BadUrl("unknown port".into()))?;
-
-    let stripped_v6 = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = stripped_v6.parse::<IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err(ProxyValidationError::ForbiddenIp(ip.to_string()));
-        }
-        return Ok(SocketAddr::new(ip, port));
-    }
-
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| ProxyValidationError::DnsFailure(e.to_string()))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(ProxyValidationError::DnsFailure(
-            "no records returned".into(),
-        ));
-    }
-    for addr in &addrs {
-        if !is_allowed_dns_resolved_ip(addr.ip()) {
-            return Err(ProxyValidationError::ForbiddenIp(addr.ip().to_string()));
-        }
-    }
+    let (_, addrs) = net_ssrf::resolve_and_validate_host_addrs(url, None).await?;
     Ok(addrs[0])
-}
-
-/// Validates a redirect `Location` target against the same static SSRF policy.
-pub fn resolve_redirect_url(current: &Url, location: &str) -> Result<Url, ProxyValidationError> {
-    let joined = current
-        .join(location.trim())
-        .map_err(|e| ProxyValidationError::BadUrl(e.to_string()))?;
-    validate_proxy_url_static(joined.as_str())
 }
 
 pub fn extract_query_param(query: &str, key: &str) -> Option<String> {
@@ -2232,6 +2027,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
 
     #[test]
     fn platform_profiles_preserve_desktop_and_android_cache_limits_and_headers() {

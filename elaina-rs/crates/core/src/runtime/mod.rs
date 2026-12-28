@@ -7,7 +7,7 @@ pub mod helpers;
 pub(crate) mod perception;
 mod scheduler_bridge;
 pub(crate) mod settings;
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests;
 pub mod theater;
 pub(crate) mod theater_bridge;

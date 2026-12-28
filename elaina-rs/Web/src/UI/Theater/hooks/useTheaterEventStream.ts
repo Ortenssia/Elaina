@@ -796,11 +796,24 @@ export function useTheaterEventStream({
         if (status === "running") {
           onPersonaAnalyzerStatusChange?.(p.sessionId, true);
           if (isCurrent && !onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(true);
-        } else if (status === "done") {
+        } else if (status === "done" || status === "completed") {
           onPersonaAnalyzerStatusChange?.(p.sessionId, false);
           if (isCurrent) {
             if (!onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(false);
             refreshSessionGuarded(p.sessionId);
+          }
+        } else if (status === "cancelled") {
+          onPersonaAnalyzerStatusChange?.(p.sessionId, false);
+          if (isCurrent) {
+            if (!onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(false);
+            refreshSessionGuarded(p.sessionId);
+            const cancelMsg =
+              typeof p.error === "string" && p.error.trim()
+                ? p.error.trim()
+                : typeof p.message === "string" && p.message.trim()
+                  ? p.message.trim()
+                  : "已中止动态人设分析";
+            enqueueNotice(cancelMsg, p.sessionId);
           }
         } else if (status === "error") {
           onPersonaAnalyzerStatusChange?.(p.sessionId, false);

@@ -6,7 +6,12 @@
 //! foreground focus directly back to `main` on click without spawning extra WebView2 processes.
 
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use tauri::Manager;
+
+fn default_play_sound() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TheaterTurnReadyPayload {
@@ -22,6 +27,8 @@ pub struct TheaterTurnReadyPayload {
     pub force_show: bool,
     #[serde(default)]
     pub is_error: bool,
+    #[serde(default = "default_play_sound", alias = "playSound")]
+    pub play_sound: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -312,6 +319,138 @@ pub(crate) fn compute_bubble_work_area_rect(
     let x = (work_right - width - margin_x).max(work_left + 8);
     let y = (work_bottom - height - margin_y).max(work_top + 8);
     (x, y, width, height)
+}
+
+const CHIME_SAMPLE_RATE: u32 = 44_100;
+const CHIME_DURATION_MS: u32 = 320;
+
+fn synthesize_two_note_chime_wav(
+    note1_hz: f64,
+    note1_tau_s: f64,
+    note2_hz: f64,
+    note2_start_s: f64,
+    note2_tau_s: f64,
+    harmonic_ratio: f64,
+    target_peak: f64,
+) -> Vec<u8> {
+    let total_samples = ((CHIME_SAMPLE_RATE as u64 * CHIME_DURATION_MS as u64) / 1000) as usize;
+    let attack_s = 0.008;
+    let fade_out_s = 0.018;
+    let total_s = (total_samples as f64) / (CHIME_SAMPLE_RATE as f64);
+
+    let mut raw = Vec::with_capacity(total_samples);
+    let mut max_abs = 0.0_f64;
+
+    for i in 0..total_samples {
+        let t = (i as f64) / (CHIME_SAMPLE_RATE as f64);
+
+        // Note 1: smooth sine-squared attack + warm exponential decay.
+        let env1 = if t < attack_s {
+            let u = t / attack_s;
+            u * u
+        } else {
+            (-(t - attack_s) / note1_tau_s).exp()
+        };
+        let phase1 = 2.0 * std::f64::consts::PI * note1_hz * t;
+        let mut sample = env1 * (phase1.sin() + harmonic_ratio * (2.0 * phase1).sin());
+
+        // Note 2: overlaps gently after `note2_start_s` for a soft, airy chime interval.
+        if t >= note2_start_s {
+            let t2 = t - note2_start_s;
+            let env2 = if t2 < attack_s {
+                let u = t2 / attack_s;
+                u * u
+            } else {
+                (-(t2 - attack_s) / note2_tau_s).exp()
+            };
+            let phase2 = 2.0 * std::f64::consts::PI * note2_hz * t2;
+            sample += env2 * (phase2.sin() + harmonic_ratio * (2.0 * phase2).sin());
+        }
+
+        // Gentle tail fade to guarantee zero DC/click at buffer end.
+        let remaining = total_s - t;
+        if remaining < fade_out_s {
+            let u = (remaining / fade_out_s).clamp(0.0, 1.0);
+            sample *= u * u;
+        }
+
+        max_abs = max_abs.max(sample.abs());
+        raw.push(sample);
+    }
+
+    let scale = if max_abs > 1e-9 {
+        (target_peak.clamp(0.05, 0.45) / max_abs) * (i16::MAX as f64)
+    } else {
+        0.0
+    };
+
+    let data_bytes = (total_samples * 2) as u32;
+    let riff_size = 36u32 + data_bytes;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat = 1 (PCM)
+    wav.extend_from_slice(&1u16.to_le_bytes()); // NumChannels = 1 (mono)
+    wav.extend_from_slice(&CHIME_SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(CHIME_SAMPLE_RATE * 2).to_le_bytes()); // ByteRate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // BlockAlign
+    wav.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for s in raw {
+        let pcm = (s * scale).round().clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+static COMPLETION_CHIME_WAV: OnceLock<Vec<u8>> = OnceLock::new();
+static ERROR_CHIME_WAV: OnceLock<Vec<u8>> = OnceLock::new();
+
+/// Returns a `'static` 16-bit PCM mono 44.1kHz WAV buffer for the completion/error bubble chime.
+/// - Normal completion (`is_error == false`): warm rising E5 (659.25Hz) -> B5 (987.77Hz) chime.
+/// - Error (`is_error == true`): restrained descending D4 (293.66Hz) -> A3 (220.00Hz) tone.
+pub(crate) fn completion_bubble_chime_wav(is_error: bool) -> &'static [u8] {
+    if is_error {
+        ERROR_CHIME_WAV
+            .get_or_init(|| {
+                synthesize_two_note_chime_wav(293.66, 0.075, 220.00, 0.115, 0.095, 0.06, 0.24)
+            })
+            .as_slice()
+    } else {
+        COMPLETION_CHIME_WAV
+            .get_or_init(|| {
+                synthesize_two_note_chime_wav(659.25, 0.075, 987.77, 0.105, 0.095, 0.10, 0.28)
+            })
+            .as_slice()
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn play_completion_bubble_chime(is_error: bool) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+
+    let wav = completion_bubble_chime_wav(is_error);
+    unsafe {
+        let _ = PlaySoundW(
+            PCWSTR(wav.as_ptr() as *const u16),
+            None,
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn play_completion_bubble_chime(is_error: bool) {
+    tracing::debug!(
+        is_error,
+        "completion_bubble: chime skipped on non-Windows platform"
+    );
 }
 
 #[cfg(target_os = "windows")]
@@ -1743,6 +1882,7 @@ mod win_impl {
 
         let title_text = format_bubble_title(&payload.card_name);
         let is_error = payload.is_error;
+        let play_sound = payload.play_sound;
         let meta_text = format_action_meta_for_status(payload.action_kind.as_deref(), is_error);
         let monogram_text = extract_monogram_glyph(&title_text);
         let preview_text = sanitize_preview_snippet_for_status(&payload.preview_text, 88, is_error);
@@ -1898,6 +2038,9 @@ mod win_impl {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     InvalidateRect(hwnd, std::ptr::null(), 1);
                     SetTimer(hwnd, TIMER_TICK_ID, TICK_INTERVAL_MS, 0);
+                    if play_sound {
+                        play_completion_bubble_chime(is_error);
+                    }
 
                     drop(_guard);
 
@@ -2093,5 +2236,78 @@ mod tests {
 
         drop(cover);
         drop(gp);
+    }
+
+    #[test]
+    fn payload_play_sound_defaults_true_and_accepts_camel_or_snake_override() {
+        let default_payload: TheaterTurnReadyPayload =
+            serde_json::from_str(r#"{"card_name":"伊蕾娜"}"#).expect("default payload");
+        assert!(default_payload.play_sound);
+
+        let snake_false: TheaterTurnReadyPayload =
+            serde_json::from_str(r#"{"card_name":"伊蕾娜","play_sound":false}"#)
+                .expect("snake false");
+        assert!(!snake_false.play_sound);
+
+        let camel_false: TheaterTurnReadyPayload =
+            serde_json::from_str(r#"{"card_name":"伊蕾娜","playSound":false}"#)
+                .expect("camel false");
+        assert!(!camel_false.play_sound);
+    }
+
+    #[test]
+    fn synthesized_chime_wavs_have_valid_headers_expected_duration_and_bounded_pcm_peak() {
+        let ok_wav = completion_bubble_chime_wav(false);
+        let err_wav = completion_bubble_chime_wav(true);
+        assert_ne!(ok_wav, err_wav, "completion and error chimes must differ");
+
+        let expected_samples =
+            ((CHIME_SAMPLE_RATE as u64 * CHIME_DURATION_MS as u64) / 1000) as usize;
+        let expected_data_bytes = expected_samples * 2;
+        let expected_total_bytes = 44 + expected_data_bytes;
+
+        for (label, wav, max_allowed_ratio) in [
+            ("completion", ok_wav, 0.30_f64),
+            ("error", err_wav, 0.26_f64),
+        ] {
+            assert_eq!(wav.len(), expected_total_bytes, "{label}: unexpected wav byte length");
+            assert_eq!(&wav[0..4], b"RIFF", "{label}: missing RIFF header");
+            let riff_size = u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize;
+            assert_eq!(riff_size + 8, wav.len(), "{label}: RIFF size mismatch");
+            assert_eq!(&wav[8..12], b"WAVE", "{label}: missing WAVE header");
+            assert_eq!(&wav[12..16], b"fmt ", "{label}: missing fmt chunk");
+            let fmt_size = u32::from_le_bytes(wav[16..20].try_into().unwrap());
+            let audio_fmt = u16::from_le_bytes(wav[20..22].try_into().unwrap());
+            let channels = u16::from_le_bytes(wav[22..24].try_into().unwrap());
+            let sample_rate = u32::from_le_bytes(wav[24..28].try_into().unwrap());
+            let byte_rate = u32::from_le_bytes(wav[28..32].try_into().unwrap());
+            let block_align = u16::from_le_bytes(wav[32..34].try_into().unwrap());
+            let bits_per_sample = u16::from_le_bytes(wav[34..36].try_into().unwrap());
+            assert_eq!(fmt_size, 16, "{label}: fmt size");
+            assert_eq!(audio_fmt, 1, "{label}: PCM format");
+            assert_eq!(channels, 1, "{label}: mono channel");
+            assert_eq!(sample_rate, 44_100, "{label}: 44.1kHz sample rate");
+            assert_eq!(byte_rate, 88_200, "{label}: byte rate");
+            assert_eq!(block_align, 2, "{label}: block align");
+            assert_eq!(bits_per_sample, 16, "{label}: 16-bit PCM");
+            assert_eq!(&wav[36..40], b"data", "{label}: missing data chunk");
+            let data_size = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+            assert_eq!(data_size, expected_data_bytes, "{label}: data chunk size mismatch");
+
+            let mut peak: i32 = 0;
+            for chunk in wav[44..].chunks_exact(2) {
+                let sample = i16::from_le_bytes([chunk[0], chunk[1]]) as i32;
+                peak = peak.max(sample.abs());
+            }
+            let max_bound = ((i16::MAX as f64) * max_allowed_ratio).ceil() as i32;
+            assert!(
+                peak > 2_000 && peak <= max_bound,
+                "{label}: peak {peak} out of gentle audible bounds (2000..={max_bound})"
+            );
+            // Last sample decays smoothly to silence (no click at tail).
+            let last_sample =
+                i16::from_le_bytes([wav[wav.len() - 2], wav[wav.len() - 1]]).abs();
+            assert!(last_sample <= 4, "{label}: tail should decay near zero, got {last_sample}");
+        }
     }
 }

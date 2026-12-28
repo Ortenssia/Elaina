@@ -753,6 +753,15 @@ export default function RegexTab({
                 <input
                   type="checkbox"
                   className={checkCls}
+                  checked={editingRegex.placement.includes("slash_command")}
+                  onChange={() => toggleRegexPlacement("slash_command")}
+                />
+                斜杠命令
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1">
+                <input
+                  type="checkbox"
+                  className={checkCls}
                   checked={editingRegex.placement.includes("prompt_only")}
                   onChange={() => toggleRegexPlacement("prompt_only")}
                 />

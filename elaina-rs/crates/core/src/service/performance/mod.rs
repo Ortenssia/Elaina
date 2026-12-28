@@ -12,6 +12,7 @@ pub mod history_rag;
 pub mod lorebook_retriever;
 pub mod memory_table;
 pub mod mvu_engine;
+pub mod output_parser;
 pub mod output_sanitizer;
 pub mod preset_importer;
 pub mod prompt_assembler;

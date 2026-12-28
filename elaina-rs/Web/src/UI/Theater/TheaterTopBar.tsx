@@ -13,6 +13,7 @@ import {
 } from "../../Service/theaterApi";
 import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { BUILTIN_FOLEY_PROFILES, theaterFoley } from "./theaterFoley";
+import { theaterMemoryStore, useTheaterMemoryStore } from "./stores/theaterMemoryStore";
 import type { TheaterTypographyConfig } from "./theaterTypography";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
@@ -229,6 +230,9 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
     if (!trimmed || !onSetTheaterDefaultModel) return;
     onSetTheaterDefaultModel(resolvedManualProvider, trimmed);
   }, [manualModelDraft, onSetTheaterDefaultModel, resolvedManualProvider]);
+  const personaAnalyzerCancelling = useTheaterMemoryStore(
+    (s) => s.personaAnalyzerCancelling,
+  );
   const consciousnessState: "off" | "on" | "running" = personaAnalyzerRunning
     ? "running"
     : consciousnessEnabled
@@ -1469,6 +1473,21 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
             />
           ) : null}
         </button>
+        {personaAnalyzerRunning && (
+          <button
+            type="button"
+            data-testid="topbar-persona-analyzer-cancel-btn"
+            disabled={personaAnalyzerCancelling}
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              void theaterMemoryStore.getHandlers().onCancelPersonaAnalyzer();
+            }}
+            title="立即中止正在运行的动态人设分析"
+            className="inline-flex items-center rounded-full border border-[#9E3B49]/75 bg-[#9E3B49] px-2 py-0.5 text-[11px] font-medium leading-tight text-[#FFF9F2] transition-colors hover:bg-[#822B38] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+          >
+            {personaAnalyzerCancelling ? "正在中止…" : "中止分析"}
+          </button>
+        )}
 
         <button
           type="button"

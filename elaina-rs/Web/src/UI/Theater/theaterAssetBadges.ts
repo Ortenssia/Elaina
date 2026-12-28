@@ -125,7 +125,7 @@ export const WORLDBOOK_SCOPE_QUICK_OPTIONS: string[] = [
   "自定义词条",
 ];
 
-export function normalizeWorldbookLinkName(raw?: string | null): string {
+function normalizeWorldbookLinkName(raw?: string | null): string {
   return (raw ?? "")
     .trim()
     .replace(/\.json$/i, "")

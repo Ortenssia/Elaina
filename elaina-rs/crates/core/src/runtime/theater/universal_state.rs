@@ -20,43 +20,22 @@ pub use crate::domain::stage::universal_state::{
     TheaterUniversalTheme, TheaterUniversalWorldState,
 };
 
+use crate::domain::stage::universal_state::{
+    deterministic_slug_id, find_character_index, find_commitment_index, find_location_index,
+    find_relationship_index, non_empty_trimmed, normalize_location_kind, push_unique_ci, remove_ci,
+};
+
 const MAX_UNIVERSAL_INCREMENTAL_FLOORS: usize = 12;
 const MAX_UNIVERSAL_INCREMENTAL_CHARS: usize = 10_000;
 const UNIVERSAL_STREAM_TIMEOUT_SECS: u64 = 75;
 const PENDING_UNIVERSAL_REFRESH_CAP: usize = 16;
 const MAX_UNIVERSAL_RECENT_EVENTS: usize = 16;
-const MAX_MANUAL_UNIVERSAL_TRACKER_ENTRIES: usize = 2048;
+pub(crate) const MAX_MANUAL_UNIVERSAL_TRACKER_ENTRIES: usize = 2048;
 const UNIVERSAL_NEUTRAL_FRAMING: &str = "以下为虚构交互小说的后台世界状态客观归档任务，仅输出符合 JSON 结构的增量状态补丁，严禁输出客套寒暄、解释文字或露骨内容。";
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ManualUniversalEditRecord {
     pub(crate) field_revs: std::collections::HashMap<String, u64>,
-}
-
-static MANUAL_UNIVERSAL_REV_SEQ: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-static MANUAL_UNIVERSAL_EDITS: std::sync::OnceLock<
-    Mutex<std::collections::HashMap<(String, String), ManualUniversalEditRecord>>,
-> = std::sync::OnceLock::new();
-
-fn manual_universal_edits_map(
-) -> &'static Mutex<std::collections::HashMap<(String, String), ManualUniversalEditRecord>> {
-    MANUAL_UNIVERSAL_EDITS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub(crate) fn current_manual_universal_rev() -> u64 {
-    MANUAL_UNIVERSAL_REV_SEQ.load(std::sync::atomic::Ordering::Acquire)
-}
-
-fn snapshot_manual_universal_record(
-    session_id: &str,
-    node_id: &str,
-) -> Option<ManualUniversalEditRecord> {
-    let map = manual_universal_edits_map()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    map.get(&(session_id.to_string(), node_id.to_string()))
-        .cloned()
 }
 
 fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
@@ -99,60 +78,9 @@ pub(crate) fn story_node_content_fingerprint(
     Some(h)
 }
 
-fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
-    opt.map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn normalize_location_kind_local(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "region" | "area" | "zone" | "world" | "city" | "district" => "region".into(),
-        "building" | "house" | "manor" | "shop" | "inn" | "tower" | "sect" => "building".into(),
-        "landmark" | "plaza" | "bridge" | "street" | "park" => "landmark".into(),
-        _ => "room".into(),
-    }
-}
-
-fn deterministic_slug_id_local(prefix: &str, seed: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in seed.trim().to_ascii_lowercase().as_bytes() {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    let ascii: String = seed
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .take(20)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if ascii.is_empty() {
-        format!("{prefix}_{:08x}", hash & 0xffff_ffff)
-    } else {
-        format!("{prefix}_{ascii}_{:04x}", hash & 0xffff)
-    }
-}
-
 fn contains_ci(list: &[String], item: &str) -> bool {
     let t = item.trim();
     !t.is_empty() && list.iter().any(|s| s.trim().eq_ignore_ascii_case(t))
-}
-
-fn push_unique_ci_local(vec: &mut Vec<String>, item: &str) -> bool {
-    let trimmed = item.trim();
-    if trimmed.is_empty() || contains_ci(vec, trimmed) {
-        return false;
-    }
-    vec.push(trimmed.to_string());
-    true
-}
-
-fn remove_ci_local(vec: &mut Vec<String>, item: &str) -> bool {
-    let trimmed = item.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let before = vec.len();
-    vec.retain(|existing| !existing.trim().eq_ignore_ascii_case(trimmed));
-    vec.len() < before
 }
 
 fn canonical_rel_pair_key(src: &str, tgt: &str) -> String {
@@ -163,107 +91,6 @@ fn canonical_rel_pair_key(src: &str, tgt: &str) -> String {
     } else {
         format!("{b}::{a}")
     }
-}
-
-fn find_location_index_local(
-    locations: &[TheaterUniversalLocationNode],
-    id: Option<&str>,
-    name: Option<&str>,
-) -> Option<usize> {
-    if let Some(lid) = non_empty_trimmed(id) {
-        if let Some(idx) = locations
-            .iter()
-            .position(|l| l.id.eq_ignore_ascii_case(lid))
-        {
-            return Some(idx);
-        }
-    }
-    if let Some(lname) = non_empty_trimmed(name) {
-        if let Some(idx) = locations
-            .iter()
-            .position(|l| l.name.eq_ignore_ascii_case(lname))
-        {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn find_character_index_local(
-    characters: &[TheaterUniversalCharacterState],
-    id: Option<&str>,
-    name: Option<&str>,
-) -> Option<usize> {
-    if let Some(cid) = non_empty_trimmed(id) {
-        if let Some(idx) = characters
-            .iter()
-            .position(|c| c.id.eq_ignore_ascii_case(cid))
-        {
-            return Some(idx);
-        }
-    }
-    if let Some(cname) = non_empty_trimmed(name) {
-        if let Some(idx) = characters
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(cname))
-        {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn find_relationship_index_local(
-    relationships: &[TheaterUniversalRelationship],
-    id: Option<&str>,
-    source_name: Option<&str>,
-    target_name: Option<&str>,
-) -> Option<usize> {
-    if let Some(rid) = non_empty_trimmed(id) {
-        if let Some(idx) = relationships
-            .iter()
-            .position(|r| r.id.eq_ignore_ascii_case(rid))
-        {
-            return Some(idx);
-        }
-    }
-    if let (Some(src), Some(tgt)) = (
-        non_empty_trimmed(source_name),
-        non_empty_trimmed(target_name),
-    ) {
-        if let Some(idx) = relationships.iter().position(|r| {
-            (r.source_name.eq_ignore_ascii_case(src) && r.target_name.eq_ignore_ascii_case(tgt))
-                || (r.source_name.eq_ignore_ascii_case(tgt)
-                    && r.target_name.eq_ignore_ascii_case(src))
-        }) {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn find_commitment_index_local(
-    commitments: &[TheaterUniversalCommitment],
-    id: Option<&str>,
-    title: Option<&str>,
-) -> Option<usize> {
-    if let Some(cid) = non_empty_trimmed(id) {
-        if let Some(idx) = commitments
-            .iter()
-            .position(|c| c.id.eq_ignore_ascii_case(cid))
-        {
-            return Some(idx);
-        }
-    }
-    if let Some(ctitle) = non_empty_trimmed(title) {
-        if let Some(idx) = commitments
-            .iter()
-            .position(|c| c.title.eq_ignore_ascii_case(ctitle))
-        {
-            return Some(idx);
-        }
-    }
-    None
 }
 
 fn mark_manual_keys(
@@ -280,21 +107,23 @@ fn mark_manual_keys(
 }
 
 fn record_manual_universal_edit(
+    tracker: &BoundedManualEditTracker<ManualUniversalEditRecord>,
     session_id: &str,
     node_id: &str,
     prev: &TheaterUniversalWorldState,
     next: &TheaterUniversalWorldState,
 ) -> u64 {
-    let rev = MANUAL_UNIVERSAL_REV_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    let mut map = manual_universal_edits_map()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if map.len() >= MAX_MANUAL_UNIVERSAL_TRACKER_ENTRIES {
-        map.clear();
-    }
-    let rec = map
-        .entry((session_id.to_string(), node_id.to_string()))
-        .or_default();
+    tracker.record_with(session_id, node_id, |rec, rev| {
+        record_manual_universal_edit_into(rec, rev, prev, next);
+    })
+}
+
+fn record_manual_universal_edit_into(
+    rec: &mut ManualUniversalEditRecord,
+    rev: u64,
+    prev: &TheaterUniversalWorldState,
+    next: &TheaterUniversalWorldState,
+) {
 
     // 1. Scene diffs
     if prev.scene.time_label.trim() != next.scene.time_label.trim() {
@@ -357,7 +186,7 @@ fn record_manual_universal_edit(
     };
     for old_loc in &prev.locations {
         let prefixes = loc_prefixes(old_loc);
-        let Some(idx) = find_location_index_local(
+        let Some(idx) = find_location_index(
             &next.locations,
             non_empty_trimmed(Some(old_loc.id.as_str())),
             non_empty_trimmed(Some(old_loc.name.as_str())),
@@ -429,7 +258,7 @@ fn record_manual_universal_edit(
         }
     }
     for new_loc in &next.locations {
-        if find_location_index_local(
+        if find_location_index(
             &prev.locations,
             non_empty_trimmed(Some(new_loc.id.as_str())),
             non_empty_trimmed(Some(new_loc.name.as_str())),
@@ -473,7 +302,7 @@ fn record_manual_universal_edit(
     };
     for old_ch in &prev.characters {
         let prefixes = char_prefixes(old_ch);
-        let Some(idx) = find_character_index_local(
+        let Some(idx) = find_character_index(
             &next.characters,
             non_empty_trimmed(Some(old_ch.id.as_str())),
             non_empty_trimmed(Some(old_ch.name.as_str())),
@@ -553,7 +382,7 @@ fn record_manual_universal_edit(
         }
     }
     for new_ch in &next.characters {
-        if find_character_index_local(
+        if find_character_index(
             &prev.characters,
             non_empty_trimmed(Some(new_ch.id.as_str())),
             non_empty_trimmed(Some(new_ch.name.as_str())),
@@ -596,7 +425,7 @@ fn record_manual_universal_edit(
     };
     for old_rel in &prev.relationships {
         let prefixes = rel_prefixes(old_rel);
-        let Some(idx) = find_relationship_index_local(
+        let Some(idx) = find_relationship_index(
             &next.relationships,
             non_empty_trimmed(Some(old_rel.id.as_str())),
             non_empty_trimmed(Some(old_rel.source_name.as_str())),
@@ -652,7 +481,7 @@ fn record_manual_universal_edit(
         }
     }
     for new_rel in &next.relationships {
-        if find_relationship_index_local(
+        if find_relationship_index(
             &prev.relationships,
             non_empty_trimmed(Some(new_rel.id.as_str())),
             non_empty_trimmed(Some(new_rel.source_name.as_str())),
@@ -697,7 +526,7 @@ fn record_manual_universal_edit(
     };
     for old_cmt in &prev.commitments {
         let prefixes = cmt_prefixes(old_cmt);
-        let Some(idx) = find_commitment_index_local(
+        let Some(idx) = find_commitment_index(
             &next.commitments,
             non_empty_trimmed(Some(old_cmt.id.as_str())),
             non_empty_trimmed(Some(old_cmt.title.as_str())),
@@ -758,7 +587,7 @@ fn record_manual_universal_edit(
         }
     }
     for new_cmt in &next.commitments {
-        if find_commitment_index_local(
+        if find_commitment_index(
             &prev.commitments,
             non_empty_trimmed(Some(new_cmt.id.as_str())),
             non_empty_trimmed(Some(new_cmt.title.as_str())),
@@ -783,8 +612,6 @@ fn record_manual_universal_edit(
             }
         }
     }
-
-    rev
 }
 
 fn any_manual_touched(
@@ -911,8 +738,8 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
         if patch_id.is_none() && patch_name.is_none() {
             continue;
         }
-        let base_idx = find_location_index_local(&base.locations, patch_id, patch_name);
-        let curr_idx = find_location_index_local(&state.locations, patch_id, patch_name);
+        let base_idx = find_location_index(&base.locations, patch_id, patch_name);
+        let curr_idx = find_location_index(&state.locations, patch_id, patch_name);
 
         let mut candidate_prefixes = Vec::new();
         if let Some(id) = patch_id {
@@ -956,7 +783,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 .to_string();
             let new_id = patch_id
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| deterministic_slug_id_local("loc", &new_name));
+                .unwrap_or_else(|| deterministic_slug_id("loc", &new_name));
             let visited = loc_patch.visited.unwrap_or(true);
             state.locations.push(TheaterUniversalLocationNode {
                 id: new_id,
@@ -965,7 +792,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 kind: loc_patch
                     .kind
                     .as_deref()
-                    .map(normalize_location_kind_local)
+                    .map(normalize_location_kind)
                     .unwrap_or_else(|| "room".into()),
                 connected_to: Vec::new(),
                 persistent_desc: String::new(),
@@ -979,7 +806,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
 
         let base_loc = base_idx.map(|i| &base.locations[i]).or_else(|| {
             let cur = &state.locations[idx];
-            find_location_index_local(
+            find_location_index(
                 &base.locations,
                 non_empty_trimmed(Some(cur.id.as_str())),
                 non_empty_trimmed(Some(cur.name.as_str())),
@@ -1029,7 +856,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             }
             if !newly_created {
                 if let Some(raw_kind) = non_empty_trimmed(loc_patch.kind.as_deref()) {
-                    let norm = normalize_location_kind_local(raw_kind);
+                    let norm = normalize_location_kind(raw_kind);
                     let base_kind = base_loc.map(|b| b.kind.as_str()).unwrap_or("room");
                     if node.kind == base_kind
                         && node.kind != norm
@@ -1074,7 +901,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 ) {
                     continue;
                 }
-                if push_unique_ci_local(&mut node.persistent_details, d_trim) {
+                if push_unique_ci(&mut node.persistent_details, d_trim) {
                     changes += 1;
                 }
             }
@@ -1099,7 +926,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 ) {
                     continue;
                 }
-                if remove_ci_local(&mut node.persistent_details, d_trim) {
+                if remove_ci(&mut node.persistent_details, d_trim) {
                     changes += 1;
                 }
             }
@@ -1151,19 +978,19 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
 
     // Apply bidirectional connections without resurrecting deleted locations or severed links.
     for (src_id, targets) in pending_connections {
-        let base_src = find_location_index_local(&base.locations, Some(&src_id), None)
+        let base_src = find_location_index(&base.locations, Some(&src_id), None)
             .map(|i| &base.locations[i]);
         for raw_target in targets {
             let target_trim = raw_target.trim();
             if target_trim.is_empty() {
                 continue;
             }
-            let target_idx = find_location_index_local(
+            let target_idx = find_location_index(
                 &state.locations,
                 Some(target_trim),
                 Some(target_trim),
             );
-            let target_in_base = find_location_index_local(
+            let target_in_base = find_location_index(
                 &base.locations,
                 Some(target_trim),
                 Some(target_trim),
@@ -1178,7 +1005,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             if canonical_target_id.eq_ignore_ascii_case(&src_id) {
                 continue;
             }
-            if let Some(src_idx) = find_location_index_local(&state.locations, Some(&src_id), None)
+            if let Some(src_idx) = find_location_index(&state.locations, Some(&src_id), None)
             {
                 let link_was_in_base = base_src
                     .map(|b| contains_ci(&b.connected_to, &canonical_target_id))
@@ -1194,7 +1021,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                     ),
                 );
                 if !(link_was_in_base && !link_in_curr) && !manually_touched {
-                    if push_unique_ci_local(
+                    if push_unique_ci(
                         &mut state.locations[src_idx].connected_to,
                         &canonical_target_id,
                     ) {
@@ -1220,7 +1047,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                     ),
                 );
                 if !(rev_was_in_base && !rev_in_curr) && !manually_touched {
-                    if push_unique_ci_local(&mut state.locations[t_idx].connected_to, &src_id) {
+                    if push_unique_ci(&mut state.locations[t_idx].connected_to, &src_id) {
                         changes += 1;
                     }
                 }
@@ -1280,13 +1107,13 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 .map(ToOwned::to_owned);
             // Do not move scene into a location that existed in base and was explicitly deleted.
             let target_deleted = (patch_loc_id.is_some() || patch_loc_name.is_some())
-                && find_location_index_local(
+                && find_location_index(
                     &state.locations,
                     patch_loc_id.as_deref(),
                     patch_loc_name.as_deref(),
                 )
                 .is_none()
-                && find_location_index_local(
+                && find_location_index(
                     &base.locations,
                     patch_loc_id.as_deref(),
                     patch_loc_name.as_deref(),
@@ -1324,7 +1151,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             (None, None) => (None, None),
         };
         if lookup_id.is_some() || lookup_name.is_some() {
-            if let Some(existing_idx) = find_location_index_local(
+            if let Some(existing_idx) = find_location_index(
                 &state.locations,
                 lookup_id.as_deref(),
                 lookup_name.as_deref(),
@@ -1343,7 +1170,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                     .unwrap_or_else(|| "当前地点".into());
                 let stub_id = lookup_id
                     .clone()
-                    .unwrap_or_else(|| deterministic_slug_id_local("loc", &stub_name));
+                    .unwrap_or_else(|| deterministic_slug_id("loc", &stub_name));
                 state.scene.current_location_id = stub_id.clone();
                 state.scene.current_location_name = stub_name.clone();
                 state.locations.push(TheaterUniversalLocationNode {
@@ -1369,8 +1196,8 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
         if patch_id.is_none() && patch_name.is_none() {
             continue;
         }
-        let base_idx = find_character_index_local(&base.characters, patch_id, patch_name);
-        let curr_idx = find_character_index_local(&state.characters, patch_id, patch_name);
+        let base_idx = find_character_index(&base.characters, patch_id, patch_name);
+        let curr_idx = find_character_index(&state.characters, patch_id, patch_name);
 
         let mut candidate_prefixes = Vec::new();
         if let Some(id) = patch_id {
@@ -1413,7 +1240,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 .to_string();
             let new_id = patch_id
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| deterministic_slug_id_local("char", &new_name));
+                .unwrap_or_else(|| deterministic_slug_id("char", &new_name));
             state.characters.push(TheaterUniversalCharacterState {
                 id: new_id,
                 name: new_name,
@@ -1426,7 +1253,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
 
         let base_ch = base_idx.map(|i| &base.characters[i]).or_else(|| {
             let cur = &state.characters[idx];
-            find_character_index_local(
+            find_character_index(
                 &base.characters,
                 non_empty_trimmed(Some(cur.id.as_str())),
                 non_empty_trimmed(Some(cur.name.as_str())),
@@ -1541,7 +1368,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             ) {
                 continue;
             }
-            if push_unique_ci_local(&mut ch.inventory, trimmed) {
+            if push_unique_ci(&mut ch.inventory, trimmed) {
                 changes += 1;
             }
         }
@@ -1565,7 +1392,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             ) {
                 continue;
             }
-            if remove_ci_local(&mut ch.inventory, trimmed) {
+            if remove_ci(&mut ch.inventory, trimmed) {
                 changes += 1;
             }
         }
@@ -1596,7 +1423,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             if !state.scene.current_location_name.trim().is_empty() {
                 ch.location_name = state.scene.current_location_name.clone();
             }
-        } else if let Some(loc_idx) = find_location_index_local(
+        } else if let Some(loc_idx) = find_location_index(
             &state.locations,
             non_empty_trimmed(Some(ch.location_id.as_str())),
             non_empty_trimmed(Some(ch.location_name.as_str())),
@@ -1618,8 +1445,8 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
         if patch_id.is_none() && (src.is_none() || tgt.is_none()) {
             continue;
         }
-        let base_idx = find_relationship_index_local(&base.relationships, patch_id, src, tgt);
-        let curr_idx = find_relationship_index_local(&state.relationships, patch_id, src, tgt);
+        let base_idx = find_relationship_index(&base.relationships, patch_id, src, tgt);
+        let curr_idx = find_relationship_index(&state.relationships, patch_id, src, tgt);
 
         let mut candidate_prefixes = Vec::new();
         if let Some(id) = patch_id {
@@ -1667,7 +1494,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             let t_name = tgt.unwrap_or("未知").to_string();
             let new_id = patch_id
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| deterministic_slug_id_local("rel", &format!("{s_name}_{t_name}")));
+                .unwrap_or_else(|| deterministic_slug_id("rel", &format!("{s_name}_{t_name}")));
             state.relationships.push(TheaterUniversalRelationship {
                 id: new_id,
                 source_name: s_name,
@@ -1680,7 +1507,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
 
         let base_rel = base_idx.map(|i| &base.relationships[i]).or_else(|| {
             let cur = &state.relationships[idx];
-            find_relationship_index_local(
+            find_relationship_index(
                 &base.relationships,
                 non_empty_trimmed(Some(cur.id.as_str())),
                 non_empty_trimmed(Some(cur.source_name.as_str())),
@@ -1782,7 +1609,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             ) {
                 continue;
             }
-            if push_unique_ci_local(&mut rel.promises, trimmed) {
+            if push_unique_ci(&mut rel.promises, trimmed) {
                 changes += 1;
             }
         }
@@ -1807,7 +1634,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             ) {
                 continue;
             }
-            if remove_ci_local(&mut rel.promises, trimmed) {
+            if remove_ci(&mut rel.promises, trimmed) {
                 changes += 1;
             }
         }
@@ -1853,7 +1680,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             .unwrap_or_else(|| state.scene.current_location_name.clone());
         let mut participants = Vec::new();
         for p in ev.participants {
-            push_unique_ci_local(&mut participants, &p);
+            push_unique_ci(&mut participants, &p);
         }
         state.scene.recent_events.push(TheaterUniversalEventRecord {
             id,
@@ -1877,8 +1704,8 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
         if patch_id.is_none() && patch_title.is_none() {
             continue;
         }
-        let base_idx = find_commitment_index_local(&base.commitments, patch_id, patch_title);
-        let curr_idx = find_commitment_index_local(&state.commitments, patch_id, patch_title);
+        let base_idx = find_commitment_index(&base.commitments, patch_id, patch_title);
+        let curr_idx = find_commitment_index(&state.commitments, patch_id, patch_title);
 
         let mut candidate_prefixes = Vec::new();
         if let Some(id) = patch_id {
@@ -1941,7 +1768,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
                 .to_string();
             let new_id = patch_id
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| deterministic_slug_id_local("cmt", &new_title));
+                .unwrap_or_else(|| deterministic_slug_id("cmt", &new_title));
             state.commitments.push(TheaterUniversalCommitment {
                 id: new_id,
                 title: new_title,
@@ -1960,7 +1787,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
 
         let base_cmt = base_idx.map(|i| &base.commitments[i]).or_else(|| {
             let cur = &state.commitments[idx];
-            find_commitment_index_local(
+            find_commitment_index(
                 &base.commitments,
                 non_empty_trimmed(Some(cur.id.as_str())),
                 non_empty_trimmed(Some(cur.title.as_str())),
@@ -2052,7 +1879,7 @@ pub(crate) fn apply_universal_state_patch_with_base_and_node(
             if in_base && !in_curr {
                 continue;
             }
-            if push_unique_ci_local(&mut cmt.parties, trimmed) {
+            if push_unique_ci(&mut cmt.parties, trimmed) {
                 changes += 1;
                 cmt_mutated = true;
             }
@@ -2503,57 +2330,21 @@ fn build_universal_state_messages(
     ]
 }
 
-fn is_unsupported_stream_err(err: &AppError) -> bool {
-    if matches!(err, AppError::Unsupported(_)) {
-        return true;
-    }
-    let lower = err.to_string().to_ascii_lowercase();
-    lower.contains("stream")
-        && (lower.contains("unsupported")
-            || lower.contains("not support")
-            || lower.contains("invalid_request")
-            || lower.contains("disabled"))
-}
-
 async fn call_universal_llm_streaming_with_timeout(
     client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
     model_name: &str,
     messages: &[Value],
     sampling: &crate::domain::stage::SamplingParams,
 ) -> Result<String> {
-    let fut = async {
-        match client
-            .chat_raw_messages_stream(model_name, messages, Some(sampling), None)
-            .await
-        {
-            Ok(mut stream) => {
-                let mut acc = String::new();
-                while let Some(item) = stream.next().await {
-                    match item {
-                        Ok(delta) => acc.push_str(&delta),
-                        Err(err) => return Err(err),
-                    }
-                }
-                Ok(acc)
-            }
-            Err(err) if is_unsupported_stream_err(&err) => client
-                .chat_raw_messages_once(model_name, messages, Some(sampling), None)
-                .await
-                .map(|r| r.content),
-            Err(err) => Err(err),
-        }
-    };
-
-    tokio::time::timeout(
-        std::time::Duration::from_secs(UNIVERSAL_STREAM_TIMEOUT_SECS),
-        fut,
+    sidecar_llm::call_sidecar_llm_streaming_with_timeout(
+        client,
+        model_name,
+        messages,
+        sampling,
+        UNIVERSAL_STREAM_TIMEOUT_SECS,
+        "通用世界状态推演",
     )
     .await
-    .map_err(|_| {
-        AppError::Other(format!(
-            "通用世界状态推演请求超时（{UNIVERSAL_STREAM_TIMEOUT_SECS}s）。"
-        ))
-    })?
 }
 
 fn validate_universal_sidecar_output(raw: &str) -> Result<String> {
@@ -2694,7 +2485,13 @@ impl TheaterManager {
                     .or_else(|| target.active_leaf_id.clone())
                     .unwrap_or_else(|| "__root__".to_string());
                 let prev_state = target.resolve_branch_universal_state(Some(&leaf_id));
-                record_manual_universal_edit(session_id, &leaf_id, &prev_state, &next_state);
+                record_manual_universal_edit(
+                    &self.manual_universal_edits,
+                    session_id,
+                    &leaf_id,
+                    &prev_state,
+                    &next_state,
+                );
                 next_state.last_updated_at = Some(unix_now_secs());
                 next_state.last_error = None;
                 target.set_branch_universal_state(&leaf_id, next_state);
@@ -2873,7 +2670,7 @@ impl TheaterManager {
         let mut applied_changes = 0usize;
         if let Some(p) = patch {
             let manual_rec = base_manual_rev
-                .and_then(|_| snapshot_manual_universal_record(session_id, resolved_leaf_id));
+                .and_then(|_| self.manual_universal_edits.snapshot(session_id, resolved_leaf_id));
             applied_changes = if let Some(base) = base_state {
                 let guard = manual_rec
                     .as_ref()
@@ -2934,7 +2731,7 @@ impl TheaterManager {
                     if let Some(desc_state) = target.branch_universal_states.get_mut(&cid) {
                         if let Some(base) = base_state {
                             let desc_manual_rec = base_manual_rev
-                                .and_then(|_| snapshot_manual_universal_record(session_id, &cid));
+                                .and_then(|_| self.manual_universal_edits.snapshot(session_id, &cid));
                             let desc_guard = desc_manual_rec
                                 .as_ref()
                                 .zip(base_manual_rev)
@@ -3062,7 +2859,7 @@ impl TheaterManager {
             launch_manual_rev,
         ) = {
             let mut catalog = self.lock_catalog();
-            let launch_manual_rev = current_manual_universal_rev();
+            let launch_manual_rev = self.current_manual_universal_rev();
             let (leaf_id, current_state, status_cfg, session_clone) = {
                 let mut session = catalog
                     .sessions
@@ -4016,12 +3813,12 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
                 mutated_world = true;
             }
             if let Some(loc_hint) = vc.location_hint.as_deref() {
-                if let Some(idx) = find_location_index_local(
+                if let Some(idx) = find_location_index(
                     &updated_state.locations,
                     Some(loc_hint),
                     Some(loc_hint),
                 ) {
-                    if push_unique_ci_local(
+                    if push_unique_ci(
                         &mut updated_state.locations[idx].persistent_details,
                         &vc.observable_summary,
                     ) {
@@ -4422,7 +4219,7 @@ mod runtime_tests {
         )
         .unwrap();
 
-        let launch_rev = current_manual_universal_rev();
+        let launch_rev = mgr.current_manual_universal_rev();
         let base_state = initial.clone();
 
         // Manual edit changes commitment status to Postponed and clears B's epistemic view to Known.

@@ -15,6 +15,10 @@ const files = {
   coreCargo: read("crates", "core", "Cargo.toml"),
   tauriCargo: read("crates", "tauri", "Cargo.toml"),
   tauriConfig: read("crates", "tauri", "tauri.conf.json"),
+  theaterAndroidCargo: read("crates", "theater-android", "Cargo.toml"),
+  theaterAndroidConfig: read("crates", "theater-android", "tauri.conf.json"),
+  ttsNativeCargo: read("crates", "tts-native", "Cargo.toml"),
+  companionStageCargo: read("crates", "companion-stage", "Cargo.toml"),
   packageJson: read("Web", "package.json"),
   packageLock: read("Web", "package-lock.json"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
@@ -67,15 +71,26 @@ if (!workspaceVersion || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(workspaceVe
   violations.push("Cargo.toml must define the product version as SemVer in [workspace.package]");
 }
 
-for (const [label, text] of [["crates/core", files.coreCargo], ["crates/tauri", files.tauriCargo]]) {
+for (const [label, text] of [
+  ["crates/core", files.coreCargo],
+  ["crates/tauri", files.tauriCargo],
+  ["crates/theater-android", files.theaterAndroidCargo],
+  ["crates/tts-native", files.ttsNativeCargo],
+  ["crates/companion-stage", files.companionStageCargo],
+]) {
   const section = tomlSection(text, "package") ?? "";
   if (!/^version\.workspace\s*=\s*true\s*$/m.test(section) || /^version\s*=\s*"/m.test(section)) {
     violations.push(`${label}/Cargo.toml must inherit the workspace version (version.workspace = true)`);
   }
 }
 
-if ("version" in JSON.parse(files.tauriConfig)) {
-  violations.push("tauri.conf.json must not set a version; Tauri inherits the Cargo package version");
+for (const [label, text] of [
+  ["crates/tauri/tauri.conf.json", files.tauriConfig],
+  ["crates/theater-android/tauri.conf.json", files.theaterAndroidConfig],
+]) {
+  if ("version" in JSON.parse(text)) {
+    violations.push(`${label} must not set a version; Tauri inherits the Cargo package version`);
+  }
 }
 
 const packageJson = JSON.parse(files.packageJson);

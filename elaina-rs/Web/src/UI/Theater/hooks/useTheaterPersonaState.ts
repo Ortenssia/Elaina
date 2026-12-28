@@ -63,6 +63,9 @@ export function useTheaterPersonaState({
   const [runningAnalyzerSessionIds, setRunningAnalyzerSessionIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [cancellingAnalyzerSessionIds, setCancellingAnalyzerSessionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [personaAnalyzerSaving, setPersonaAnalyzerSaving] = useState(false);
 
   const markPersonaAnalyzerRunning = useCallback((sessionId: string, running: boolean) => {
@@ -76,6 +79,14 @@ export function useTheaterPersonaState({
       else next.delete(sessionId);
       return next;
     });
+    if (!running) {
+      setCancellingAnalyzerSessionIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+    }
   }, []);
 
   const setPersonaAnalyzerRunning: React.Dispatch<React.SetStateAction<boolean>> = useCallback(
@@ -97,6 +108,9 @@ export function useTheaterPersonaState({
 
   const personaAnalyzerRunning = Boolean(
     activeSession?.id && runningAnalyzerSessionIds.has(activeSession.id),
+  );
+  const personaAnalyzerCancelling = Boolean(
+    activeSession?.id && cancellingAnalyzerSessionIds.has(activeSession.id),
   );
 
   const personas = useMemo<TheaterUserPersona[]>(
@@ -326,8 +340,16 @@ export function useTheaterPersonaState({
         if (res?.session) {
           setActiveSession(res.session);
         }
-        const ranCount = typeof res?.ranCount === "number" ? res.ranCount : 1;
-        showNotice(`动态人设分析完成（更新 ${ranCount} 项任务）`);
+        const ranCount = typeof res?.ranCount === "number" ? res.ranCount : 0;
+        if (res?.cancelled) {
+          showNotice(
+            ranCount > 0
+              ? `已中止动态人设分析（已保留 ${ranCount} 项完成结果）`
+              : "已中止动态人设分析",
+          );
+        } else {
+          showNotice(`动态人设分析完成（更新 ${ranCount || 1} 项任务）`);
+        }
       } catch (err) {
         if (activeSessionIdRef.current === capturedSessionId) {
           showNotice(`执行动态人设分析失败：${String(err)}`);
@@ -345,6 +367,44 @@ export function useTheaterPersonaState({
       showNotice,
     ],
   );
+
+  const handleCancelPersonaAnalyzer = useCallback(async () => {
+    if (!activeSession) return;
+    const capturedSessionId = activeSession.id;
+    if (cancellingAnalyzerSessionIds.has(capturedSessionId)) return;
+    setCancellingAnalyzerSessionIds((prev) => {
+      if (prev.has(capturedSessionId)) return prev;
+      const next = new Set(prev);
+      next.add(capturedSessionId);
+      return next;
+    });
+    try {
+      const res = await theaterApi.cancelPersonaAnalyzer(capturedSessionId);
+      if (activeSessionIdRef.current !== capturedSessionId) return;
+      if (res?.cancelled) {
+        showNotice("已发送中止请求");
+      } else {
+        markPersonaAnalyzerRunning(capturedSessionId, false);
+        showNotice("已中止动态人设分析");
+      }
+    } catch (err) {
+      setCancellingAnalyzerSessionIds((prev) => {
+        if (!prev.has(capturedSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(capturedSessionId);
+        return next;
+      });
+      if (activeSessionIdRef.current === capturedSessionId) {
+        showNotice(`中止动态人设分析失败：${String(err)}`);
+      }
+    }
+  }, [
+    activeSession,
+    activeSessionIdRef,
+    cancellingAnalyzerSessionIds,
+    markPersonaAnalyzerRunning,
+    showNotice,
+  ]);
 
   const handleUpdatePersonaDossierEntry = useCallback(
     async (payload: {
@@ -400,11 +460,13 @@ export function useTheaterPersonaState({
     handleDeletePersona,
     handleSetDefaultPersona,
     personaAnalyzerRunning,
+    personaAnalyzerCancelling,
     setPersonaAnalyzerRunning,
     markPersonaAnalyzerRunning,
     personaAnalyzerSaving,
     handleUpdatePersonaAnalyzer,
     handleRunPersonaAnalyzer,
+    handleCancelPersonaAnalyzer,
     handleUpdatePersonaDossierEntry,
   };
 }

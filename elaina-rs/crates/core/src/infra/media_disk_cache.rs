@@ -566,7 +566,9 @@ impl MediaDiskCache {
                      card_id TEXT
                  );
                  CREATE INDEX IF NOT EXISTS idx_entries_last_accessed_at
-                     ON entries(last_accessed_at ASC);",
+                     ON entries(last_accessed_at ASC);
+                 CREATE INDEX IF NOT EXISTS idx_entries_card_id
+                     ON entries(card_id);",
             )
             .map_err(|e| format!("init cache schema failed: {e}"))?;
             *slot = Some(DiskInner { root, conn });
@@ -847,6 +849,59 @@ impl MediaDiskCache {
         }
 
         stats
+    }
+
+    /// Removes all persistent disk cache entries and backing `.bin` blobs attributed to `card_id`.
+    /// Returns the number of entries deleted. Avoids creating `index.db` if the cache does not exist yet.
+    pub fn delete_by_card(&self, card_id: &str) -> Result<usize, String> {
+        let clean_id = card_id.trim();
+        if clean_id.is_empty() {
+            return Ok(0);
+        }
+
+        let (root, hashes): (PathBuf, Vec<String>) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "disk cache mutex poisoned".to_string())?;
+            if guard.is_none() {
+                let candidate_root = self.resolve_root();
+                if !candidate_root.join("index.db").is_file() {
+                    return Ok(0);
+                }
+            }
+            let inner = self.ensure_initialized(&mut guard)?;
+            let mut stmt = inner
+                .conn
+                .prepare("SELECT hash FROM entries WHERE card_id = ?1")
+                .map_err(|e| format!("prepare delete_by_card query failed: {e}"))?;
+            let found: Vec<String> = stmt
+                .query_map(params![clean_id], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("query delete_by_card hashes failed: {e}"))?
+                .flatten()
+                .collect();
+            drop(stmt);
+
+            if found.is_empty() {
+                return Ok(0);
+            }
+
+            let tx = inner
+                .conn
+                .transaction()
+                .map_err(|e| format!("begin delete_by_card tx failed: {e}"))?;
+            tx.execute("DELETE FROM entries WHERE card_id = ?1", params![clean_id])
+                .map_err(|e| format!("delete_by_card sql failed: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("commit delete_by_card tx failed: {e}"))?;
+            (inner.root.clone(), found)
+        };
+
+        let count = hashes.len();
+        for hash in hashes {
+            let _ = std::fs::remove_file(Self::blob_path(&root, &hash));
+        }
+        Ok(count)
     }
 
     /// Explicit user-triggered disk cache wipe. Returns freed byte count.
@@ -1167,5 +1222,69 @@ mod tests {
         assert!(cache.get(u4).is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_by_card_removes_target_rows_and_blobs_without_affecting_other_cards() {
+        let dir = temp_cache_dir("delete_by_card");
+        let cache = MediaDiskCache::new_at(dir.clone(), DEFAULT_DESKTOP_MAX_BYTES);
+
+        let u_a1 = "https://img.example.com/card_a_1.png";
+        let u_a2 = "https://img.example.com/card_a_2.webp";
+        let u_b1 = "https://img.example.com/card_b_1.png";
+        let u_shared = "https://img.example.com/unscoped.png";
+
+        let PutOutcome::Stored { hash: h_a1, .. } = cache
+            .put(u_a1, &sample_png(64), Some("image/png"), Some("card_alpha"))
+            .unwrap()
+        else {
+            panic!("expected stored");
+        };
+        let PutOutcome::Stored { hash: h_a2, .. } = cache
+            .put(u_a2, &sample_webp(64), Some("image/webp"), Some("card_alpha"))
+            .unwrap()
+        else {
+            panic!("expected stored");
+        };
+        let PutOutcome::Stored { hash: h_b1, .. } = cache
+            .put(u_b1, &sample_png(64), Some("image/png"), Some("card_beta"))
+            .unwrap()
+        else {
+            panic!("expected stored");
+        };
+        cache
+            .put(u_shared, &sample_png(64), Some("image/png"), None)
+            .unwrap();
+
+        assert!(MediaDiskCache::blob_path(&dir, &h_a1).is_file());
+        assert!(MediaDiskCache::blob_path(&dir, &h_a2).is_file());
+        assert!(MediaDiskCache::blob_path(&dir, &h_b1).is_file());
+
+        let deleted = cache.delete_by_card("card_alpha").unwrap();
+        assert_eq!(deleted, 2);
+        assert!(!MediaDiskCache::blob_path(&dir, &h_a1).exists());
+        assert!(!MediaDiskCache::blob_path(&dir, &h_a2).exists());
+        assert!(cache.get(u_a1).is_none());
+        assert!(cache.get(u_a2).is_none());
+
+        // Other cards and unscoped entries remain intact.
+        assert!(MediaDiskCache::blob_path(&dir, &h_b1).is_file());
+        assert!(cache.get(u_b1).is_some());
+        assert!(cache.get(u_shared).is_some());
+        assert_eq!(cache.delete_by_card("card_alpha").unwrap(), 0);
+        assert_eq!(cache.delete_by_card("  ").unwrap(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_by_card_is_noop_when_cache_db_does_not_exist() {
+        let dir = temp_cache_dir("delete_by_card_empty");
+        let cache = MediaDiskCache::new_at(dir.clone(), DEFAULT_DESKTOP_MAX_BYTES);
+        assert_eq!(cache.delete_by_card("card_missing").unwrap(), 0);
+        assert!(
+            !dir.join("index.db").exists(),
+            "delete_by_card must not initialize an empty index.db when cache does not exist"
+        );
     }
 }

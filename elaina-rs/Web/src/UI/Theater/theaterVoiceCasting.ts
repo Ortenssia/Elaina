@@ -297,7 +297,7 @@ function normalizeNameKey(name: string): string {
   return name.trim().toLowerCase();
 }
 
-export function isMuteVoiceSpec(value?: string | null): boolean {
+function isMuteVoiceSpec(value?: string | null): boolean {
   const v = (value ?? "").trim().toLowerCase();
   return v === "mute" || v === "silent" || v === "off" || v === "none";
 }
@@ -405,7 +405,7 @@ function cleanCandidateSpeaker(raw: string, knownNameSet: Set<string>): string |
  * Infers explicit gender hint from a speaker's name/title (and optionally unambiguous
  * nearby pronoun context in the same paragraph).
  */
-export function inferSpeakerGenderHint(
+function inferSpeakerGenderHint(
   speakerName: string,
   surroundingText?: string,
 ): TheaterSpeakerGenderHint {
@@ -438,7 +438,7 @@ export function inferSpeakerGenderHint(
  * Deterministically maps a named NPC onto Kokoro's curated Chinese speaker pool.
  * The same speaker name always receives the same voice ID across segments and sessions.
  */
-export function hashSpeakerToKokoroVoice(
+function hashSpeakerToKokoroVoice(
   speakerName: string,
   opts?: {
     genderHint?: TheaterSpeakerGenderHint;
@@ -707,7 +707,7 @@ function extractSpeakerFromPostClause(
  * Returns `{ speaker: null }` whenever attribution is ambiguous or when the quote is a
  * short emphasis/scare quote (e.g. `所谓“规则”`).
  */
-export function inferSpeakerForDialogueSpan(
+function inferSpeakerForDialogueSpan(
   input: InferSpeakerInput,
 ): InferredSpeakerResult {
   const cleanedPara = cleanTextForSpeech(input.paragraphText ?? "");

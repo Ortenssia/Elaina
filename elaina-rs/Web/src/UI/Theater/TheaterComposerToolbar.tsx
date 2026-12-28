@@ -16,6 +16,7 @@ import {
   type TheaterAmbientSnapshot,
 } from "./theaterAmbientAudio";
 import { theaterFoley } from "./theaterFoley";
+import { theaterMemoryStore, useTheaterMemoryStore } from "./stores/theaterMemoryStore";
 import {
   extractTheaterNativeSparks,
   type TheaterStatusDisplayPlacement,
@@ -236,6 +237,9 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
 }: TheaterComposerToolbarProps) {
   const [scriptPopoverOpen, setScriptPopoverOpen] = useState(false);
   const [ambientPopoverOpen, setAmbientPopoverOpen] = useState(false);
+  const personaAnalyzerCancelling = useTheaterMemoryStore(
+    (s) => s.personaAnalyzerCancelling,
+  );
   const [ambientSnap, setAmbientSnap] = useState<TheaterAmbientSnapshot>(() =>
     theaterAmbientAudio.getSnapshot(),
   );
@@ -780,6 +784,21 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {consciousnessRunning && (
+                      <button
+                        type="button"
+                        data-testid="composer-consciousness-cancel-btn"
+                        disabled={personaAnalyzerCancelling}
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          void theaterMemoryStore.getHandlers().onCancelPersonaAnalyzer();
+                        }}
+                        title="立即中止当前进行中的动态人设分析"
+                        className="rounded-md border border-[#9E3B49] bg-[#9E3B49] px-2 py-0.5 text-[11.5px] font-medium text-[#FFF9F2] transition-colors hover:bg-[#822B38] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                      >
+                        {personaAnalyzerCancelling ? "正在中止…" : "中止分析"}
+                      </button>
+                    )}
                     {onToggleConsciousnessEnabled && (
                       <button
                         type="button"

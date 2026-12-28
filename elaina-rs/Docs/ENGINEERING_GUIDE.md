@@ -122,18 +122,18 @@ requirement to read this guide and update the plan before implementation.
 | Backend command payloads, settings scopes, protocol shape | [reference/BACKEND_PROTOCOL.md](./reference/BACKEND_PROTOCOL.md) |
 | Capability names, security semantics, approval/audit behavior | [reference/CAPABILITY_INVENTORY.md](./reference/CAPABILITY_INVENTORY.md) |
 | Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md) |
-| Breathing Companion redesign, unified StageBeat core, perception, Presence, Multimodal VN Theater | [programs/BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) |
+| Breathing Companion redesign, unified StageBeat core, perception, Presence | [programs/BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) |
+| Theater architecture, storage layout, IPC slimming, play modes & subsystem map | [reference/THEATER_ARCHITECTURE.md](./reference/THEATER_ARCHITECTURE.md) |
+| Theater TavernCompat dual-pipeline rendering, `elaina-sandbox`, `TavernBridge`, `SlashEngine` | [programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md](./programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md), [programs/THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md](./programs/THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md) |
+| Theater consciousness (`living_mind_four`), `MindJournal`, actor visibility & offstage agendas | [programs/THEATER_CONSCIOUSNESS_PLAN.md](./programs/THEATER_CONSCIOUSNESS_PLAN.md) |
+| Theater world inference (W0–W2d) and Phase 5 branch-aware resource/agreement settlement | [programs/THEATER_WORLD_SYSTEM_PLAN.md](./programs/THEATER_WORLD_SYSTEM_PLAN.md) |
+| Theater Android Tauri v2 client and PC/Android story-tree sync (LAN/Tailscale + WebDAV) | [programs/THEATER_ANDROID_AND_SYNC_PLAN.md](./programs/THEATER_ANDROID_AND_SYNC_PLAN.md) |
+| Theater performance baselines, audit remediation & architecture governance | [programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md), [programs/THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) |
 | 2.5D character avatars, Rig v4 manifest, shared FK skeleton, soft-cloth deformers, lip-sync contract | [reference/CHARACTER_RIG_SPEC.md](./reference/CHARACTER_RIG_SPEC.md), [programs/AVATAR_RIG_V4_REFACTOR_PLAN.md](./programs/AVATAR_RIG_V4_REFACTOR_PLAN.md) |
-| Stardust Workbench (retiring): chat, assistants, materials, drawing, tools, Coding Hub, Workbench storage | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md) |
-| Stardust Activities (paused): rooms, branching, participant identity, game cartridges | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 | Browser, World artifacts, page cache, managed window profile | [reference/ELAINA_BROWSER_DESIGN.md](./reference/ELAINA_BROWSER_DESIGN.md) |
-| Voice input, ASR transcript parsing, and speech-recognition UI flow (paused plan) | [archive/ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md) |
 | Linux, WebKitGTK, platform capability fallback, packaging | [reference/LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) |
-| Companion settings productization and section-model architecture (paused plan) | [archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
-| Coding agents, worktrees and approvals (retiring Coding Hub) | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md#coding-hub); former design: [archive/CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) |
 | Agent runtime loop, task planning, agent memory, command/code execution capabilities (maintenance) | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
-| Mobile control plane, pairing, event transport (paused) | [archive/MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
-| Social connector or QQ/message-channel integration (paused) | [archive/SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
+| Historical retired/paused routes (Stardust Workbench, Activities, Coding Hub, ASR, Mobile/Social) | [archive/README.md](./archive/README.md) |
 | Documentation structure or engineering-guide policy | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) |
 | Release readiness, version, module status | [STATUS.md](./STATUS.md), [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
 

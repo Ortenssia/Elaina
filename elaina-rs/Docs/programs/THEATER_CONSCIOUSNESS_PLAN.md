@@ -115,7 +115,7 @@ Future gates from the Rust workspace include `cargo check --workspace`, core dom
 
 ## Increment execution log
 
-### Increment A (A1 + A2) — Grounding, Unified Visibility Scope & Fidelity Repairs (In Progress)
+### Increment A (A1 + A2) — Grounding, Unified Visibility Scope & Fidelity Repairs (Completed)
 
 - **Scope** — Implement the zero-schema-change P0 repairs before introducing `mindJournal`:
   1. **Fidelity & anti-normalization (`crates/core/src/domain/stage/persona_analyzer.rs`)**: Remove universal detachment, calmness, or automatic affection-decay biases from built-in tasks and discipline notes while preserving author rules, script stages, manual overrides, legacy/RUBY compatibility, and player exclusion.
@@ -130,7 +130,7 @@ Future gates from the Rust workspace include `cargo check --workspace`, core dom
   - Verified: `cargo check --workspace` PASS; `domain::stage::persona_analyzer` 5/5 PASS; `runtime::theater` 180/180 PASS; `theater_long_rp_regression` 15/15 PASS; `theater_perf_baseline` 5/5 PASS.
   - Commit: `feat(theater): implement consciousness increment A grounding, unified visibility scope and fidelity repairs`.
 
-### Increment B + C — Opt-in Four-Part `living_mind_four`, Versioned `MindJournal`, Stability/Events & Director Review (In Progress)
+### Increment B + C — Opt-in Four-Part `living_mind_four`, Versioned `MindJournal`, Stability/Events & Director Review (Completed)
 
 - **Scope** — Add the opt-in `living_mind_four` consciousness template and versioned branch-local `MindJournal` without changing default templates or breaking legacy/RUBY archives:
   1. **Domain & Storage (`domain/stage/living_mind.rs`, `domain/stage/persona_analyzer.rs`, `runtime/theater/{models.rs, sync.rs}`)**: `TheaterMindJournal` (schemaVersion 1, `ActorRef`, `EvidenceRef`, `MindClaim` across 4 axes with stability/resistance/locks, `ActorBelief`, `Interpretation` isolating unknown-known hypotheses from avowed self-knowledge, 3-timestamp `MindEvent`, `Agenda`, per-node `MindDelta`, `ConflictRecord`), ancestor-path replay, strict analyzer delta validator, director review actions, bounded `<=900`-char prose projection, lightweight IPC `mindJournalSummary`, and non-destructive conflict-preserving sync merge.

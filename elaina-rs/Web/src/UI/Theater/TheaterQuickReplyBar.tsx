@@ -110,7 +110,7 @@ export function loadQuickReplySets(): QuickReplySet[] {
   }
 }
 
-export function saveQuickReplySets(sets: QuickReplySet[]): void {
+function saveQuickReplySets(sets: QuickReplySet[]): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(QUICK_REPLY_STORAGE_KEY, JSON.stringify(sets));

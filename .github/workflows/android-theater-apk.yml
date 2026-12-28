@@ -82,10 +82,16 @@ jobs:
             sudo apt-get update && sudo apt-get install -y ripgrep
           fi
 
-      - name: Build frontend bundle (elaina-rs/Web/dist)
+      - name: Build frontend bundle & pure-Node Theater checks (elaina-rs/Web/dist)
         run: |
           npm --prefix elaina-rs/Web ci
+          npm --prefix elaina-rs/Web run check:theater-unit
           npm --prefix elaina-rs/Web run build
+
+      - name: Run Rust --no-default-features core & Android lib unit tests
+        run: |
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --no-default-features --lib
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-theater-android --lib
 
       - name: Initialize Tauri Android project, app icon, CAMERA perm & WindowInsets
         working-directory: elaina-rs/crates/theater-android
@@ -163,8 +169,8 @@ jobs:
           OUT_APK="${GITHUB_WORKSPACE}/Elaina-Theater-arm64.apk"
           BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/35.0.0"
 
-          if [[ "${BUILD_PROFILE}" == "debug" ]]; then
-            echo "Building debug ARM64 APK..."
+          if [[ "${USE_RELEASE}" == "0" ]]; then
+            echo "Building debug ARM64 APK (build_profile=${BUILD_PROFILE}, has_keystore=${HAS_KEYSTORE})..."
             tauri android build --apk --debug --target aarch64
             DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
             if [[ -z "${DEBUG_APK}" ]]; then
@@ -173,7 +179,7 @@ jobs:
             fi
             cp "${DEBUG_APK}" "${OUT_APK}"
           else
-            echo "Building release-optimized ARM64 APK..."
+            echo "Building release-optimized ARM64 APK (build_profile=${BUILD_PROFILE}, has_keystore=${HAS_KEYSTORE})..."
             tauri android build --apk --target aarch64
             RAW_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
             if [[ -z "${RAW_APK}" ]]; then
@@ -188,7 +194,7 @@ jobs:
               STORE_PASS="${ANDROID_STORE_PASSWORD:-$ANDROID_KEY_PASSWORD}"
               KEY_PASS="${ANDROID_KEY_PASSWORD}"
             else
-              echo "Release keystore secrets not configured; signing release APK with ad-hoc dev keystore..."
+              echo "Explicit release profile requested without keystore secrets; signing release APK with ad-hoc dev keystore (not upgrade-compatible across runs)..."
               rm -f "${KEYSTORE_PATH}"
               keytool -genkeypair -noprompt \
                 -keystore "${KEYSTORE_PATH}" \

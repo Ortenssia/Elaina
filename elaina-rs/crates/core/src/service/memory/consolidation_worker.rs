@@ -157,7 +157,7 @@ async fn database_work<T: Send + 'static>(
         .map_err(|error| AppError::Other(error.to_string()))?
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
     use crate::infra::database::{postgres_memory::PostgresMemoryRepository, MemoryRepo};

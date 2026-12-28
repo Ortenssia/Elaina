@@ -84,7 +84,7 @@ const ALLOWED_SANDBOX_RPC_METHODS: Record<ExtendedSandboxRpcMethod, true> = {
   "regex.update": true,
 };
 
-export function isAllowedSandboxMessageType(
+function isAllowedSandboxMessageType(
   type: unknown,
 ): type is ExtendedSandboxToHostMessage["type"] {
   return (
@@ -93,7 +93,7 @@ export function isAllowedSandboxMessageType(
   );
 }
 
-export function isAllowedSandboxRpcMethod(method: unknown): method is ExtendedSandboxRpcMethod {
+function isAllowedSandboxRpcMethod(method: unknown): method is ExtendedSandboxRpcMethod {
   return (
     typeof method === "string" &&
     Boolean(ALLOWED_SANDBOX_RPC_METHODS[method as ExtendedSandboxRpcMethod])
@@ -497,11 +497,6 @@ export function getSessionBootReplayItems(
     : active.slice();
 }
 
-export function clearSessionBootReplay(sessionId?: string | null): void {
-  const key = normalizeSessionKey(sessionId);
-  if (key) sessionBootReplayBuffers.delete(key);
-}
-
 function allowPeerRateLimit(originInstanceId: string): boolean {
   const now = Date.now();
   const bucket = peerRateBuckets.get(originInstanceId);
@@ -519,7 +514,7 @@ function allowPeerRateLimit(originInstanceId: string): boolean {
   return true;
 }
 
-export function sanitizePeerMessagePayload(payload: unknown): { ok: true; value: unknown } | { ok: false } {
+function sanitizePeerMessagePayload(payload: unknown): { ok: true; value: unknown } | { ok: false } {
   if (payload === undefined) return { ok: false };
   // Never permit a card iframe to spoof the host control channel into a sibling iframe.
   if (
@@ -650,8 +645,12 @@ export function broadcastTheaterPeerMessage(
   return true;
 }
 
-export function purgeSandboxProxyCache(): Promise<number> {
-  return commandBus.purgeSandboxProxyCache();
+export function purgeSandboxProxyCache(opts?: { includeDisk?: boolean }): Promise<number> {
+  return commandBus.purgeSandboxProxyCache(opts);
+}
+
+export function getSandboxProxyCacheStats() {
+  return commandBus.getSandboxProxyCacheStats();
 }
 
 export interface WorldInfoEntriesLoadedHookPayload {

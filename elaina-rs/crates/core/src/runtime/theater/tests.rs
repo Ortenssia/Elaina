@@ -3145,6 +3145,7 @@ fn load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_unto
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(feature = "local-tts")]
 #[test]
 fn theater_tts_voices_command_returns_curated_presets_and_103_speakers() {
     let root = std::env::temp_dir().join(format!(
@@ -6589,7 +6590,7 @@ fn p3a_universal_state_same_node_manual_edit_beats_stale_sidecar_while_unconflic
         let s = catalog.sessions.get_cloned(&sess.id).unwrap();
         let base = s.resolve_branch_universal_state(Some(&leaf_id));
         let fp = universal_state::story_node_content_fingerprint(&s, &leaf_id);
-        let rev = universal_state::current_manual_universal_rev();
+        let rev = mgr.current_manual_universal_rev();
         (base, fp, rev)
     };
 
@@ -6746,7 +6747,7 @@ fn p3a_universal_state_descendant_progress_survives_late_ancestor_sidecar_propag
         target.active_leaf_id = Some("node_n1".into());
 
         let fp = universal_state::story_node_content_fingerprint(target, "node_n");
-        let rev = universal_state::current_manual_universal_rev();
+        let rev = mgr.current_manual_universal_rev();
         (fp, rev)
     };
 
@@ -6821,7 +6822,7 @@ fn p3a_universal_state_discards_stale_sidecar_when_source_node_regenerated_or_de
         target.active_leaf_id = Some("node_n".into());
         let base = target.resolve_branch_universal_state(Some("node_n"));
         let fp = universal_state::story_node_content_fingerprint(target, "node_n");
-        (base, fp, universal_state::current_manual_universal_rev())
+        (base, fp, mgr.current_manual_universal_rev())
     };
     assert!(orig_fp.is_some());
 
@@ -6955,7 +6956,7 @@ fn p3a_memory_tables_same_node_manual_edit_and_reordered_rows_beat_stale_sidecar
         let mut catalog = mgr.lock_catalog();
         let s = catalog.sessions.get_cloned(&sess.id).unwrap();
         let fp = universal_state::story_node_content_fingerprint(&s, &leaf_id);
-        let rev = memory_ops::current_manual_memory_table_rev();
+        let rev = mgr.current_manual_memory_table_rev();
         (fp, rev)
     };
 
@@ -7026,7 +7027,7 @@ fn p3a_memory_tables_same_node_manual_edit_and_reordered_rows_beat_stale_sidecar
         &stale_reply,
         &base_tables,
         source_fp,
-        Some((&sess.id, launch_rev)),
+        Some((&mgr.manual_memory_table_edits, &sess.id, launch_rev)),
     );
     assert_eq!(applied, 2); // 1 untouched deadline cell patch + 1 new unrelated quest row
 

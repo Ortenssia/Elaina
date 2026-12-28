@@ -48,7 +48,7 @@ export interface TheaterQuickPromptItem {
   text: string;
 }
 
-export const DEFAULT_THEATER_QUICK_PROMPTS: TheaterQuickPromptItem[] = [
+const DEFAULT_THEATER_QUICK_PROMPTS: TheaterQuickPromptItem[] = [
   { id: "qp_time", label: "推进时间", kind: "ooc", text: "自然推进至下一时间段，交代环境光影与氛围过渡。" },
   { id: "qp_detail", label: "细腻描写", kind: "ooc", text: "放慢节奏，侧重神态、微动作、触感与环境细节的细腻刻画。" },
   { id: "qp_inner", label: "心理活动", kind: "ooc", text: "多着墨于角色的内心权衡、情绪波动与潜台词。" },

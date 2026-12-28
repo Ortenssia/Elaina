@@ -1,3 +1,5 @@
+#![cfg(feature = "postgres")]
+
 use elaina_core::domain::handbook::DrawingStatus;
 use elaina_core::infra::database::postgres_memory::PostgresMemoryRepository;
 use elaina_core::infra::loader::config::ProviderConfig;

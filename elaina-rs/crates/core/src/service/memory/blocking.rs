@@ -47,7 +47,7 @@ async fn execute<T: Send + 'static>(
     .map_err(|error| AppError::Other(format!("Memory worker failed: {error}")))?
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
 

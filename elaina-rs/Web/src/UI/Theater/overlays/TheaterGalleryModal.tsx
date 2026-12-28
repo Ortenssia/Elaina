@@ -1,5 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SandboxProxyCacheStats } from "../../../Service/commandBus";
 import type { TheaterCardGalleryScan } from "../../../Service/theaterApi";
+import {
+  getSandboxProxyCacheStats,
+  purgeSandboxProxyCache,
+} from "../../../Service/theaterBridgeHost";
 import {
   isTheaterProxyUrl,
   resolveTheaterImageUrl,
@@ -621,7 +626,27 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
   const [dirInput, setDirInput] = useState("");
   const [savingDir, setSavingDir] = useState(false);
   const [dirSettingsOpen, setDirSettingsOpen] = useState(false);
+  const [proxyCacheStats, setProxyCacheStats] = useState<SandboxProxyCacheStats | null>(null);
+  const [loadingProxyStats, setLoadingProxyStats] = useState(false);
+  const [purgingProxyCache, setPurgingProxyCache] = useState(false);
+  const [proxyPurgeNotice, setProxyPurgeNotice] = useState<string | null>(null);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshProxyCacheStats = useCallback(async () => {
+    setLoadingProxyStats(true);
+    try {
+      const stats = await getSandboxProxyCacheStats();
+      setProxyCacheStats(stats);
+    } finally {
+      setLoadingProxyStats(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || !dirSettingsOpen) return;
+    setProxyPurgeNotice(null);
+    void refreshProxyCacheStats();
+  }, [open, dirSettingsOpen, refreshProxyCacheStats]);
 
   useEffect(() => {
     if (!open) return;
@@ -916,6 +941,59 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
               >
                 {loadingLocal ? "扫描中…" : `↻ 扫描 (${localScan?.files.length ?? 0})`}
               </GrimoireButton>
+            </div>
+
+            {/* Sandbox Proxy Cache (RAM + Persistent Disk) Stats & Purge */}
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-[#E6D7BC]/80 pt-2 text-[11.5px] text-[#6B5741]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[#5E4325]">代理媒体缓存：</span>
+                {loadingProxyStats && !proxyCacheStats ? (
+                  <span>读取中…</span>
+                ) : proxyCacheStats ? (
+                  <span className="font-mono tabular-nums">
+                    内存 {(proxyCacheStats.ramBytes / (1024 * 1024)).toFixed(1)} MB ({proxyCacheStats.ramEntries} 项)
+                    {proxyCacheStats.disk
+                      ? ` · 磁盘 ${(proxyCacheStats.disk.totalBytes / (1024 * 1024)).toFixed(1)} / ${(proxyCacheStats.disk.maxBytes / (1024 * 1024)).toFixed(0)} MB (${proxyCacheStats.disk.entryCount} 项)`
+                      : ""}
+                  </span>
+                ) : (
+                  <span>当前运行环境未启用本地代理缓存</span>
+                )}
+                {proxyPurgeNotice && (
+                  <span className="text-[#2A4E2F]">{proxyPurgeNotice}</span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <GrimoireButton
+                  variant="parchment"
+                  size="xs"
+                  disabled={loadingProxyStats || purgingProxyCache}
+                  onClick={() => void refreshProxyCacheStats()}
+                >
+                  ↻ 刷新统计
+                </GrimoireButton>
+                <GrimoireButton
+                  variant="parchment"
+                  size="xs"
+                  disabled={purgingProxyCache || !proxyCacheStats}
+                  onClick={async () => {
+                    setPurgingProxyCache(true);
+                    setProxyPurgeNotice(null);
+                    try {
+                      const freed = await purgeSandboxProxyCache({ includeDisk: true });
+                      setProxyPurgeNotice(
+                        `已清理 ${(freed / (1024 * 1024)).toFixed(1)} MB 代理缓存`,
+                      );
+                      await refreshProxyCacheStats();
+                    } finally {
+                      setPurgingProxyCache(false);
+                    }
+                  }}
+                  title="清空 elaina-sandbox 的内存与磁盘代理媒体缓存（不影响已绑定到本地图包的离线文件）"
+                >
+                  {purgingProxyCache ? "清理中…" : "清理代理缓存（含磁盘）"}
+                </GrimoireButton>
+              </div>
             </div>
           </div>
         )}

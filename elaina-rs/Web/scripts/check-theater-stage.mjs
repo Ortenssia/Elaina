@@ -7,6 +7,8 @@ import ts from "typescript";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const theaterApiPath = join(webRoot, "src", "Service", "theaterApi.ts");
+const theaterTypesPath = join(webRoot, "src", "Service", "theaterTypes.ts");
+const theaterDomainHelpersPath = join(webRoot, "src", "Service", "theaterDomainHelpers.ts");
 const theaterRichTextPath = join(webRoot, "src", "UI", "Theater", "theaterRichText.ts");
 const theaterHtmlWidgetPath = join(webRoot, "src", "UI", "Theater", "TheaterHtmlWidget.tsx");
 const theaterWindowPath = join(webRoot, "src", "UI", "Theater", "TheaterWindow.tsx");
@@ -17,20 +19,66 @@ const tavernCompatPipelinePath = join(webRoot, "src", "UI", "Theater", "renderer
 const theaterDisplayRegexPath = join(webRoot, "src", "UI", "Theater", "renderers", "theaterDisplayRegex.ts");
 const theaterTurnPipelinePath = join(webRoot, "src", "UI", "Theater", "renderers", "theaterTurnPipeline.ts");
 
+const readOptionalConcat = (paths) =>
+  paths.filter((p) => existsSync(p)).map((p) => readFileSync(p, "utf8")).join("\n");
+
+const readTheaterApiBundleSrc = () =>
+  readOptionalConcat([theaterTypesPath, theaterDomainHelpersPath, theaterApiPath]);
+
+const readSandboxHostBundleSrc = () =>
+  readOptionalConcat([
+    join(webRoot, "src", "Sandbox", "host.ts"),
+    join(webRoot, "src", "Sandbox", "overlayPinner.ts"),
+    join(webRoot, "src", "Sandbox", "legacyParentRewriter.ts"),
+  ]);
+
 const tempDir = mkdtempSync(join(tmpdir(), "elaina-theater-stage-check-"));
 try {
+  const transpileForNode = (srcPath, rewrites = []) => {
+    let code = ts.transpileModule(readFileSync(srcPath, "utf8"), {
+      compilerOptions: {
+        module: ts.ModuleKind.ES2022,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText;
+    for (const [from, to] of rewrites) {
+      code = code.replaceAll(from, to);
+    }
+    return code;
+  };
+
   // Stub commandBus so theaterApi helpers execute purely in Node without Tauri runtime.
   writeFileSync(
     join(tempDir, "commandBus.mjs"),
     "export const commandBus = {};\nexport async function dispatchProtocolPayload() { return null; }\n",
     "utf8",
   );
-  const transpiled = ts.transpileModule(readFileSync(theaterApiPath, "utf8"), {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText.replace('from "./commandBus"', 'from "./commandBus.mjs"');
+  writeFileSync(
+    join(tempDir, "theaterDisplayRegex.mjs"),
+    transpileForNode(theaterDisplayRegexPath),
+    "utf8",
+  );
+  const serviceRewrites = [
+    ['from "./commandBus"', 'from "./commandBus.mjs"'],
+    ['from "./theaterTypes"', 'from "./theaterTypes.mjs"'],
+    ['from "./theaterDomainHelpers"', 'from "./theaterDomainHelpers.mjs"'],
+    ['from "../UI/Theater/renderers/theaterDisplayRegex"', 'from "./theaterDisplayRegex.mjs"'],
+  ];
+  if (existsSync(theaterTypesPath)) {
+    writeFileSync(
+      join(tempDir, "theaterTypes.mjs"),
+      transpileForNode(theaterTypesPath, serviceRewrites),
+      "utf8",
+    );
+  }
+  if (existsSync(theaterDomainHelpersPath)) {
+    writeFileSync(
+      join(tempDir, "theaterDomainHelpers.mjs"),
+      transpileForNode(theaterDomainHelpersPath, serviceRewrites),
+      "utf8",
+    );
+  }
+  const transpiled = transpileForNode(theaterApiPath, serviceRewrites);
   const outApiPath = join(tempDir, "theaterApi.mjs");
   writeFileSync(outApiPath, transpiled, "utf8");
 
@@ -620,7 +668,7 @@ try {
   assert.equal(tavernCat.inlineWidgets.length, 1, "TavernCompat should mount only the after-prose options panel once <think_nya> is lifted");
   assert.equal(tavernCat.inlineWidgets[0].placement, "after_prose", "Options panel after prose must keep after_prose placement");
 
-  const sandboxHostSrc = readFileSync(join(webRoot, "src", "Sandbox", "host.ts"), "utf8");
+  const sandboxHostSrc = readSandboxHostBundleSrc();
   assert.match(
     sandboxHostSrc,
     /document\.dispatchEvent\(new Event\("DOMContentLoaded"/,
@@ -693,7 +741,7 @@ try {
   // 15. UI Polish Wave: consolidated top-bar view popover, dynamic sidecar sparks + expand/send actions,
   // and Codex contextual guide strip + quick-search filters.
   const busSrc = readFileSync(join(webRoot, "src", "Service", "commandBus.ts"), "utf8");
-  const apiSrc = readFileSync(join(webRoot, "src", "Service", "theaterApi.ts"), "utf8");
+  const apiSrc = readTheaterApiBundleSrc();
   const codexDir = join(webRoot, "src", "UI", "Theater", "Codex");
   const codexSrc = [
     readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterCodexView.tsx"), "utf8"),
@@ -1593,7 +1641,7 @@ try {
   // parallel initial load, warm module cache, deduplicated widget extraction, lazy gallery/modal memos,
   // cached/deferred session script host, normalized empty localGallery heavySig, and 6-floor stream history window.
   const commandBusSrc = readFileSync(join(webRoot, "src", "Service", "commandBus.ts"), "utf8");
-  const theaterApiSrc = readFileSync(join(webRoot, "src", "Service", "theaterApi.ts"), "utf8");
+  const theaterApiSrc = readTheaterApiBundleSrc();
   const cardCompatSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "cardCompatibility.ts"), "utf8");
   const galleryHookSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterGalleryCache.ts"), "utf8");
 
@@ -3762,7 +3810,7 @@ try {
 
   // 52. Bundle R Invariants (8-Position Worldbook UI + Floor-Aware Hydration Cache Key + Cross-Preset Unified Meta Rail)
   {
-    const theaterApiSrc52 = readFileSync(theaterApiPath, "utf8");
+    const theaterApiSrc52 = readTheaterApiBundleSrc();
     const posTypeMatch52 = theaterApiSrc52.match(/export\s+type\s+TheaterLorebookPosition\s*=([\s\S]*?);/);
     assert.ok(posTypeMatch52, "theaterApi.ts must define TheaterLorebookPosition");
     for (const pos of [
@@ -5004,7 +5052,7 @@ try {
       "utf8",
     );
     const htmlWidgetSrc = readFileSync(theaterHtmlWidgetPath, "utf8");
-    const sandboxHostSrc = readFileSync(join(webRoot, "src", "Sandbox", "host.ts"), "utf8");
+    const sandboxHostSrc = readSandboxHostBundleSrc();
     const turnRunnerSrc = readFileSync(
       join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterTurnRunner.ts"),
       "utf8",

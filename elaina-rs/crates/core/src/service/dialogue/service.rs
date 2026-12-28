@@ -1684,7 +1684,7 @@ fn wardrobe_catalog_for_runtime(
     entries
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
     use crate::infra::database::{postgres_memory::PostgresMemoryRepository, MemoryRepo};

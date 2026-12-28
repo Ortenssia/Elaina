@@ -681,6 +681,209 @@ impl crate::runtime::AppRuntime {
                     Err(e) => Some(Err(e)),
                 }
             }
+            "theater_upsert_resource_account" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_upsert_resource_account requires non-empty 'sessionId'".into(),
+                    )));
+                }
+                let label = command
+                    .payload
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if label.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_upsert_resource_account requires non-empty 'label'".into(),
+                    )));
+                }
+                let unit = command
+                    .payload
+                    .get("unit")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if unit.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_upsert_resource_account requires non-empty 'unit'".into(),
+                    )));
+                }
+                let account_id = command
+                    .payload
+                    .get("accountId")
+                    .or_else(|| command.payload.get("account_id"))
+                    .or_else(|| command.payload.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| new_protocol_id("acct"));
+                let scale = command
+                    .payload
+                    .get("scale")
+                    .and_then(Value::as_u64)
+                    .map(|v| (v as u8).min(6))
+                    .unwrap_or(0);
+                let balance = match command.payload.get("balance") {
+                    Some(Value::Object(_)) => {
+                        match serde_json::from_value::<crate::domain::stage::LedgerQuantityState>(
+                            command.payload["balance"].clone(),
+                        ) {
+                            Ok(q) => q,
+                            Err(e) => {
+                                return Some(Err(AppError::Parse(format!(
+                                    "Invalid balance payload: {e}"
+                                ))));
+                            }
+                        }
+                    }
+                    Some(Value::Number(num)) => {
+                        let amount = if let Some(i) = num.as_i64() {
+                            i
+                        } else if let Some(f) = num.as_f64() {
+                            let factor = 10_f64.powi(scale as i32);
+                            (f * factor).round() as i64
+                        } else {
+                            return Some(Err(AppError::Parse("Invalid numeric balance".into())));
+                        };
+                        crate::domain::stage::LedgerQuantityState::Known { amount, scale }
+                    }
+                    Some(Value::Null) | None => {
+                        crate::domain::stage::LedgerQuantityState::Unknown
+                    }
+                    _ => {
+                        return Some(Err(AppError::Parse(
+                            "Invalid 'balance' type (expected number or quantity object)".into(),
+                        )));
+                    }
+                };
+                let shortage_threshold = command
+                    .payload
+                    .get("shortageThreshold")
+                    .or_else(|| command.payload.get("shortage_threshold"))
+                    .and_then(Value::as_i64);
+                let owner_actor_id = command
+                    .payload
+                    .get("ownerActorId")
+                    .or_else(|| command.payload.get("owner_actor_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let receipt_id = command
+                    .payload
+                    .get("receiptId")
+                    .or_else(|| command.payload.get("receipt_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| new_protocol_id("upsert_acct"));
+                let note = match owner_actor_id {
+                    Some(actor) => format!("账户「{label}」（归属：{actor}）"),
+                    None => format!("账户「{label}」"),
+                };
+                let op = crate::domain::stage::LedgerOp::UpsertResource {
+                    id: account_id.clone(),
+                    label,
+                    unit,
+                    scale,
+                    owner: crate::domain::stage::LedgerOwner::TheaterManaged,
+                    balance,
+                    shortage_threshold,
+                };
+                Some(self.theater.apply_ledger_op(session_id, receipt_id, op, note).map(
+                    |mut val| {
+                        let account = val
+                            .pointer("/summary/resources")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| {
+                                arr.iter().find(|r| {
+                                    r.get("id")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|id| id.eq_ignore_ascii_case(&account_id))
+                                })
+                            })
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        let applied = val
+                            .get("appliedNew")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("ok".into(), Value::Bool(true));
+                            obj.insert("applied".into(), Value::Bool(applied));
+                            obj.insert("account".into(), account);
+                        }
+                        val
+                    },
+                ))
+            }
+            "theater_upsert_obligation" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_upsert_obligation requires non-empty 'sessionId'".into(),
+                    )));
+                }
+                let receipt_id = command
+                    .payload
+                    .get("receiptId")
+                    .or_else(|| command.payload.get("receipt_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| new_protocol_id("upsert_ob"));
+                let note = command
+                    .payload
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let mut raw_op = command
+                    .payload
+                    .get("op")
+                    .cloned()
+                    .unwrap_or_else(|| command.payload.clone());
+                if let Some(obj) = raw_op.as_object_mut() {
+                    obj.insert("op".into(), Value::String("upsert_obligation".into()));
+                    if !obj.contains_key("id") {
+                        obj.insert("id".into(), Value::String(new_protocol_id("ob")));
+                    }
+                }
+                let parsed_op = serde_json::from_value::<crate::domain::stage::LedgerOp>(raw_op)
+                    .map_err(|e| {
+                        AppError::Parse(format!("Invalid theater_upsert_obligation payload: {e}"))
+                    });
+                match parsed_op {
+                    Ok(op) => Some(self.theater.apply_ledger_op(session_id, receipt_id, op, note).map(
+                        |mut val| {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("ok".into(), Value::Bool(true));
+                            }
+                            val
+                        },
+                    )),
+                    Err(e) => Some(Err(e)),
+                }
+            }
             "theater_set_card_render_mode" => {
                 let card_id = command
                     .payload
@@ -1087,6 +1290,30 @@ impl crate::runtime::AppRuntime {
                         .run_persona_analyzer(session_id, task_id, &config, &self.event_bus)
                         .await,
                 )
+            }
+            "theater_cancel_persona_analyzer" | "theater_cancel_sidecar" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let cancelled = self.theater.cancel_persona_analyzer(session_id);
+                if cancelled {
+                    persona_analyzer::emit_persona_analyzer_event(
+                        &self.event_bus,
+                        session_id,
+                        "cancelled",
+                        None,
+                        Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
+                    );
+                }
+                Some(Ok(json!({
+                    "ok": true,
+                    "cancelled": cancelled,
+                    "sessionId": session_id,
+                })))
             }
             "theater_get_mind_history" => Some(dispatch_theater_get_mind_history(
                 &self.theater,
@@ -3051,114 +3278,133 @@ impl crate::runtime::AppRuntime {
                         .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
-            "theater_colab_get_state" => Some(Ok(json!({
-                "config": self.theater.colab_comfy.get_config(),
-                "status": self.theater.colab_comfy.snapshot(),
-            }))),
-            "theater_colab_save_config" => {
-                let raw = command.payload.get("config").cloned().unwrap_or(Value::Null);
-                let clear_hf_token = command
-                    .payload
-                    .get("clear_hf_token")
-                    .or_else(|| command.payload.get("clearHfToken"))
-                    .or_else(|| raw.get("clear_hf_token"))
-                    .or_else(|| raw.get("clearHfToken"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let parsed = serde_json::from_value::<ColabComfyConfig>(raw)
-                    .map_err(|e| AppError::Parse(format!("Colab 配置格式无效：{e}")));
-                Some(parsed.and_then(|cfg| {
-                    let saved = self
-                        .theater
-                        .colab_comfy
-                        .save_config_with_options(cfg, clear_hf_token)?;
-                    Ok(json!({
-                        "config": saved,
+            "theater_colab_get_state"
+            | "theater_colab_save_config"
+            | "theater_colab_refresh_accounts"
+            | "theater_colab_start_grab"
+            | "theater_colab_cancel_grab"
+            | "theater_colab_attach_session"
+            | "theater_colab_stop" => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    let _ = command;
+                    return Some(Err(AppError::Unsupported(
+                        "Colab ComfyUI 本地 CLI/SSH 隧道仅支持桌面端平台".into(),
+                    )));
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                match action {
+                    "theater_colab_get_state" => Some(Ok(json!({
+                        "config": self.theater.colab_comfy.get_config(),
                         "status": self.theater.colab_comfy.snapshot(),
-                    }))
-                }))
-            }
-            "theater_colab_refresh_accounts" => {
-                let usages = self.theater.colab_comfy.refresh_accounts().await;
-                Some(Ok(json!({
-                    "accountUsages": usages,
-                    "status": self.theater.colab_comfy.snapshot(),
-                })))
-            }
-            "theater_colab_start_grab" => Some(
-                self.theater
-                    .colab_comfy
-                    .start_grab(self.event_bus.clone())
-                    .map(|status| json!({ "status": status })),
-            ),
-            "theater_colab_cancel_grab" => {
-                self.theater.colab_comfy.cancel_grab(&self.event_bus);
-                Some(Ok(json!({
-                    "status": self.theater.colab_comfy.snapshot(),
-                })))
-            }
-            "theater_colab_attach_session" => {
-                let command_name = command
-                    .payload
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("colab")
-                    .to_string();
-                let account_name = command
-                    .payload
-                    .get("account")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&command_name)
-                    .to_string();
-                let session_name = command
-                    .payload
-                    .get("session_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let gpu_hint = command
-                    .payload
-                    .get("gpu")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                if session_name.is_empty() {
-                    Some(Err(AppError::Config("请指定要挂载的 Colab 会话名称".into())))
-                } else {
-                    Some(
+                    }))),
+                    "theater_colab_save_config" => {
+                        let raw = command.payload.get("config").cloned().unwrap_or(Value::Null);
+                        let clear_hf_token = command
+                            .payload
+                            .get("clear_hf_token")
+                            .or_else(|| command.payload.get("clearHfToken"))
+                            .or_else(|| raw.get("clear_hf_token"))
+                            .or_else(|| raw.get("clearHfToken"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let parsed = serde_json::from_value::<ColabComfyConfig>(raw)
+                            .map_err(|e| AppError::Parse(format!("Colab 配置格式无效：{e}")));
+                        Some(parsed.and_then(|cfg| {
+                            let saved = self
+                                .theater
+                                .colab_comfy
+                                .save_config_with_options(cfg, clear_hf_token)?;
+                            Ok(json!({
+                                "config": saved,
+                                "status": self.theater.colab_comfy.snapshot(),
+                            }))
+                        }))
+                    }
+                    "theater_colab_refresh_accounts" => {
+                        let usages = self.theater.colab_comfy.refresh_accounts().await;
+                        Some(Ok(json!({
+                            "accountUsages": usages,
+                            "status": self.theater.colab_comfy.snapshot(),
+                        })))
+                    }
+                    "theater_colab_start_grab" => Some(
                         self.theater
                             .colab_comfy
-                            .attach_session(
-                                command_name,
-                                account_name,
-                                session_name,
-                                gpu_hint,
-                                self.event_bus.clone(),
-                            )
+                            .start_grab(self.event_bus.clone())
                             .map(|status| json!({ "status": status })),
-                    )
-                }
-            }
-            "theater_colab_stop" => {
-                let stop_remote_vm = command
-                    .payload
-                    .get("stop_remote_vm")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let explicit_command = command.payload.get("command").and_then(Value::as_str);
-                let explicit_session = command.payload.get("session_name").and_then(Value::as_str);
-                Some(
-                    self.theater
-                        .colab_comfy
-                        .stop_instance(
-                            stop_remote_vm,
-                            explicit_command,
-                            explicit_session,
-                            &self.event_bus,
+                    ),
+                    "theater_colab_cancel_grab" => {
+                        self.theater.colab_comfy.cancel_grab(&self.event_bus);
+                        Some(Ok(json!({
+                            "status": self.theater.colab_comfy.snapshot(),
+                        })))
+                    }
+                    "theater_colab_attach_session" => {
+                        let command_name = command
+                            .payload
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .unwrap_or("colab")
+                            .to_string();
+                        let account_name = command
+                            .payload
+                            .get("account")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&command_name)
+                            .to_string();
+                        let session_name = command
+                            .payload
+                            .get("session_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let gpu_hint = command
+                            .payload
+                            .get("gpu")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        if session_name.is_empty() {
+                            Some(Err(AppError::Config("请指定要挂载的 Colab 会话名称".into())))
+                        } else {
+                            Some(
+                                self.theater
+                                    .colab_comfy
+                                    .attach_session(
+                                        command_name,
+                                        account_name,
+                                        session_name,
+                                        gpu_hint,
+                                        self.event_bus.clone(),
+                                    )
+                                    .map(|status| json!({ "status": status })),
+                            )
+                        }
+                    }
+                    "theater_colab_stop" => {
+                        let stop_remote_vm = command
+                            .payload
+                            .get("stop_remote_vm")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let explicit_command = command.payload.get("command").and_then(Value::as_str);
+                        let explicit_session = command.payload.get("session_name").and_then(Value::as_str);
+                        Some(
+                            self.theater
+                                .colab_comfy
+                                .stop_instance(
+                                    stop_remote_vm,
+                                    explicit_command,
+                                    explicit_session,
+                                    &self.event_bus,
+                                )
+                                .await
+                                .map(|status| json!({ "status": status })),
                         )
-                        .await
-                        .map(|status| json!({ "status": status })),
-                )
+                    }
+                    _ => unreachable!(),
+                }
             }
             "theater_sync_config" => {
                 let raw_patch = command

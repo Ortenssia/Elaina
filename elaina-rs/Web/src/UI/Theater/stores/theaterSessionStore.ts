@@ -137,7 +137,7 @@ function createInitialSessionState(): TheaterSessionState {
 
 const baseStore = createTheaterStore<TheaterSessionState>(createInitialSessionState);
 
-export const theaterSessionSetters = {
+const theaterSessionSetters = {
   setStreamingTurn: makeStoreFieldSetter(baseStore, "streamingTurn"),
   setLiveAtmosphere: makeStoreFieldSetter(baseStore, "liveAtmosphere"),
   setSending: makeStoreFieldSetter(baseStore, "sending"),
@@ -211,7 +211,9 @@ export function useSyncTheaterSessionBridge(
   >,
   handlers: TheaterSessionHandlers,
 ): void {
-  theaterSessionStore.bindHandlers(handlers);
+  useLayoutEffect(() => {
+    theaterSessionStore.bindHandlers(handlers);
+  });
   useLayoutEffect(() => {
     theaterSessionStore.setState(projection);
   }, [

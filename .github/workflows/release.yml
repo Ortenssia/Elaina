@@ -42,7 +42,7 @@ jobs:
         with:
           workspaces: elaina-rs -> target
 
-      - name: Install frontend dependencies & run all 14 gates + bundle
+      - name: Install frontend dependencies & run all gates + bundle
         working-directory: elaina-rs/Web
         run: |
           npm ci
@@ -50,13 +50,27 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run core loader, renderer, SQLite, TTS & stage unit tests
+      - name: Run core loader, renderer, SQLite, Theater, TTS & stage unit tests
         run: |
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::database::sqlite_memory"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "renderer::"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater::"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::sandbox_protocol"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::net_ssrf"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::media_disk_cache"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "domain::stage::"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --test theater_preset_compat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --test theater_phase5_living_world
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

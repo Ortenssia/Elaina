@@ -6,7 +6,7 @@
  * modules (zero-eval via `ts.transpileModule` into a temporary directory) to verify:
  *   1. `WORLDINFO_ENTRIES_LOADED === "worldinfo_entries_loaded"` is exposed on `tavern_events`
  *      and `SillyTavern.event_types` / `SillyTavern.getContext().event_types`.
- *   2. A synthetic card mirroring《圣百合国际大学》receives per-turn cloned worldinfo buckets
+ *   2. A synthetic campus-story card receives per-turn cloned worldinfo buckets
  *      (`globalLore`, `characterLore`, `chatLore`, `personaLore`), strips `<plot_meta>` in its
  *      listener with exact trigger count === 1 per turn (both non-SPreset single-phase and
  *      SPreset two-phase pipelines), removes `<plot_meta>` from the final prompt messages,
@@ -18,7 +18,8 @@
  *      `WORLDINFO_ENTRIES_LOADED` listener.
  *   5. Scriptless sessions incur zero interceptor roundtrips and produce byte-for-byte identical
  *      prompts.
- *   6. Real《圣百合国际大学》card fixture smoke check (read-only; gracefully skipped if absent).
+ *   6. Optional local card smoke check via `ELAINA_THEATER_SMOKE_CARD=/path/to/card.json`
+ *      (read-only; gracefully skipped when unset or absent).
  */
 import assert from "node:assert/strict";
 import {
@@ -36,8 +37,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
-const repoRoot = resolve(webRoot, "..", "..");
-const realCardPath = join(repoRoot, "Data", "Theater", "cards", "card__bfdffb069f.json");
+const smokeCardEnv = (process.env.ELAINA_THEATER_SMOKE_CARD || "").trim();
+const realCardPath = smokeCardEnv ? resolve(smokeCardEnv) : "";
 
 function createTsLoader() {
   const tempDir = mkdtempSync(join(tmpdir(), "elaina-worldinfo-event-test-"));
@@ -273,11 +274,11 @@ try {
     const { rpc, diagnostics } = createFakeRpcAndDiagnostics();
     const bridge = installTavernBridge(
       {
-        charName: "圣百合国际大学",
+        charName: "星穹学院",
         userName: "旅人",
         statData: { 世界: { 日期: "2025年4月8日" } },
         lorebookEntries: [],
-        charWorldbookNames: { primary: "圣百合国际大学", additional: [] },
+        charWorldbookNames: { primary: "星穹学院", additional: [] },
       },
       rpc,
       diagnostics,
@@ -297,8 +298,8 @@ try {
     }
   });
 
-  // ── Case 2: Synthetic《圣百合国际大学》single-phase turn (exact count=1, <plot_meta> stripped, raw intact, state consistent) ──
-  await runCase("synthetic:shengbaihe_single_phase_strips_plot_meta_and_preserves_raw_worldbook", async () => {
+  // ── Case 2: Synthetic single-phase turn (exact count=1, <plot_meta> stripped, raw intact, state consistent) ──
+  await runCase("synthetic:academy_single_phase_strips_plot_meta_and_preserves_raw_worldbook", async () => {
     const win = setupMinimalWindowShim();
     const { rpc, diagnostics, scriptErrors } = createFakeRpcAndDiagnostics();
     const initialStat = {
@@ -307,17 +308,17 @@ try {
     };
     const bridge = installTavernBridge(
       {
-        charName: "圣百合国际大学",
+        charName: "星穹学院",
         userName: "旅人",
         statData: initialStat,
         variables: { mood: "calm" },
-        charWorldbookNames: { primary: "圣百合国际大学", additional: [] },
-        worldbookNames: ["圣百合国际大学"],
+        charWorldbookNames: { primary: "星穹学院", additional: [] },
+        worldbookNames: ["星穹学院"],
         lorebookEntries: [
           {
             uid: 27,
             id: "lore_27",
-            book: "圣百合国际大学",
+            book: "星穹学院",
             name: "【剧情事件】玲奈_档案室隔门的审批",
             keys: ["玲奈_档案室隔门的审批"],
             content: RAW_PLOT_ENTRY,
@@ -329,7 +330,7 @@ try {
       diagnostics,
     );
 
-    const sessionId = "sess_shengbaihe_1";
+    const sessionId = "sess_synthetic_academy_1";
     const unregister = registerSessionPromptReadyInterceptor(
       (payload) => bridge.runPromptReadyHook(payload),
       sessionId,
@@ -340,7 +341,7 @@ try {
       const callLog = [];
       let triggerCount = 0;
 
-      // Exact listener pattern from《圣百合国际大学》
+      // Listener pattern that strips <plot_meta> from per-turn worldinfo entries
       win.eventOn(win.tavern_events.WORLDINFO_ENTRIES_LOADED, (payload) => {
         triggerCount += 1;
         callLog.push("worldinfo_entries_loaded");
@@ -366,7 +367,7 @@ try {
       });
 
       const assembledMessages = [
-        { role: "system", content: "你是圣百合国际大学校园物语的叙述者。" },
+        { role: "system", content: "你是星穹学院校园物语的叙述者。" },
         {
           role: "system",
           content: `# 本轮命中世界书\n${RENDERED_PLOT_ENTRY}\n\n普通设定条目内容。`,
@@ -380,8 +381,8 @@ try {
           {
             uid: 27,
             id: "lore_27",
-            world: "圣百合国际大学",
-            book: "圣百合国际大学",
+            world: "星穹学院",
+            book: "星穹学院",
             comment: "【剧情事件】玲奈_档案室隔门的审批",
             name: "【剧情事件】玲奈_档案室隔门的审批",
             key: ["玲奈_档案室隔门的审批"],
@@ -422,7 +423,7 @@ try {
       assert.ok(finalPromptText.includes("普通设定条目内容。"), "sibling lorebook entries must remain intact");
 
       // 3. Raw stored lorebook entry returned via getWorldbook MUST still retain <plot_meta>
-      const rawEntries = await win.getWorldbook("圣百合国际大学");
+      const rawEntries = await win.getWorldbook("星穹学院");
       assert.ok(Array.isArray(rawEntries) && rawEntries.length === 1, "raw worldbook must still have 1 entry");
       assert.equal(rawEntries[0].content, RAW_PLOT_ENTRY, "raw getWorldbook entry must retain <plot_meta> intact");
 
@@ -450,10 +451,10 @@ try {
     const { rpc, diagnostics } = createFakeRpcAndDiagnostics();
     const bridge = installTavernBridge(
       {
-        charName: "圣百合国际大学",
+        charName: "星穹学院",
         userName: "旅人",
         statData: {},
-        lorebookEntries: [{ id: "lore_27", book: "圣百合国际大学", name: "事件", content: RAW_PLOT_ENTRY }],
+        lorebookEntries: [{ id: "lore_27", book: "星穹学院", name: "事件", content: RAW_PLOT_ENTRY }],
       },
       rpc,
       diagnostics,
@@ -487,7 +488,7 @@ try {
       ];
       const worldInfoEntries = {
         globalLore: [],
-        characterLore: [{ uid: 27, id: "lore_27", world: "圣百合国际大学", content: RENDERED_PLOT_ENTRY }],
+        characterLore: [{ uid: 27, id: "lore_27", world: "星穹学院", content: RENDERED_PLOT_ENTRY }],
         chatLore: [],
         personaLore: [],
       };
@@ -641,9 +642,9 @@ try {
     assert.equal(JSON.stringify(afterPr), before, "scriptless prompt must be byte-for-byte identical");
   });
 
-  // ── Case 7: Real card《圣百合国际大学》read-only smoke verification (when corpus present locally) ──
-  if (existsSync(realCardPath)) {
-    await runCase("real_card:shengbaihe_card_entry_and_listener_semantics", async () => {
+  // ── Case 7: Optional local card smoke verification via ELAINA_THEATER_SMOKE_CARD ──
+  if (realCardPath && existsSync(realCardPath)) {
+    await runCase("opt_in_card:worldinfo_entry_and_listener_semantics", async () => {
       const card = JSON.parse(readFileSync(realCardPath, "utf8"));
       const plotScript = (card.tavernHelperScripts || []).find(
         (s) => s?.enabled && String(s.content || "").includes("WORLDINFO_ENTRIES_LOADED"),

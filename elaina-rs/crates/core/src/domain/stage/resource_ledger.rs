@@ -212,9 +212,20 @@ pub enum LedgerOp {
             alias = "due_hint"
         )]
         due_hint: Option<String>,
-        #[serde(default, alias = "extinguishes_rule_ids")]
+        #[serde(
+            default,
+            alias = "extinguishes_rule_ids",
+            alias = "linkedWorldLawIds",
+            alias = "linked_world_law_ids"
+        )]
         extinguishes_rule_ids: Vec<String>,
-        #[serde(default, alias = "extinguishes_agenda_tags")]
+        #[serde(
+            default,
+            alias = "extinguishes_agenda_tags",
+            alias = "linkedAgendaIds",
+            alias = "linked_agenda_ids",
+            alias = "linked_agenda_tags"
+        )]
         extinguishes_agenda_tags: Vec<String>,
         #[serde(default, alias = "evidence_note")]
         evidence_note: String,

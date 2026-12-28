@@ -3868,6 +3868,201 @@ fn build_living_mind_four_analyzer_messages(
     ]
 }
 
+fn estimate_sidecar_messages_tokens(messages: &[Value]) -> usize {
+    messages
+        .iter()
+        .map(|m| {
+            let content = m.get("content").and_then(Value::as_str).unwrap_or("");
+            estimate_domain_tokens(content).saturating_add(4)
+        })
+        .sum()
+}
+
+fn clip_str_to_domain_token_budget(text: &str, max_tokens: usize, keep_tail: bool) -> String {
+    if max_tokens == 0 || text.is_empty() {
+        return String::new();
+    }
+    if estimate_domain_tokens(text) <= max_tokens {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let slice: String = if keep_tail {
+            chars[chars.len() - mid..].iter().collect()
+        } else {
+            chars[..mid].iter().collect()
+        };
+        if estimate_domain_tokens(&slice) <= max_tokens {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if keep_tail {
+        chars[chars.len() - lo..].iter().collect()
+    } else {
+        chars[..lo].iter().collect()
+    }
+}
+
+/// Deterministically enforces `consciousness_total_input_tokens` (16K / 64K / 128K) on the
+/// final assembled sidecar LLM `messages` before network dispatch.
+///
+/// Returns `(before_tokens, after_tokens, truncated)`.
+/// Preserves system instructions and the latest incremental delta turns (`### 最新增量剧情`)
+/// at highest priority, trimming lowest-priority older/reference sections first.
+pub(crate) fn enforce_sidecar_total_input_token_budget(
+    messages: &mut Vec<Value>,
+    max_input_tokens: usize,
+) -> (usize, usize, bool) {
+    let before_tokens = estimate_sidecar_messages_tokens(messages);
+    if max_input_tokens == 0 || before_tokens <= max_input_tokens {
+        return (before_tokens, before_tokens, false);
+    }
+
+    // Step 1: Drop oldest intermediate non-system messages if more than 2 messages exist.
+    while messages.len() > 2 && estimate_sidecar_messages_tokens(messages) > max_input_tokens {
+        if let Some(drop_idx) = messages
+            .iter()
+            .enumerate()
+            .take(messages.len() - 1)
+            .find_map(|(i, m)| (m.get("role").and_then(Value::as_str) != Some("system")).then_some(i))
+        {
+            messages.remove(drop_idx);
+        } else {
+            break;
+        }
+    }
+
+    // Step 2: Trim lowest-priority reference sections inside the last user message while
+    // preserving the system message and the latest incremental delta turns section.
+    if estimate_sidecar_messages_tokens(messages) > max_input_tokens {
+        if let Some(user_idx) = messages
+            .iter()
+            .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        {
+            let other_tokens: usize = messages
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != user_idx)
+                .map(|(_, m)| {
+                    let c = m.get("content").and_then(Value::as_str).unwrap_or("");
+                    estimate_domain_tokens(c).saturating_add(4)
+                })
+                .sum();
+            let user_budget = max_input_tokens.saturating_sub(other_tokens.saturating_add(4));
+            let user_text = messages[user_idx]
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            if estimate_domain_tokens(&user_text) > user_budget {
+                // Split by markdown `### ` sections (preserving order).
+                let mut sections: Vec<String> = Vec::new();
+                for line in user_text.split_inclusive('\n') {
+                    if line.starts_with("### ") && !sections.is_empty() {
+                        sections.push(line.to_string());
+                    } else if let Some(last) = sections.last_mut() {
+                        last.push_str(line);
+                    } else {
+                        sections.push(line.to_string());
+                    }
+                }
+                if sections.is_empty() {
+                    sections.push(user_text.clone());
+                }
+
+                // Identify protected delta section (typically the last `### 最新增量剧情` section).
+                let delta_idx = sections
+                    .iter()
+                    .rposition(|s| s.contains("最新增量剧情") || s.contains("增量剧情"))
+                    .unwrap_or(sections.len() - 1);
+
+                // Trim non-delta reference sections from lowest priority (largest / middle reference
+                // sections: lorebook, story memory, evidence, existing dossier) until within budget.
+                let mut section_order: Vec<usize> = (0..sections.len())
+                    .filter(|&i| i != delta_idx)
+                    .collect();
+                section_order.sort_by_key(|&i| {
+                    let s = &sections[i];
+                    let prio = if s.contains("世界书") || s.contains("设定") || s.contains("Lore") {
+                        0usize
+                    } else if s.contains("记忆") || s.contains("纪事") {
+                        1usize
+                    } else if s.contains("证据") || s.contains("历史") {
+                        2usize
+                    } else {
+                        3usize
+                    };
+                    (prio, std::cmp::Reverse(s.len()))
+                });
+
+                for idx in section_order {
+                    let current_joined = sections.concat();
+                    let cur_toks = estimate_domain_tokens(&current_joined);
+                    if cur_toks <= user_budget {
+                        break;
+                    }
+                    let excess = cur_toks.saturating_sub(user_budget);
+                    let sec_toks = estimate_domain_tokens(&sections[idx]);
+                    if sec_toks <= excess + 32 {
+                        // Replace with a minimal one-line heading stub or drop completely.
+                        sections[idx].clear();
+                    } else {
+                        let target_sec_toks = sec_toks.saturating_sub(excess + 8);
+                        let clipped = clip_str_to_domain_token_budget(
+                            sections[idx].trim_end(),
+                            target_sec_toks,
+                            false,
+                        );
+                        sections[idx] = format!("{clipped}\n…（因输入预算上限已截断）\n\n");
+                    }
+                }
+
+                // If still over budget, trim oldest turns from the head of the delta section
+                // (keep_tail = true preserves the latest incremental turns).
+                let mut rebuilt: String = sections
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if estimate_domain_tokens(&rebuilt) > user_budget {
+                    rebuilt = clip_str_to_domain_token_budget(&rebuilt, user_budget, true);
+                }
+                messages[user_idx]["content"] = Value::String(rebuilt);
+            }
+        }
+    }
+
+    // Step 3 (last resort): If system prompt alone still exceeded budget, clip system prompt.
+    let mut after_tokens = estimate_sidecar_messages_tokens(messages);
+    if after_tokens > max_input_tokens {
+        if let Some(sys_msg) = messages
+            .iter_mut()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        {
+            let sys_text = sys_msg.get("content").and_then(Value::as_str).unwrap_or("");
+            let sys_toks = estimate_domain_tokens(sys_text);
+            let other_toks = after_tokens.saturating_sub(sys_toks);
+            let allowed_sys = max_input_tokens.saturating_sub(other_toks);
+            let clipped_sys = clip_str_to_domain_token_budget(sys_text, allowed_sys, false);
+            sys_msg["content"] = Value::String(clipped_sys);
+            after_tokens = estimate_sidecar_messages_tokens(messages);
+        }
+    }
+
+    tracing::info!(
+        before_tokens,
+        after_tokens,
+        max_input_tokens,
+        "Trimmed consciousness sidecar input messages to fit total input token budget"
+    );
+    (before_tokens, after_tokens, true)
+}
+
 fn ensure_neutral_analysis_framing(messages: &[Value]) -> Vec<Value> {
     let mut out = messages.to_vec();
     if let Some(first) = out.first_mut() {
@@ -3891,58 +4086,23 @@ fn ensure_neutral_analysis_framing(messages: &[Value]) -> Vec<Value> {
     out
 }
 
-fn is_unsupported_stream_error(err: &AppError) -> bool {
-    if matches!(err, AppError::Unsupported(_)) {
-        return true;
-    }
-    let lower = err.to_string().to_ascii_lowercase();
-    lower.contains("stream")
-        && (lower.contains("unsupported")
-            || lower.contains("not support")
-            || lower.contains("invalid_request")
-            || lower.contains("disabled"))
-}
-
-async fn call_llm_streaming_with_timeout(
+async fn call_llm_streaming_with_timeout_cancellable(
     client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
     model_name: &str,
     messages: &[Value],
     sampling: &crate::domain::stage::SamplingParams,
+    cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
 ) -> Result<String> {
-    let thinking = sidecar_thinking_mode_for(client.api_type(), model_name);
-    let fut = async {
-        match client
-            .chat_raw_messages_stream(model_name, messages, Some(sampling), thinking)
-            .await
-        {
-            Ok(mut stream) => {
-                let mut acc = String::new();
-                while let Some(item) = stream.next().await {
-                    match item {
-                        Ok(delta) => acc.push_str(&delta),
-                        Err(err) => return Err(err),
-                    }
-                }
-                Ok(acc)
-            }
-            Err(err) if is_unsupported_stream_error(&err) => client
-                .chat_raw_messages_once(model_name, messages, Some(sampling), thinking)
-                .await
-                .map(|r| r.content),
-            Err(err) => Err(err),
-        }
-    };
-
-    tokio::time::timeout(
-        std::time::Duration::from_secs(CONSCIOUSNESS_STREAM_TIMEOUT_SECS),
-        fut,
+    sidecar_llm::call_sidecar_llm_streaming_with_timeout_cancellable(
+        client,
+        model_name,
+        messages,
+        sampling,
+        CONSCIOUSNESS_STREAM_TIMEOUT_SECS,
+        "意识推演",
+        cancel_rx,
     )
     .await
-    .map_err(|_| {
-        AppError::Other(format!(
-            "意识推演请求超时（{CONSCIOUSNESS_STREAM_TIMEOUT_SECS}s）。"
-        ))
-    })?
 }
 
 fn validate_sidecar_output(raw: &str) -> Result<String> {
@@ -3963,7 +4123,7 @@ pub(crate) fn detect_proxy_empty_or_html_error(raw: &str) -> Option<&'static str
     detect_proxy_error(raw, SanitizeProfile::SidecarPlainText).map(ProxyErrorKind::sidecar_message)
 }
 
-fn emit_persona_analyzer_event(
+pub(super) fn emit_persona_analyzer_event(
     event_bus: &EventBus,
     session_id: &str,
     status: &str,
@@ -4323,6 +4483,7 @@ impl TheaterManager {
         None
     }
 
+    #[cfg(test)]
     async fn invoke_persona_analyzer_llm(
         session: &TheaterSession,
         config: &RuntimeConfig,
@@ -4332,20 +4493,49 @@ impl TheaterManager {
         messages: &[Value],
         sampling: &crate::domain::stage::SamplingParams,
     ) -> Result<String> {
+        Self::invoke_persona_analyzer_llm_cancellable(
+            session,
+            config,
+            primary_client,
+            primary_provider,
+            primary_model,
+            messages,
+            sampling,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn invoke_persona_analyzer_llm_cancellable(
+        session: &TheaterSession,
+        config: &RuntimeConfig,
+        primary_client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+        primary_provider: &str,
+        primary_model: &str,
+        messages: &[Value],
+        sampling: &crate::domain::stage::SamplingParams,
+        mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<String> {
         let framed_messages = ensure_neutral_analysis_framing(messages);
 
-        let mut last_err: Option<AppError> = None;
+        let mut primary_err: Option<AppError> = None;
         for attempt in 1..=2 {
-            match call_llm_streaming_with_timeout(
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return Err(sidecar_llm::sidecar_cancelled_error());
+            }
+            match call_llm_streaming_with_timeout_cancellable(
                 primary_client,
                 primary_model,
                 &framed_messages,
                 sampling,
+                cancel_rx.as_deref_mut(),
             )
             .await
             .and_then(|raw| validate_sidecar_output(&raw))
             {
                 Ok(clean) => return Ok(clean),
+                Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => return Err(err),
                 Err(err) => {
                     tracing::warn!(
                         provider = %primary_provider,
@@ -4353,10 +4543,19 @@ impl TheaterManager {
                         attempt,
                         "Consciousness analyzer primary attempt failed: {err}"
                     );
-                    last_err = Some(err);
+                    primary_err = Some(err);
                 }
             }
         }
+
+        if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            return Err(sidecar_llm::sidecar_cancelled_error());
+        }
+
+        let primary_err_detail = primary_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "意识推演请求失败。".to_string());
+        let primary_summary = format!("[{primary_provider}/{primary_model}]: {primary_err_detail}");
 
         if let Some((fb_client, fb_provider, fb_model)) =
             Self::resolve_fallback_analyzer_client_and_model(
@@ -4366,6 +4565,9 @@ impl TheaterManager {
                 primary_model,
             )
         {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return Err(sidecar_llm::sidecar_cancelled_error());
+            }
             tracing::warn!(
                 primary_provider = %primary_provider,
                 primary_model = %primary_model,
@@ -4373,28 +4575,54 @@ impl TheaterManager {
                 fallback_model = %fb_model,
                 "Consciousness analyzer switching to fallback provider/model"
             );
-            match call_llm_streaming_with_timeout(
+            match call_llm_streaming_with_timeout_cancellable(
                 &fb_client,
                 &fb_model,
                 &framed_messages,
                 sampling,
+                cancel_rx.as_deref_mut(),
             )
             .await
             .and_then(|raw| validate_sidecar_output(&raw))
             {
                 Ok(clean) => return Ok(clean),
-                Err(err) => {
+                Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => return Err(err),
+                Err(fb_err) => {
                     tracing::warn!(
                         fallback_provider = %fb_provider,
                         fallback_model = %fb_model,
-                        "Consciousness analyzer fallback attempt failed: {err}"
+                        "Consciousness analyzer fallback attempt failed: {fb_err}"
                     );
-                    last_err = Some(err);
+                    return Err(AppError::Other(format!(
+                        "{primary_summary}; fallback [{fb_provider}/{fb_model}]: {fb_err}"
+                    )));
                 }
             }
         }
 
-        Err(last_err.unwrap_or_else(|| AppError::Other("意识推演请求失败。".into())))
+        Err(AppError::Other(primary_summary))
+    }
+
+    /// Abort any active in-flight dynamic persona analyzer run for `session_id`.
+    /// Returns `true` if an active run existed and was signalled, `false` if idle.
+    pub fn cancel_persona_analyzer(&self, session_id: &str) -> bool {
+        let clean_id = session_id.trim();
+        if clean_id.is_empty() {
+            return false;
+        }
+        let sender_opt = {
+            let active = self
+                .analyzing_persona_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            active.get(clean_id).map(|(_, tx)| tx.clone())
+        };
+        if let Some(tx) = sender_opt {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
+        }
     }
 
     #[allow(dead_code)]
@@ -4715,28 +4943,39 @@ impl TheaterManager {
         config: &RuntimeConfig,
         event_bus: &EventBus,
     ) -> Result<Value> {
+        let run_id = self.persona_analyzer_run_seq.fetch_add(1, Ordering::AcqRel);
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         {
             let mut active = self
                 .analyzing_persona_sessions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if !active.insert(session_id.to_string()) {
-                return Err(AppError::Other("当前篇章正在执行动态人设分析，请稍候。".into()));
+            if let Some((_, prev_tx)) = active.insert(session_id.to_string(), (run_id, cancel_tx)) {
+                let _ = prev_tx.send(true);
             }
         }
         struct AnalyzerGuard<'a> {
-            set: &'a Mutex<std::collections::HashSet<String>>,
+            map: &'a Mutex<
+                std::collections::HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>,
+            >,
             id: String,
+            run_id: u64,
         }
         impl Drop for AnalyzerGuard<'_> {
             fn drop(&mut self) {
-                let mut active = self.set.lock().unwrap_or_else(|e| e.into_inner());
-                active.remove(&self.id);
+                let mut active = self.map.lock().unwrap_or_else(|e| e.into_inner());
+                if active
+                    .get(&self.id)
+                    .is_some_and(|(cur_id, _)| *cur_id == self.run_id)
+                {
+                    active.remove(&self.id);
+                }
             }
         }
         let _guard = AnalyzerGuard {
-            set: &self.analyzing_persona_sessions,
+            map: &self.analyzing_persona_sessions,
             id: session_id.to_string(),
+            run_id,
         };
 
         let (
@@ -4967,6 +5206,7 @@ impl TheaterManager {
         let lore_budget_chars = ((budget_profile.consciousness_lore_tokens * 3) / 2)
             .max(DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS);
         let delta_token_budget = budget_profile.consciousness_delta_tokens;
+        let total_input_token_budget = budget_profile.consciousness_total_input_tokens;
         let analysis_max_output_tokens = budget_profile.consciousness_output_tokens;
 
         // Guarded Single-Call `living_mind_four` Joint Analyzer Pipeline:
@@ -5065,7 +5305,11 @@ impl TheaterManager {
                 &player_name_filters,
             );
             apply_sidecar_preset_framing(&mut four_messages, &preset_framing);
-            let framed_messages = ensure_neutral_analysis_framing(&four_messages);
+            let mut framed_messages = ensure_neutral_analysis_framing(&four_messages);
+            let _ = enforce_sidecar_total_input_token_budget(
+                &mut framed_messages,
+                total_input_token_budget,
+            );
 
             let mut sampling = crate::domain::stage::SamplingParams::default();
             sampling.temperature = Some(0.25);
@@ -5093,16 +5337,33 @@ impl TheaterManager {
             };
 
             // Strictly ONE joint LLM call per cycle (no retry loop, no fallback template).
-            let raw_clean = match call_llm_streaming_with_timeout(
+            let raw_clean = match call_llm_streaming_with_timeout_cancellable(
                 &client,
                 &model_name,
                 &framed_messages,
                 &sampling,
+                Some(&mut cancel_rx),
             )
             .await
             .and_then(|raw| validate_sidecar_output(&raw))
             {
                 Ok(text) => text,
+                Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => {
+                    emit_persona_analyzer_event(
+                        event_bus,
+                        session_id,
+                        "cancelled",
+                        Some(run_label),
+                        Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
+                    );
+                    return Ok(json!({
+                        "ok": true,
+                        "cancelled": true,
+                        "ranCount": 0,
+                        "updatedEntries": [],
+                        "session": serialize_session_for_ipc(&session)?,
+                    }));
+                }
                 Err(err) => {
                     let msg = err.to_string();
                     record_four_error(&msg);
@@ -5349,11 +5610,15 @@ impl TheaterManager {
                     &incremental_turns,
                 );
                 apply_sidecar_preset_framing(&mut ontology_messages, &preset_framing);
+                let _ = enforce_sidecar_total_input_token_budget(
+                    &mut ontology_messages,
+                    total_input_token_budget,
+                );
                 let mut sampling = crate::domain::stage::SamplingParams::default();
                 sampling.temperature = Some(0.45);
                 sampling.max_tokens = Some(analysis_max_output_tokens);
 
-                match Self::invoke_persona_analyzer_llm(
+                match Self::invoke_persona_analyzer_llm_cancellable(
                     &session,
                     config,
                     &client,
@@ -5361,6 +5626,7 @@ impl TheaterManager {
                     &model_name,
                     &ontology_messages,
                     &sampling,
+                    Some(&mut cancel_rx),
                 )
                 .await
                 {
@@ -5468,6 +5734,39 @@ impl TheaterManager {
                                 "Unified Ontology analyzer output contained no parseable ===NPC:...=== cards; falling back to legacy task path"
                             );
                         }
+                    }
+                    Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => {
+                        let session_for_ipc = if !updated_entries.is_empty()
+                            || !completed_bookmarks.is_empty()
+                        {
+                            self.persist_persona_deltas_guarded(
+                                session_id,
+                                &resolved_leaf_id,
+                                source_fingerprint,
+                                &updated_entries,
+                                &retired_task_ids,
+                                &completed_bookmarks,
+                                latest_run_ts,
+                                None,
+                            )
+                            .unwrap_or_else(|_| session.clone())
+                        } else {
+                            session.clone()
+                        };
+                        emit_persona_analyzer_event(
+                            event_bus,
+                            session_id,
+                            "cancelled",
+                            Some(run_label),
+                            Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
+                        );
+                        return Ok(json!({
+                            "ok": true,
+                            "cancelled": true,
+                            "ranCount": updated_entries.len(),
+                            "updatedEntries": updated_entries,
+                            "session": serialize_session_for_ipc(&session_for_ipc)?,
+                        }));
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -5582,11 +5881,15 @@ impl TheaterManager {
                         &incremental_turns,
                     );
                     apply_sidecar_preset_framing(&mut combined_messages, &preset_framing);
+                    let _ = enforce_sidecar_total_input_token_budget(
+                        &mut combined_messages,
+                        total_input_token_budget,
+                    );
                     let mut sampling = crate::domain::stage::SamplingParams::default();
                     sampling.temperature = Some(0.35);
                     sampling.max_tokens = Some(analysis_max_output_tokens);
 
-                    match Self::invoke_persona_analyzer_llm(
+                    match Self::invoke_persona_analyzer_llm_cancellable(
                         &session,
                         config,
                         &client,
@@ -5594,6 +5897,7 @@ impl TheaterManager {
                         &model_name,
                         &combined_messages,
                         &sampling,
+                        Some(&mut cancel_rx),
                     )
                     .await
                     {
@@ -5625,6 +5929,39 @@ impl TheaterManager {
                                 );
                             }
                         }
+                        Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => {
+                            let session_for_ipc = if !updated_entries.is_empty()
+                                || !completed_bookmarks.is_empty()
+                            {
+                                self.persist_persona_deltas_guarded(
+                                    session_id,
+                                    &resolved_leaf_id,
+                                    source_fingerprint,
+                                    &updated_entries,
+                                    &retired_task_ids,
+                                    &completed_bookmarks,
+                                    latest_run_ts,
+                                    None,
+                                )
+                                .unwrap_or_else(|_| session.clone())
+                            } else {
+                                session.clone()
+                            };
+                            emit_persona_analyzer_event(
+                                event_bus,
+                                session_id,
+                                "cancelled",
+                                Some("深度博弈 · 三卡联合推演"),
+                                Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
+                            );
+                            return Ok(json!({
+                                "ok": true,
+                                "cancelled": true,
+                                "ranCount": updated_entries.len(),
+                                "updatedEntries": updated_entries,
+                                "session": serialize_session_for_ipc(&session_for_ipc)?,
+                            }));
+                        }
                         Err(err) => {
                             let msg = err.to_string();
                             let _ = self.persist_persona_deltas_guarded(
@@ -5651,7 +5988,43 @@ impl TheaterManager {
             }
         }
 
-        for task in &remaining_tasks {
+        let mut consecutive_failures: usize = 0;
+        let mut last_non_fatal_err: Option<String> = None;
+
+        for (task_idx, task) in remaining_tasks.iter().enumerate() {
+            if *cancel_rx.borrow() {
+                let session_for_ipc =
+                    if !updated_entries.is_empty() || !completed_bookmarks.is_empty() {
+                        self.persist_persona_deltas_guarded(
+                            session_id,
+                            &resolved_leaf_id,
+                            source_fingerprint,
+                            &updated_entries,
+                            &retired_task_ids,
+                            &completed_bookmarks,
+                            latest_run_ts,
+                            None,
+                        )
+                        .unwrap_or_else(|_| session.clone())
+                    } else {
+                        session.clone()
+                    };
+                emit_persona_analyzer_event(
+                    event_bus,
+                    session_id,
+                    "cancelled",
+                    Some(&task.display_name),
+                    Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
+                );
+                return Ok(json!({
+                    "ok": true,
+                    "cancelled": true,
+                    "ranCount": updated_entries.len(),
+                    "updatedEntries": updated_entries,
+                    "session": serialize_session_for_ipc(&session_for_ipc)?,
+                }));
+            }
+
             emit_persona_analyzer_event(
                 event_bus,
                 session_id,
@@ -5702,11 +6075,13 @@ impl TheaterManager {
                 &incremental_turns,
             );
             apply_sidecar_preset_framing(&mut messages, &preset_framing);
+            let _ =
+                enforce_sidecar_total_input_token_budget(&mut messages, total_input_token_budget);
             let mut sampling = crate::domain::stage::SamplingParams::default();
             sampling.temperature = Some(0.35);
             sampling.max_tokens = Some(analysis_max_output_tokens);
 
-            let clean_text = match Self::invoke_persona_analyzer_llm(
+            let clean_text = match Self::invoke_persona_analyzer_llm_cancellable(
                 &session,
                 config,
                 &client,
@@ -5714,34 +6089,110 @@ impl TheaterManager {
                 &model_name,
                 &messages,
                 &sampling,
+                Some(&mut cancel_rx),
             )
             .await
             {
                 Ok(text) => text,
-                Err(err) => {
-                    let msg = err.to_string();
-                    // Preserve any already-completed entries & bookmarks while recording `last_error`.
-                    let _ = self.persist_persona_deltas_guarded(
-                        session_id,
-                        &resolved_leaf_id,
-                        source_fingerprint,
-                        &updated_entries,
-                        &retired_task_ids,
-                        &completed_bookmarks,
-                        latest_run_ts,
-                        Some(msg.clone()),
-                    );
+                Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => {
+                    let session_for_ipc =
+                        if !updated_entries.is_empty() || !completed_bookmarks.is_empty() {
+                            self.persist_persona_deltas_guarded(
+                                session_id,
+                                &resolved_leaf_id,
+                                source_fingerprint,
+                                &updated_entries,
+                                &retired_task_ids,
+                                &completed_bookmarks,
+                                latest_run_ts,
+                                None,
+                            )
+                            .unwrap_or_else(|_| session.clone())
+                        } else {
+                            session.clone()
+                        };
                     emit_persona_analyzer_event(
                         event_bus,
                         session_id,
-                        "error",
+                        "cancelled",
                         Some(&task.display_name),
-                        Some(&msg),
+                        Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
                     );
-                    return Err(err);
+                    return Ok(json!({
+                        "ok": true,
+                        "cancelled": true,
+                        "ranCount": updated_entries.len(),
+                        "updatedEntries": updated_entries,
+                        "session": serialize_session_for_ipc(&session_for_ipc)?,
+                    }));
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    consecutive_failures += 1;
+                    last_non_fatal_err = Some(msg.clone());
+                    let remaining_after = remaining_tasks.len().saturating_sub(task_idx + 1);
+
+                    // 2-consecutive-failure circuit breaker: halt remaining multi-task queue
+                    // immediately while keeping any earlier succeeded tasks persisted.
+                    if consecutive_failures >= 2 && remaining_after > 0 {
+                        let cb_msg = format!(
+                            "连续 2 个分析任务失败，已自动止损中止剩余 {remaining_after} 个任务。最后错误：{msg}"
+                        );
+                        let _ = self.persist_persona_deltas_guarded(
+                            session_id,
+                            &resolved_leaf_id,
+                            source_fingerprint,
+                            &updated_entries,
+                            &retired_task_ids,
+                            &completed_bookmarks,
+                            latest_run_ts,
+                            Some(cb_msg.clone()),
+                        );
+                        emit_persona_analyzer_event(
+                            event_bus,
+                            session_id,
+                            "error",
+                            Some(&task.display_name),
+                            Some(&cb_msg),
+                        );
+                        return Err(AppError::Other(cb_msg));
+                    }
+
+                    // If this is the last task (or only task in queue), surface error immediately.
+                    if remaining_after == 0 {
+                        let _ = self.persist_persona_deltas_guarded(
+                            session_id,
+                            &resolved_leaf_id,
+                            source_fingerprint,
+                            &updated_entries,
+                            &retired_task_ids,
+                            &completed_bookmarks,
+                            latest_run_ts,
+                            Some(msg.clone()),
+                        );
+                        emit_persona_analyzer_event(
+                            event_bus,
+                            session_id,
+                            "error",
+                            Some(&task.display_name),
+                            Some(&msg),
+                        );
+                        return Err(err);
+                    }
+
+                    // Single isolated failure with tasks remaining: log & continue to next task.
+                    tracing::warn!(
+                        session_id = %session_id,
+                        task_id = %task.id,
+                        consecutive_failures,
+                        remaining_after,
+                        "Persona analyzer task failed; continuing before circuit breaker threshold: {msg}"
+                    );
+                    continue;
                 }
             };
 
+            consecutive_failures = 0;
             upsert_task_output(
                 task,
                 &clean_text,
@@ -5764,7 +6215,7 @@ impl TheaterManager {
             &retired_task_ids,
             &completed_bookmarks,
             latest_run_ts,
-            None,
+            last_non_fatal_err,
         )?;
 
         emit_persona_analyzer_event(
@@ -7269,5 +7720,390 @@ mod proxy_guard_tests {
         assert_eq!(batch2.uncovered_turns, 0);
         assert_eq!(batch2.covered_last_node_id.as_deref(), Some("n5"));
         assert!(batch2.excerpts.iter().any(|e| e.contains("第五幕最新局面")));
+    }
+
+    #[tokio::test]
+    async fn invoke_persona_analyzer_llm_preserves_primary_and_fallback_provider_errors() {
+        use crate::domain::stage::SamplingParams;
+        use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
+        use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+        use crate::interface::new_protocol_id;
+        use crate::runtime::theater::{TheaterManager, BUILTIN_ELAINA_CARD_ID};
+        use serde_json::json;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn spawn_error_server(status_line: &'static str, body: &'static str, expected_hits: usize) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                for _ in 0..expected_hits {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+            format!("http://{addr}/v1")
+        }
+
+        // Case 1: Primary fails (502) and no fallback configured -> includes [AIAPI/primary-model].
+        let tmp_root = std::env::temp_dir().join(format!(
+            "elaina_persona_err_ctx_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&tmp_root);
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+        let primary_url_only = spawn_error_server(
+            "502 Bad Gateway",
+            r#"{"error":{"message":"upstream relay gateway timeout"}}"#,
+            2,
+        )
+        .await;
+        let primary_client_only =
+            OpenAiCompatClient::new(primary_url_only, "k1".into(), 10, 256, 0.2);
+        let mut cfg_no_fb = RuntimeConfig::default();
+        cfg_no_fb.providers.clear();
+        let msgs = vec![json!({ "role": "user", "content": "analyze" })];
+
+        let err_no_fb = TheaterManager::invoke_persona_analyzer_llm(
+            &sess,
+            &cfg_no_fb,
+            &primary_client_only,
+            "AIAPI",
+            "primary-model",
+            &msgs,
+            &SamplingParams::default(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err_no_fb.contains("[AIAPI/primary-model]:"),
+            "expected primary provider/model tag, got: {err_no_fb}"
+        );
+        assert!(
+            err_no_fb.contains("502") || err_no_fb.contains("gateway timeout"),
+            "expected primary error details, got: {err_no_fb}"
+        );
+        assert!(!err_no_fb.contains("fallback ["));
+
+        // Case 2: Primary fails (502) AND fallback (DeepSeek) fails (402) -> preserves BOTH errors.
+        let primary_url = spawn_error_server(
+            "502 Bad Gateway",
+            r#"{"error":{"message":"primary relay failed"}}"#,
+            2,
+        )
+        .await;
+        let fallback_url = spawn_error_server(
+            "402 Payment Required",
+            r#"{"error":{"message":"Insufficient Balance"}}"#,
+            1,
+        )
+        .await;
+        let primary_client = OpenAiCompatClient::new(primary_url, "k1".into(), 10, 256, 0.2);
+        let mut cfg_with_fb = RuntimeConfig::default();
+        cfg_with_fb.providers.clear();
+        let fb_provider_cfg: ProviderConfig = serde_json::from_value(json!({
+            "api_type": "openai_chat",
+            "base_url": fallback_url,
+            "api_key": "k2",
+            "enabled_models": ["deepseek-chat"]
+        }))
+        .unwrap();
+        cfg_with_fb.providers.insert("DeepSeek".into(), fb_provider_cfg);
+        cfg_with_fb.reason_backup.provider = "DeepSeek".into();
+        cfg_with_fb.reason_backup.model = "deepseek-chat".into();
+
+        let err_both = TheaterManager::invoke_persona_analyzer_llm(
+            &sess,
+            &cfg_with_fb,
+            &primary_client,
+            "AIAPI",
+            "primary-model",
+            &msgs,
+            &SamplingParams::default(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err_both.contains("[AIAPI/primary-model]:"),
+            "expected primary provider/model tag, got: {err_both}"
+        );
+        assert!(
+            err_both.contains("primary relay failed") || err_both.contains("502"),
+            "expected primary failure details preserved, got: {err_both}"
+        );
+        assert!(
+            err_both.contains("fallback [DeepSeek/deepseek-chat]:"),
+            "expected fallback provider/model tag, got: {err_both}"
+        );
+        assert!(
+            err_both.contains("Insufficient Balance") || err_both.contains("402"),
+            "expected fallback failure details preserved, got: {err_both}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[tokio::test]
+    async fn cancel_persona_analyzer_returns_false_when_idle_and_aborts_active_hanging_run() {
+        use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
+        use crate::interface::bus::EventBus;
+        use crate::interface::new_protocol_id;
+        use crate::runtime::theater::{TheaterManager, BUILTIN_ELAINA_CARD_ID};
+        use serde_json::{json, Value};
+        use std::sync::Arc;
+        use tokio::net::TcpListener;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "elaina_persona_cancel_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&tmp_root));
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+        // Idle session must report `false`.
+        assert!(!mgr.cancel_persona_analyzer(&sess.id));
+        assert!(!mgr.cancel_persona_analyzer(""));
+
+        // Configure a custom 2-task analyzer against a hanging loopback server.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let accepted_srv = Arc::clone(&accepted);
+        let _server = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                accepted_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
+
+        let mut cfg = RuntimeConfig::default();
+        cfg.providers.clear();
+        let prov_cfg: ProviderConfig = serde_json::from_value(json!({
+            "api_type": "openai_chat",
+            "base_url": format!("http://{addr}/v1"),
+            "api_key": "k1",
+            "enabled_models": ["deepseek-chat"]
+        }))
+        .unwrap();
+        cfg.providers.insert("HangAPI".into(), prov_cfg);
+        cfg.reason_primary.provider = "HangAPI".into();
+        cfg.reason_primary.model = "deepseek-chat".into();
+
+        let mut analyzer_cfg = super::default_universal_persona_analyzer_config();
+        analyzer_cfg.template_id = Some("custom_ruby".into());
+        analyzer_cfg.provider_override = Some("HangAPI".into());
+        analyzer_cfg.model_override = Some("deepseek-chat".into());
+        mgr.update_persona_analyzer(&sess.id, Some(true), Some(analyzer_cfg), false, None, None)
+            .unwrap();
+
+        let (bus, mut rx) = EventBus::new(32);
+        let mgr_run = Arc::clone(&mgr);
+        let sid_run = sess.id.clone();
+        let bus_run = bus.clone();
+        let run_handle = tokio::spawn(async move {
+            mgr_run
+                .run_persona_analyzer(&sid_run, None, &cfg, &bus_run)
+                .await
+        });
+
+        // Wait until the analyzer actually reaches the hanging server.
+        let wait_start = std::time::Instant::now();
+        while !accepted.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(
+                wait_start.elapsed() < std::time::Duration::from_secs(5),
+                "analyzer never connected to hanging mock server"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let cancel_start = std::time::Instant::now();
+        assert!(
+            mgr.cancel_persona_analyzer(&sess.id),
+            "active analyzer run must return true on cancel"
+        );
+
+        let result = run_handle.await.unwrap().unwrap();
+        let elapsed = cancel_start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "expected prompt abort (< 2s), took {elapsed:?}"
+        );
+        assert_eq!(result["ok"].as_bool(), Some(true));
+        assert_eq!(result["cancelled"].as_bool(), Some(true));
+        assert!(result["session"].is_object());
+
+        // Subsequent cancel after completion returns false (Drop guard cleaned up).
+        assert!(!mgr.cancel_persona_analyzer(&sess.id));
+
+        // Verify a `"cancelled"` event was emitted on the bus.
+        let mut saw_cancelled_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let crate::interface::event_types::AppEvent::Object(o) = ev {
+                if o.payload.get("event").and_then(Value::as_str) == Some("persona_analyzer_updated")
+                    && o.payload.get("status").and_then(Value::as_str) == Some("cancelled")
+                {
+                    saw_cancelled_event = true;
+                }
+            }
+        }
+        assert!(saw_cancelled_event, "expected cancelled persona_analyzer_updated event");
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[tokio::test]
+    async fn multi_task_circuit_breaker_halts_5_task_queue_after_2_consecutive_failures() {
+        use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
+        use crate::interface::bus::EventBus;
+        use crate::interface::new_protocol_id;
+        use crate::runtime::theater::{TheaterManager, BUILTIN_ELAINA_CARD_ID};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "elaina_persona_cb_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&tmp_root);
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hit_count);
+        let _server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"error":{"message":"upstream relay 502"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut cfg = RuntimeConfig::default();
+        cfg.providers.clear();
+        let prov_cfg: ProviderConfig = serde_json::from_value(json!({
+            "api_type": "openai_chat",
+            "base_url": format!("http://{addr}/v1"),
+            "api_key": "k1",
+            "enabled_models": ["deepseek-chat"]
+        }))
+        .unwrap();
+        cfg.providers.insert("FailAPI".into(), prov_cfg);
+        cfg.reason_primary.provider = "FailAPI".into();
+        cfg.reason_primary.model = "deepseek-chat".into();
+
+        let mut analyzer_cfg = super::default_universal_persona_analyzer_config();
+        analyzer_cfg.template_id = Some("custom_ruby_5".into());
+        analyzer_cfg.provider_override = Some("FailAPI".into());
+        analyzer_cfg.model_override = Some("deepseek-chat".into());
+        let base_task = analyzer_cfg.tasks[0].clone();
+        analyzer_cfg.tasks = (1..=5)
+            .map(|i| {
+                let mut t = base_task.clone();
+                t.id = format!("ruby_task_{i}");
+                t.display_name = format!("任务 {i}");
+                t.output_key = format!("输出 {i}");
+                t.enabled = true;
+                t.manual_only = false;
+                t
+            })
+            .collect();
+        mgr.update_persona_analyzer(&sess.id, Some(true), Some(analyzer_cfg), false, None, None)
+            .unwrap();
+
+        let (bus, _rx) = EventBus::new(32);
+        let err_msg = mgr
+            .run_persona_analyzer(&sess.id, None, &cfg, &bus)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            err_msg.contains("连续 2 个分析任务失败") && err_msg.contains("剩余 3 个任务"),
+            "expected circuit-breaker summary for remaining 3 tasks, got: {err_msg}"
+        );
+        // Each failed task executes 2 primary attempts (no fallback configured), so 2 tasks = 4 hits,
+        // NOT 5 tasks = 10 hits!
+        let total_hits = hit_count.load(Ordering::SeqCst);
+        assert_eq!(
+            total_hits, 4,
+            "circuit breaker must stop after 2 tasks (4 attempts), not execute tasks 3..=5"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn enforce_sidecar_total_input_token_budget_passes_under_and_trims_over_preserving_system_and_delta() {
+        use super::enforce_sidecar_total_input_token_budget;
+        use serde_json::json;
+
+        // 1. Under-budget messages pass through untouched.
+        let mut small_msgs = vec![
+            json!({ "role": "system", "content": "系统指令：客观归档角色状态。" }),
+            json!({ "role": "user", "content": "### 最新增量剧情\n第1幕：抵达酒庄。" }),
+        ];
+        let snapshot = small_msgs.clone();
+        let (before_ok, after_ok, truncated_ok) =
+            enforce_sidecar_total_input_token_budget(&mut small_msgs, 16_384);
+        assert!(!truncated_ok);
+        assert_eq!(before_ok, after_ok);
+        assert_eq!(small_msgs, snapshot);
+
+        // 2. Over-budget messages trim bulky lorebook/memory reference sections first while
+        //    preserving system instructions and the latest incremental delta turns.
+        let huge_lore = "### 角色核心设定与世界书上下文\n".to_string()
+            + &"帝国历法、酒庄土地契约与家族世系详录。".repeat(220)
+            + "\n\n";
+        let medium_memory = "### 近期故事记忆\n".to_string()
+            + &"此前数日曾造访港口集市与旧书店。".repeat(60)
+            + "\n\n";
+        let latest_delta = "### 最新增量剧情（共 1 幕）\n第12幕关键转折：霍华德出示了30万G到期借据并要求明日答复。";
+        let mut big_msgs = vec![
+            json!({ "role": "system", "content": "系统指令：严格输出JSON四元意识增量，严禁编造。" }),
+            json!({ "role": "user", "content": format!("{huge_lore}{medium_memory}{latest_delta}") }),
+        ];
+
+        let cap = 600usize;
+        let (before, after, truncated) =
+            enforce_sidecar_total_input_token_budget(&mut big_msgs, cap);
+        assert!(truncated);
+        assert!(before > cap, "expected initial tokens ({before}) > cap ({cap})");
+        assert!(after <= cap, "expected trimmed tokens ({after}) <= cap ({cap})");
+        assert_eq!(
+            big_msgs[0]["content"].as_str(),
+            Some("系统指令：严格输出JSON四元意识增量，严禁编造。"),
+            "system prompt must be preserved"
+        );
+        let final_user = big_msgs[1]["content"].as_str().unwrap_or("");
+        assert!(
+            final_user.contains("霍华德出示了30万G到期借据"),
+            "latest incremental delta turns must be preserved, got: {final_user}"
+        );
     }
 }

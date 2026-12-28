@@ -26,7 +26,7 @@ export interface TheaterBranchChronicleStats {
   archiveRecommended: boolean;
 }
 
-export const DEFAULT_COMPACTION_DRAFT: TheaterCompactionSettings = {
+const DEFAULT_COMPACTION_DRAFT: TheaterCompactionSettings = {
   pruneOldStatusBlocks: true,
   keepRecentStatusTurns: 2,
   keepRecentRawChapters: 6,
@@ -39,7 +39,7 @@ export const DEFAULT_COMPACTION_DRAFT: TheaterCompactionSettings = {
   customSummaryPrompt: null,
 };
 
-export const EMPTY_BRANCH_CHRONICLE_STATS: TheaterBranchChronicleStats = {
+const EMPTY_BRANCH_CHRONICLE_STATS: TheaterBranchChronicleStats = {
   onBranch: [],
   hiddenCount: 0,
   hiddenNodeIds: new Set<string>(),
@@ -71,6 +71,7 @@ export interface TheaterMemoryState {
   notePersonaDraft: string;
   noteUserNameOverrideDraft: string;
   personaAnalyzerRunning: boolean;
+  personaAnalyzerCancelling: boolean;
   personaAnalyzerSaving: boolean;
   branchChronicleStats: TheaterBranchChronicleStats;
   availableGuestCards: TheaterCharacterCard[];
@@ -106,6 +107,7 @@ export interface TheaterMemoryHandlers {
     importRubyJson?: string;
   }) => Promise<void>;
   onRunPersonaAnalyzer: (taskId?: string) => Promise<void>;
+  onCancelPersonaAnalyzer: () => Promise<void>;
   onUpdatePersonaDossierEntry: (payload: {
     entryId: string;
     title?: string;
@@ -141,6 +143,7 @@ const DEFAULT_HANDLERS: TheaterMemoryHandlers = {
   onSaveStoryNotes: NOOP_ASYNC,
   onUpdatePersonaAnalyzer: NOOP_ASYNC,
   onRunPersonaAnalyzer: NOOP_ASYNC,
+  onCancelPersonaAnalyzer: NOOP_ASYNC,
   onUpdatePersonaDossierEntry: NOOP_ASYNC,
   onUpdateSessionCast: NOOP_ASYNC,
   onOpenStatusDockFromNotes: NOOP_VOID,
@@ -168,6 +171,7 @@ function createInitialMemoryState(): TheaterMemoryState {
     notePersonaDraft: "",
     noteUserNameOverrideDraft: "",
     personaAnalyzerRunning: false,
+    personaAnalyzerCancelling: false,
     personaAnalyzerSaving: false,
     branchChronicleStats: EMPTY_BRANCH_CHRONICLE_STATS,
     availableGuestCards: [],
@@ -178,7 +182,7 @@ function createInitialMemoryState(): TheaterMemoryState {
 
 const baseStore = createTheaterStore<TheaterMemoryState>(createInitialMemoryState);
 
-export const theaterMemorySetters = {
+const theaterMemorySetters = {
   setConsciousnessSavingLocal: makeStoreFieldSetter(baseStore, "consciousnessSavingLocal"),
   setSavingMemoryTables: makeStoreFieldSetter(baseStore, "savingMemoryTables"),
   setRefreshingMemoryTables: makeStoreFieldSetter(baseStore, "refreshingMemoryTables"),
@@ -222,6 +226,7 @@ export function useSyncTheaterMemoryBridge(
     | "notePersonaDraft"
     | "noteUserNameOverrideDraft"
     | "personaAnalyzerRunning"
+    | "personaAnalyzerCancelling"
     | "personaAnalyzerSaving"
     | "branchChronicleStats"
     | "availableGuestCards"
@@ -230,13 +235,16 @@ export function useSyncTheaterMemoryBridge(
   >,
   handlers: TheaterMemoryHandlers,
 ): void {
-  theaterMemoryStore.bindHandlers(handlers);
+  useLayoutEffect(() => {
+    theaterMemoryStore.bindHandlers(handlers);
+  });
   useLayoutEffect(() => {
     theaterMemoryStore.setState(projection);
   }, [
     projection.notePersonaDraft,
     projection.noteUserNameOverrideDraft,
     projection.personaAnalyzerRunning,
+    projection.personaAnalyzerCancelling,
     projection.personaAnalyzerSaving,
     projection.branchChronicleStats,
     projection.availableGuestCards,

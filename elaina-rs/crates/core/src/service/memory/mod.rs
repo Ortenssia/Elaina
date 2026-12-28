@@ -532,7 +532,7 @@ impl Capability for MemoryService {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;

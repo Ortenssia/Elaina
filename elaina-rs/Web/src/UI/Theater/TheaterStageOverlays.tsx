@@ -326,13 +326,15 @@ const ConsciousnessDrawerMounted: React.FC = () => {
     }),
     shallowEqual,
   );
-  const { personaAnalyzerRunning, personaAnalyzerSaving } = useTheaterMemoryStore(
-    (s) => ({
-      personaAnalyzerRunning: s.personaAnalyzerRunning,
-      personaAnalyzerSaving: s.personaAnalyzerSaving,
-    }),
-    shallowEqual,
-  );
+  const { personaAnalyzerRunning, personaAnalyzerCancelling, personaAnalyzerSaving } =
+    useTheaterMemoryStore(
+      (s) => ({
+        personaAnalyzerRunning: s.personaAnalyzerRunning,
+        personaAnalyzerCancelling: s.personaAnalyzerCancelling,
+        personaAnalyzerSaving: s.personaAnalyzerSaving,
+      }),
+      shallowEqual,
+    );
   if (!activeSession) return null;
   const handlers = theaterMemoryStore.getHandlers();
 
@@ -342,10 +344,12 @@ const ConsciousnessDrawerMounted: React.FC = () => {
         activeSession={activeSession}
         availableModelGroups={availableModelGroups}
         running={personaAnalyzerRunning}
+        cancelling={personaAnalyzerCancelling}
         saving={personaAnalyzerSaving}
         onClose={() => theaterOverlayStore.setConsciousnessOpen(false)}
         onUpdateAnalyzer={handlers.onUpdatePersonaAnalyzer}
         onRunAnalyzer={handlers.onRunPersonaAnalyzer}
+        onCancelAnalyzer={handlers.onCancelPersonaAnalyzer}
         onUpdateDossierEntry={handlers.onUpdatePersonaDossierEntry}
         onShowNotice={theaterOverlayStore.showNotice}
       />

@@ -589,7 +589,7 @@ export function collectCardGalleryItems(params: {
 
 export const LIGHTBOX_OPEN_EVENT = "elaina-theater-open-lightbox";
 export const GALLERY_AUTO_CACHE_EVENT = "elaina-theater-auto-cache-image";
-export const GALLERY_AUTO_CACHE_STORAGE_KEY = "elaina_theater_gallery_auto_cache_v1";
+const GALLERY_AUTO_CACHE_STORAGE_KEY = "elaina_theater_gallery_auto_cache_v1";
 
 export function isGalleryAutoCacheEnabled(): boolean {
   if (typeof window === "undefined") return false;

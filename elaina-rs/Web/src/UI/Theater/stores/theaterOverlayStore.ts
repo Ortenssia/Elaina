@@ -110,7 +110,7 @@ function clearNoticeTimer(): void {
   }
 }
 
-export const theaterOverlaySetters = {
+const theaterOverlaySetters = {
   setDrawerOpen: makeStoreFieldSetter(baseStore, "drawerOpen"),
   setBacklogOpen: makeStoreFieldSetter(baseStore, "backlogOpen"),
   setConsciousnessOpen: makeStoreFieldSetter(baseStore, "consciousnessOpen"),

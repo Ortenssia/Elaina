@@ -2668,6 +2668,73 @@ impl TheaterCatalogMetaOwned {
     }
 }
 
+#[derive(Debug)]
+struct BoundedManualEditInner<R> {
+    map: std::collections::HashMap<(String, String), R>,
+    order: std::collections::VecDeque<(String, String)>,
+}
+
+/// Per-`TheaterManager` bounded FIFO tracker for manual user edits on `(session_id, node_id)`.
+/// Replaces process-global `OnceLock` maps so separate manager instances and parallel tests
+/// never contaminate one another, and evicts the oldest entry on overflow instead of `.clear()`.
+#[derive(Debug)]
+pub(crate) struct BoundedManualEditTracker<R> {
+    rev_seq: AtomicU64,
+    inner: Mutex<BoundedManualEditInner<R>>,
+    max_entries: usize,
+}
+
+impl<R> BoundedManualEditTracker<R> {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        Self {
+            rev_seq: AtomicU64::new(0),
+            inner: Mutex::new(BoundedManualEditInner {
+                map: std::collections::HashMap::new(),
+                order: std::collections::VecDeque::new(),
+            }),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub(crate) fn current_rev(&self) -> u64 {
+        self.rev_seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn snapshot(&self, session_id: &str, node_id: &str) -> Option<R>
+    where
+        R: Clone,
+    {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .map
+            .get(&(session_id.to_string(), node_id.to_string()))
+            .cloned()
+    }
+
+    pub(crate) fn record_with<F>(&self, session_id: &str, node_id: &str, f: F) -> u64
+    where
+        R: Default,
+        F: FnOnce(&mut R, u64),
+    {
+        let rev = self.rev_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let key = (session_id.to_string(), node_id.to_string());
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.map.contains_key(&key) {
+            while inner.map.len() >= self.max_entries {
+                if let Some(evicted) = inner.order.pop_front() {
+                    inner.map.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+            inner.order.push_back(key.clone());
+        }
+        let rec = inner.map.entry(key).or_default();
+        f(rec, rev);
+        rev
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct TheaterCancelToken {
     cancelled: Arc<AtomicBool>,
@@ -5129,6 +5196,27 @@ mod disk_persistence_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn bounded_manual_edit_tracker_evicts_oldest_fifo_and_isolates_instances() {
+        let t1: BoundedManualEditTracker<u64> = BoundedManualEditTracker::new(2);
+        let t2: BoundedManualEditTracker<u64> = BoundedManualEditTracker::new(2);
+
+        let r1 = t1.record_with("s1", "n1", |slot, rev| *slot = rev);
+        let r2 = t1.record_with("s1", "n2", |slot, rev| *slot = rev);
+        assert_eq!(r1, 1);
+        assert_eq!(r2, 2);
+        assert_eq!(t1.current_rev(), 2);
+        assert_eq!(t2.current_rev(), 0, "separate tracker instances must be isolated");
+        assert_eq!(t2.snapshot("s1", "n1"), None);
+
+        // Third distinct key evicts oldest ("s1", "n1") while keeping ("s1", "n2") intact.
+        let r3 = t1.record_with("s1", "n3", |slot, rev| *slot = rev);
+        assert_eq!(r3, 3);
+        assert_eq!(t1.snapshot("s1", "n1"), None);
+        assert_eq!(t1.snapshot("s1", "n2"), Some(2));
+        assert_eq!(t1.snapshot("s1", "n3"), Some(3));
     }
 }
 

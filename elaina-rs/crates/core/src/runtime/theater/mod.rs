@@ -47,7 +47,7 @@ use crate::service::ndjson::complete_json_object_len;
 #[cfg(test)]
 use crate::service::performance::assemble_theater_prompt;
 use crate::service::performance::{
-    apply_memory_table_json_body, build_memory_table_backfill_messages,
+    apply_memory_table_json_body,
     chatu8_preset, clean_opening_speech_text, combine_thinking_texts,
     compile_empty_stage_backdrop_prompt,
     default_theater_memory_tables, detect_proxy_error,
@@ -80,11 +80,13 @@ mod index_store;
 mod memory_ops;
 mod models;
 mod persona_analyzer;
+mod sidecar_llm;
 pub mod sync;
 mod turn_engine;
 mod universal_state;
 mod visual_ops;
 mod workshop_ops;
+mod world_context;
 mod world_laws_ops;
 #[cfg(test)]
 mod tests;
@@ -168,9 +170,15 @@ pub struct TheaterManager {
     lorebook_embedding_cache: LorebookEmbeddingCache,
     refreshing_memory_sessions: Mutex<std::collections::HashSet<String>>,
     pending_memory_refresh_nodes: Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>,
-    analyzing_persona_sessions: Mutex<std::collections::HashSet<String>>,
+    analyzing_persona_sessions:
+        Mutex<std::collections::HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>>,
+    persona_analyzer_run_seq: AtomicU64,
     analyzing_universal_sessions: Mutex<std::collections::HashSet<String>>,
     pending_universal_refresh_nodes: Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>,
+    pub(crate) manual_memory_table_edits:
+        BoundedManualEditTracker<memory_ops::ManualMemoryTableEditRecord>,
+    pub(crate) manual_universal_edits:
+        BoundedManualEditTracker<universal_state::ManualUniversalEditRecord>,
     generating_cg_sessions: Mutex<std::collections::HashSet<String>>,
     history_embedding_cache: HistoryEmbeddingCache,
     pub scene_visuals: Arc<SceneVisualService>,
@@ -235,15 +243,30 @@ impl TheaterManager {
             lorebook_embedding_cache: LorebookEmbeddingCache::new(),
             refreshing_memory_sessions: Mutex::new(std::collections::HashSet::new()),
             pending_memory_refresh_nodes: Mutex::new(std::collections::HashMap::new()),
-            analyzing_persona_sessions: Mutex::new(std::collections::HashSet::new()),
+            analyzing_persona_sessions: Mutex::new(std::collections::HashMap::new()),
+            persona_analyzer_run_seq: AtomicU64::new(1),
             analyzing_universal_sessions: Mutex::new(std::collections::HashSet::new()),
             pending_universal_refresh_nodes: Mutex::new(std::collections::HashMap::new()),
+            manual_memory_table_edits: BoundedManualEditTracker::new(
+                memory_ops::MAX_MANUAL_MEMORY_TABLE_TRACKER_ENTRIES,
+            ),
+            manual_universal_edits: BoundedManualEditTracker::new(
+                universal_state::MAX_MANUAL_UNIVERSAL_TRACKER_ENTRIES,
+            ),
             generating_cg_sessions: Mutex::new(std::collections::HashSet::new()),
             history_embedding_cache: HistoryEmbeddingCache::new(),
             scene_visuals: Arc::new(SceneVisualService::new(project_root)),
             colab_comfy: Arc::new(ColabComfyManager::new(project_root)),
             audio_lease: AudioSurfaceLease::new(),
         }
+    }
+
+    pub(crate) fn current_manual_memory_table_rev(&self) -> u64 {
+        self.manual_memory_table_edits.current_rev()
+    }
+
+    pub(crate) fn current_manual_universal_rev(&self) -> u64 {
+        self.manual_universal_edits.current_rev()
     }
 
     fn load_catalog(theater_dir: &Path) -> (TheaterCatalog, SplitStorageTracker, usize, Vec<String>) {
@@ -2807,41 +2830,54 @@ impl TheaterManager {
     }
 
     pub fn open_card_gallery_dir(&self, card_id: &str) -> Result<String> {
-        let scan = self.list_card_gallery_files(card_id)?;
-        let raw_target = PathBuf::from(&scan.effective_dir);
-        if !raw_target.exists() {
-            std::fs::create_dir_all(&raw_target)?;
-        }
-        let target = std::fs::canonicalize(&raw_target).unwrap_or(raw_target);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            let win_path = target
-                .to_string_lossy()
-                .trim_start_matches(r"\\?\")
-                .replace('/', "\\");
-            std::process::Command::new("explorer")
-                .arg(&win_path)
-                .spawn()
-                .map_err(|e| AppError::Other(format!("无法打开图库目录: {e}")))?;
-            return Ok(win_path);
+            let _ = card_id;
+            return Err(AppError::Unsupported(
+                "当前移动平台不支持打开本地图库目录".into(),
+            ));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            std::process::Command::new("open")
-                .arg(&target)
-                .spawn()
-                .map_err(|e| AppError::Other(format!("无法打开图库目录: {e}")))?;
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            std::process::Command::new("xdg-open")
-                .arg(&target)
-                .spawn()
-                .map_err(|e| AppError::Other(format!("无法打开图库目录: {e}")))?;
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Ok(target.to_string_lossy().to_string())
+            let scan = self.list_card_gallery_files(card_id)?;
+            let raw_target = PathBuf::from(&scan.effective_dir);
+            if !raw_target.exists() {
+                std::fs::create_dir_all(&raw_target)?;
+            }
+            let target = std::fs::canonicalize(&raw_target).unwrap_or(raw_target);
+            #[cfg(target_os = "windows")]
+            {
+                let win_path = target
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .replace('/', "\\");
+                std::process::Command::new("explorer")
+                    .arg(&win_path)
+                    .spawn()
+                    .map_err(|e| AppError::Other(format!("无法打开图库目录: {e}")))?;
+                return Ok(win_path);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("open")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| AppError::Other(format!("无法打开图库目录: {e}")))?;
+            }
+            #[cfg(all(
+                unix,
+                not(any(target_os = "macos", target_os = "android", target_os = "ios"))
+            ))]
+            {
+                std::process::Command::new("xdg-open")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|e| AppError::Other(format!("无法打开图库目录: {e}")))?;
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Ok(target.to_string_lossy().to_string())
+            }
         }
     }
 
@@ -3194,24 +3230,88 @@ impl TheaterManager {
                 "内置主伴侣角色预设不可删除".into(),
             ));
         }
-        let mut catalog = self.lock_catalog();
-        let removed = catalog.cards.remove(card_id);
+        let (removed, avatar_to_unlink) = {
+            let mut catalog = self.lock_catalog();
+            let deleted_avatar = catalog
+                .cards
+                .summary(card_id)
+                .and_then(|s| s.avatar_path.clone())
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+
+            let removed = catalog.cards.remove(card_id);
+            let avatar_to_unlink = if removed {
+                catalog.card_persona_prefs.remove(card_id);
+                catalog.card_worldbook_prefs.remove(card_id);
+                catalog.card_preset_prefs.remove(card_id);
+                catalog.card_render_mode_prefs.remove(card_id);
+                catalog.card_consciousness_prefs.remove(card_id);
+                catalog.card_universal_status_prefs.remove(card_id);
+                catalog.card_world_inference_rules.remove(card_id);
+                catalog.card_world_laws.remove(card_id);
+                catalog.card_play_mode_prefs.remove(card_id);
+                catalog.card_budget_tier_prefs.remove(card_id);
+                catalog.card_gallery_dirs.remove(card_id);
+                catalog.card_vars.remove(card_id);
+                catalog.subscriptions.retain(|s| s.target_id != card_id);
+                self.save_single_card(&mut catalog, card_id)?;
+                self.save_meta_only(&mut catalog)?;
+
+                deleted_avatar.and_then(|raw_path| {
+                    let target = PathBuf::from(&raw_path);
+                    let canonical_target = std::fs::canonicalize(&target).ok()?;
+                    let still_referenced = catalog.cards.order().iter().any(|other_id| {
+                        catalog
+                            .cards
+                            .summary(other_id)
+                            .and_then(|s| s.avatar_path.as_deref())
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .is_some_and(|other_raw| {
+                                other_raw == raw_path
+                                    || std::fs::canonicalize(other_raw)
+                                        .is_ok_and(|other_canon| other_canon == canonical_target)
+                            })
+                    });
+                    (!still_referenced).then_some(canonical_target)
+                })
+            } else {
+                None
+            };
+            (removed, avatar_to_unlink)
+        };
+
         if removed {
-            catalog.card_persona_prefs.remove(card_id);
-            catalog.card_worldbook_prefs.remove(card_id);
-            catalog.card_preset_prefs.remove(card_id);
-            catalog.card_render_mode_prefs.remove(card_id);
-            catalog.card_consciousness_prefs.remove(card_id);
-            catalog.card_universal_status_prefs.remove(card_id);
-            catalog.card_world_inference_rules.remove(card_id);
-            catalog.card_world_laws.remove(card_id);
-            catalog.card_play_mode_prefs.remove(card_id);
-            catalog.card_budget_tier_prefs.remove(card_id);
-            catalog.card_gallery_dirs.remove(card_id);
-            catalog.card_vars.remove(card_id);
-            catalog.subscriptions.retain(|s| s.target_id != card_id);
-            self.save_single_card(&mut catalog, card_id)?;
-            self.save_meta_only(&mut catalog)?;
+            if let Some(canonical_avatar) = avatar_to_unlink {
+                let avatars_dir = self.theater_dir.join("Avatars");
+                if let Ok(canonical_avatars_dir) = std::fs::canonicalize(&avatars_dir) {
+                    if canonical_avatar.starts_with(&canonical_avatars_dir)
+                        && canonical_avatar.is_file()
+                    {
+                        if let Err(err) = std::fs::remove_file(&canonical_avatar) {
+                            tracing::warn!(
+                                card_id = %card_id,
+                                avatar = %canonical_avatar.display(),
+                                "Failed to remove unreferenced avatar after delete_card: {err}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            let proxy_cache_dir = self.theater_dir.join("proxy_cache");
+            if proxy_cache_dir.join("index.db").is_file() {
+                let disk_cache = crate::infra::media_disk_cache::MediaDiskCache::new_at(
+                    proxy_cache_dir,
+                    crate::infra::media_disk_cache::DEFAULT_DESKTOP_MAX_BYTES,
+                );
+                if let Err(err) = disk_cache.delete_by_card(card_id) {
+                    tracing::warn!(
+                        card_id = %card_id,
+                        "Failed to purge proxy_cache entries after delete_card: {err}"
+                    );
+                }
+            }
         }
         Ok(removed)
     }
@@ -5729,6 +5829,74 @@ mod storage_integrity_tests {
         assert_eq!(payload["title"], "Persisted Via Barrier");
 
         drop(reloaded);
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_card_unlinks_unreferenced_avatar_and_proxy_cache_but_preserves_shared_avatar() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_delete_card_cleanup_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+        let avatars_dir = root.join("Data").join("Theater").join("Avatars");
+        std::fs::create_dir_all(&avatars_dir).unwrap();
+
+        let unique_avatar = avatars_dir.join("card_unique.png");
+        let shared_avatar = avatars_dir.join("card_shared.png");
+        let external_avatar = root.join("outside_avatar.png");
+        let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRdemo";
+        std::fs::write(&unique_avatar, png_bytes).unwrap();
+        std::fs::write(&shared_avatar, png_bytes).unwrap();
+        std::fs::write(&external_avatar, png_bytes).unwrap();
+
+        {
+            let mut cat = mgr.lock_catalog();
+            let make_card = |id: &str, avatar: &Path| CharacterCard {
+                id: id.into(),
+                name: id.into(),
+                avatar_path: Some(avatar.to_string_lossy().to_string()),
+                ..Default::default()
+            };
+            cat.cards.push(make_card("card_u", &unique_avatar));
+            cat.cards.push(make_card("card_s1", &shared_avatar));
+            cat.cards.push(make_card("card_s2", &shared_avatar));
+            cat.cards.push(make_card("card_ext", &external_avatar));
+            mgr.save_catalog(&mut cat).unwrap();
+        }
+
+        // Seed proxy_cache entries attributed to card_u and card_s2.
+        let cache = crate::infra::media_disk_cache::MediaDiskCache::new_at(
+            root.join("Data").join("Theater").join("proxy_cache"),
+            crate::infra::media_disk_cache::DEFAULT_DESKTOP_MAX_BYTES,
+        );
+        cache
+            .put("https://img.example.com/u.png", png_bytes, Some("image/png"), Some("card_u"))
+            .unwrap();
+        cache
+            .put("https://img.example.com/s2.png", png_bytes, Some("image/png"), Some("card_s2"))
+            .unwrap();
+
+        // 1. Deleting card_u removes its unreferenced avatar AND its proxy_cache entry.
+        assert!(mgr.delete_card("card_u").unwrap());
+        assert!(!unique_avatar.exists(), "unreferenced avatar inside Avatars/ should be removed");
+        assert!(cache.get("https://img.example.com/u.png").is_none());
+        assert!(cache.get("https://img.example.com/s2.png").is_some());
+
+        // 2. Deleting card_s1 MUST preserve shared_avatar because card_s2 still references it.
+        assert!(mgr.delete_card("card_s1").unwrap());
+        assert!(shared_avatar.exists(), "shared avatar must be preserved while referenced");
+
+        // 3. Deleting card_s2 (last reference) removes shared_avatar and its proxy_cache entry.
+        assert!(mgr.delete_card("card_s2").unwrap());
+        assert!(!shared_avatar.exists(), "shared avatar should be removed once unreferenced");
+        assert!(cache.get("https://img.example.com/s2.png").is_none());
+
+        // 4. Avatar outside Data/Theater/Avatars/ must NEVER be unlinked.
+        assert!(mgr.delete_card("card_ext").unwrap());
+        assert!(external_avatar.exists(), "file outside Avatars/ must never be unlinked");
+
         drop(mgr);
         let _ = std::fs::remove_dir_all(&root);
     }

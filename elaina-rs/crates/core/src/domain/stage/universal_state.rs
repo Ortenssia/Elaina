@@ -720,7 +720,7 @@ pub fn parse_universal_state_patch(raw: &str) -> Result<TheaterUniversalStatePat
     }
 }
 
-fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
+pub(crate) fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
     opt.map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -735,7 +735,7 @@ fn overwrite_if_non_empty(slot: &mut String, incoming: Option<&str>) -> bool {
     true
 }
 
-fn normalize_location_kind(raw: &str) -> String {
+pub(crate) fn normalize_location_kind(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "region" | "area" | "zone" | "world" | "city" | "district" => "region".into(),
         "building" | "house" | "manor" | "shop" | "inn" | "tower" | "sect" => "building".into(),
@@ -744,7 +744,7 @@ fn normalize_location_kind(raw: &str) -> String {
     }
 }
 
-fn deterministic_slug_id(prefix: &str, seed: &str) -> String {
+pub(crate) fn deterministic_slug_id(prefix: &str, seed: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in seed.trim().to_ascii_lowercase().as_bytes() {
         hash ^= *b as u64;
@@ -763,7 +763,7 @@ fn deterministic_slug_id(prefix: &str, seed: &str) -> String {
     }
 }
 
-fn push_unique_ci(vec: &mut Vec<String>, item: &str) -> bool {
+pub(crate) fn push_unique_ci(vec: &mut Vec<String>, item: &str) -> bool {
     let trimmed = item.trim();
     if trimmed.is_empty() {
         return false;
@@ -775,7 +775,7 @@ fn push_unique_ci(vec: &mut Vec<String>, item: &str) -> bool {
     true
 }
 
-fn remove_ci(vec: &mut Vec<String>, item: &str) -> bool {
+pub(crate) fn remove_ci(vec: &mut Vec<String>, item: &str) -> bool {
     let trimmed = item.trim();
     if trimmed.is_empty() {
         return false;
@@ -785,7 +785,7 @@ fn remove_ci(vec: &mut Vec<String>, item: &str) -> bool {
     vec.len() < before
 }
 
-fn find_location_index(
+pub(crate) fn find_location_index(
     locations: &[TheaterUniversalLocationNode],
     id: Option<&str>,
     name: Option<&str>,
@@ -809,7 +809,7 @@ fn find_location_index(
     None
 }
 
-fn find_character_index(
+pub(crate) fn find_character_index(
     characters: &[TheaterUniversalCharacterState],
     id: Option<&str>,
     name: Option<&str>,
@@ -833,7 +833,7 @@ fn find_character_index(
     None
 }
 
-fn find_relationship_index(
+pub(crate) fn find_relationship_index(
     relationships: &[TheaterUniversalRelationship],
     id: Option<&str>,
     source_name: Option<&str>,
@@ -865,7 +865,7 @@ fn find_relationship_index(
     None
 }
 
-fn find_commitment_index(
+pub(crate) fn find_commitment_index(
     commitments: &[TheaterUniversalCommitment],
     id: Option<&str>,
     title: Option<&str>,

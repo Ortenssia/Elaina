@@ -24,7 +24,7 @@ const isIgnoredGeneratedPath = (file) => {
   ].some((pattern) => pattern.test(normalized));
 };
 
-const stagedOutput = git(["diff", "--cached", "--name-only", "--diff-filter=ACMR"]);
+const stagedOutput = git(["diff", "--cached", "--name-only", "--diff-filter=ACDMR"]);
 const stagedFiles = stagedOutput ? stagedOutput.split(/\r?\n/).map(normalizePath) : [];
 
 if (stagedFiles.length === 0) {

@@ -12,7 +12,11 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["**"]
+        "scope": [
+          "$APPDATA/**/*",
+          "$APPCONFIG/**/*",
+          "$APPLOCALDATA/**/*"
+        ]
       }
     }
   },

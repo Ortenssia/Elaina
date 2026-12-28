@@ -277,7 +277,7 @@ fn is_low_information_filler(text: &str) -> bool {
     normalized.is_empty() || TRIVIAL_FILLERS.contains(&normalized.as_str())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::{
         apply_consolidation_data, build_untrusted_exchange_json, consolidate_memory_exchange,

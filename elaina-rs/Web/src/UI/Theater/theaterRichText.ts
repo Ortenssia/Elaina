@@ -377,21 +377,6 @@ function looksLikeStatusPanelBody(body: string): boolean {
   return kvLines >= 3 && codeLines === 0;
 }
 
-export function isRichLongStatusBlocks(blocks: TheaterStatusBlock[]): boolean {
-  if (blocks.length === 0) return false;
-  if (blocks.length > 1) return true;
-  let totalFields = 0;
-  for (const block of blocks) {
-    totalFields += block.fields.length;
-    for (const field of block.fields) {
-      if (field.kind === "text" || field.value.length > 22 || field.value.includes("\n")) {
-        return true;
-      }
-    }
-  }
-  return totalFields > 10;
-}
-
 function parseStatusField(rawKey: string, rawVal: string): TheaterStatusField | null {
   const key = rawKey
     .replace(BOX_EDGE_STRIP_RE, "")
@@ -575,12 +560,13 @@ function parseStatusSections(body: string, defaultTitle = "状态栏"): TheaterS
   return sections;
 }
 
-function unescapeBasicHtmlEntities(input: string): string {
-  return input
+function decodeBasicHtmlEntities(text: string, decodeNbsp = true): string {
+  const base = decodeNbsp ? text.replace(/&nbsp;/gi, " ") : text;
+  return base
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#0*39;|&apos;/gi, "'")
     .replace(/&amp;/gi, "&");
 }
 
@@ -624,7 +610,7 @@ function mergeDedupedThinking(a?: string | null, b?: string | null): string | un
  * inside a thinking wrapper with no visible prose outside, recover the real turn body even
  * during live streaming without leaking drafts or placeholder templates.
  */
-export function recoverEscapedBodyFromThinkingWrapper(
+function recoverEscapedBodyFromThinkingWrapper(
   rawText: string,
   isStreaming = false,
 ): string {
@@ -770,7 +756,7 @@ export function recoverEscapedBodyFromThinkingWrapper(
   const shouldUnescape =
     recoveredBody.wasEscaped ||
     (!recoveredBody.raw.includes("<game") && escapedTagHintRe.test(recoveredBody.raw));
-  let body = shouldUnescape ? unescapeBasicHtmlEntities(recoveredBody.raw) : recoveredBody.raw;
+  let body = shouldUnescape ? decodeBasicHtmlEntities(recoveredBody.raw, false) : recoveredBody.raw;
   body = body.replace(/<!--\s*<\/(?:think|cot)>\s*-->/gi, "");
   if (shouldUnescape) {
     body = body.replace(/<!--[\s\S]*?-->/g, "");
@@ -1266,16 +1252,6 @@ const STANDARD_INLINE_HTML_TAGS = new Set([
   "ul",
 ]);
 
-function decodeBasicHtmlEntities(text: string): string {
-  return text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&apos;/gi, "'")
-    .replace(/&amp;/gi, "&");
-}
-
 function htmlFragmentToCleanText(html: string, preserveNewlines: boolean): string {
   let out = html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
@@ -1534,7 +1510,7 @@ function formatPresetMetaDetailsBody(
  * other than `transam-fold`/`hm-past`/`elaina-preset-fold`, or blocks containing `<script>`,
  * `<iframe>`, `<table>`, `<style>`, or `<img>`).
  */
-export function classifyPresetMetaDetailsBlock(
+function classifyPresetMetaDetailsBlock(
   detailsHtml: string,
   idPrefix = "preset_meta",
   index = 0,

@@ -12,6 +12,7 @@ export interface TheaterConsciousnessDrawerProps {
   activeSession: TheaterSession;
   availableModelGroups: Array<{ provider: string; models: string[] }>;
   running: boolean;
+  cancelling?: boolean;
   saving: boolean;
   onClose: () => void;
   onUpdateAnalyzer: (payload: {
@@ -22,6 +23,7 @@ export interface TheaterConsciousnessDrawerProps {
     importRubyJson?: string;
   }) => Promise<void>;
   onRunAnalyzer: (taskId?: string) => Promise<void>;
+  onCancelAnalyzer?: () => Promise<void>;
   onUpdateDossierEntry: (payload: {
     entryId: string;
     title?: string;
@@ -48,10 +50,12 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
   activeSession,
   availableModelGroups,
   running,
+  cancelling = false,
   saving,
   onClose,
   onUpdateAnalyzer,
   onRunAnalyzer,
+  onCancelAnalyzer,
   onUpdateDossierEntry,
   onShowNotice,
 }) => {
@@ -133,11 +137,13 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
           activeSession={activeSession}
           availableModelGroups={availableModelGroups}
           running={running}
+          cancelling={cancelling}
           saving={saving}
           directorMode={directorMode}
           onDirectorModeChange={setDirectorMode}
           onUpdateAnalyzer={onUpdateAnalyzer}
           onRunAnalyzer={onRunAnalyzer}
+          onCancelAnalyzer={onCancelAnalyzer}
           onUpdateDossierEntry={onUpdateDossierEntry}
           onShowNotice={onShowNotice}
         />

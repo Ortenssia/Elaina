@@ -16,6 +16,7 @@ choosing at most one specialized document.
 | [Configuration ownership](../../Config/README.md) | Active local settings, versioned defaults, prompt templates and engine configuration. |
 
 Main route: [Breathing Companion & VN Theater Redesign](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md).
+Theater architecture reference: [reference/THEATER_ARCHITECTURE.md](./reference/THEATER_ARCHITECTURE.md).
 
 ## Reading Policy
 

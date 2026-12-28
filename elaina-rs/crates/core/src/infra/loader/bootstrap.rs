@@ -415,10 +415,40 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface::CommandHandler;
+
+    struct ScopedEnvSqliteDb {
+        prev: Option<std::ffi::OsString>,
+        db_path: std::path::PathBuf,
+    }
+
+    impl ScopedEnvSqliteDb {
+        fn new() -> Self {
+            let db_path = std::env::temp_dir().join(format!(
+                "elaina_bootstrap_test_{}.sqlite",
+                crate::interface::new_protocol_id("db")
+            ));
+            let prev = std::env::var_os("ELAINA_DATABASE_URL");
+            std::env::set_var(
+                "ELAINA_DATABASE_URL",
+                format!("sqlite://{}", db_path.display()),
+            );
+            Self { prev, db_path }
+        }
+    }
+
+    impl Drop for ScopedEnvSqliteDb {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("ELAINA_DATABASE_URL", v),
+                None => std::env::remove_var("ELAINA_DATABASE_URL"),
+            }
+            let _ = std::fs::remove_file(&self.db_path);
+        }
+    }
 
     #[tokio::test]
     async fn test_bootstrap_registers_medium_term_capabilities_and_providers() {
+        let _db_guard = ScopedEnvSqliteDb::new();
         let (event_bus, _rx) = EventBus::new(128);
         let ctx = bootstrap(event_bus).await.unwrap();
 

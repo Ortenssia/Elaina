@@ -115,7 +115,7 @@ function isValidMode(v: unknown): v is TheaterAmbientMode {
  * Maps arbitrary Chinese or English `bgm_mood` / `scene_tag` / `lighting` descriptors
  * onto one of the built-in procedural ambient presets.
  */
-export function resolveAmbientMoodFromText(
+function resolveAmbientMoodFromText(
   bgmMood?: string | null,
   sceneTag?: string | null,
   lighting?: string | null,

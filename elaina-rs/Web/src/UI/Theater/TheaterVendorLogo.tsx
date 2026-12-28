@@ -79,7 +79,7 @@ const AMAZON_NOVA_RE = /(?:^|[/:_\]\s])nova-(?:pro|lite|micro|premier|canvas|ree
  * `[官max-code-按量计费]`, `【反代】` so model-family detection and short display names
  * focus on the actual model slug.
  */
-export function stripModelRelayPrefixes(raw?: string | null): string {
+function stripModelRelayPrefixes(raw?: string | null): string {
   let s = (raw ?? "").trim();
   while (s.length > 0) {
     const stripped = s.replace(/^(?:\[[^\]]{1,48}\]|【[^】]{1,48}】)\s*/, "");

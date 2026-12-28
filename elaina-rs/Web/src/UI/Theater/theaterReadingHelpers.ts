@@ -4,7 +4,7 @@ import type {
   TheaterTurn,
 } from "../../Service/theaterApi";
 
-export const THEATER_READING_STATE_KEY = "elaina_theater_reading_state_v1";
+const THEATER_READING_STATE_KEY = "elaina_theater_reading_state_v1";
 
 export interface TheaterReadingMemory {
   lastSessionId?: string | null;
@@ -58,7 +58,7 @@ export function formatRelativeTimeShort(iso?: string | null): string {
   return new Date(ts).toLocaleDateString();
 }
 
-export function countStagePagesInSession(session: TheaterSession): number {
+function countStagePagesInSession(session: TheaterSession): number {
   let count = 0;
   for (const t of session.turns ?? []) {
     if (t.role === "stage" && t.beats.length > 0) count += 1;

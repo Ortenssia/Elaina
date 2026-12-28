@@ -1,0 +1,175 @@
+# Theater Audit Remediation Plan (Waves 1–3)
+
+**Status**: Tracks 1–6 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+
+## Scope
+
+Execute a coordinated 4-track remediation across documentation, Rust core/runtime/infra, Web frontend/sandbox, and CI/hygiene/Android packaging to resolve all verified P0/P1 audit findings:
+
+1. **Track 1 — Documentation Governance (`elaina-rs/Docs/**`)**:
+   - Archive completed standalone Theater/stage plans (`GALGAME_NATIVE_STAGE_AND_VOICE_ARCHITECTURE_PLAN.md`, `WANDERING_WITCH_UI_AND_LATENCY_PLAN.md`, `THEATER_CARD_WORKSHOP_PLAN.md`) to `Docs/archive/` and index them in `Docs/archive/README.md`.
+   - Trim the four over-cap (`>800` lines) Theater plans by moving completed historical execution records verbatim to `Docs/archive/<NAME>_HISTORY.md`:
+     - `THEATER_TAVERN_DYNAMIC_STAGE_PLAN.md` (3,713 lines -> `archive/THEATER_TAVERN_DYNAMIC_STAGE_HISTORY.md`)
+     - `BREATHING_COMPANION_REDESIGN_PLAN.md` (2,328 lines -> `archive/BREATHING_COMPANION_REDESIGN_HISTORY.md`)
+     - `THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md` (1,057 lines -> `archive/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_HISTORY.md`)
+     - `THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md` (1,010 lines -> `archive/THEATER_PRESET_WORLDBOOK_CODEX_HISTORY.md`)
+   - Sync `Docs/STATUS.md` (retire stale Phase 1 Stardust removal text, update chunk sizes to actual `index-*.js` ~374 KB / `TheaterWindow-*.js` ~1,111 KB, remove stale 52-warning and drawing/Hub Playwright claims, reconcile `Active Programs` with actual `programs/*.md`).
+   - Update `Docs/ENGINEERING_GUIDE.md` ("When To Read More" Theater subsystem routing), update `Docs/README.md`, create concise `Docs/reference/THEATER_ARCHITECTURE.md`, and clean up stale status headers/paths in `THEATER_CONSCIOUSNESS_PLAN.md`, `THEATER_WORLD_SYSTEM_PLAN.md`, and `THEATER_SPRESET_AND_TAVERN_HELPER_RUNTIME_PLAN.md`.
+2. **Track 2 — Rust Core, Runtime & Infra Hardening (`elaina-rs/crates/**`)**:
+   - Extract shared `crates/core/src/runtime/theater/sidecar_llm.rs` and fix `universal_state.rs` missing `sidecar_thinking_mode_for` (`None` -> proper thinking mode guard).
+   - Add explicit Android/mobile `AppError::Unsupported` guards for `open_card_gallery_dir` (`runtime/theater/mod.rs`) and `theater_colab_*` dispatch actions (`runtime/theater/dispatch.rs` / `colab_comfy.rs`).
+   - Extract shared SSRF/HTTP guard into `crates/core/src/infra/net_ssrf.rs` and unify `infra/sandbox_protocol.rs` and `service/performance/asset_updater.rs` (preserving RFC 2544 TUN Fake-IP support and embedded-credentials rejection while fixing `service` vs `infra` boundary duplication).
+   - Move `MANUAL_MEMORY_TABLE_EDITS` and `MANUAL_UNIVERSAL_EDITS` out of process-global `OnceLock` maps onto `TheaterManager` and deduplicate `*_local` 3-way patcher helpers across `universal_state.rs` and `memory_ops.rs`.
+   - Fix `delete_card()` data lifecycle leaks: unlink unreferenced card avatar PNGs and add `MediaDiskCache::delete_by_card()` (with an index on `entries(card_id)`).
+   - Gate `PostgresMemoryRepository` test modules behind `#[cfg(feature = "postgres")]` so `cargo test -p elaina-core --no-default-features` compiles cleanly.
+   - Clear the 3 live compiler warnings and extract `crates/core/src/service/performance/output_parser.rs` (from `prompt_assembler.rs`) and `crates/core/src/runtime/theater/world_context.rs` (from `helpers.rs`).
+   - Add a hermetic temp-SQLite `ELAINA_DATABASE_URL` RAII env guard (`ScopedEnvSqliteDb`) in `crates/core/src/infra/loader/bootstrap.rs` tests, and preserve both `[primary_provider/primary_model]` and `fallback [fb_provider/fb_model]` errors in `crates/core/src/runtime/theater/persona_analyzer.rs::invoke_persona_analyzer_llm`.
+3. **Track 3 — Web Frontend & Sandbox Consolidation (`elaina-rs/Web/src/**`)**:
+   - Add `"slash_command"` to `RegexPlacement` across `theaterApi.ts`, `TheaterCardWorkshop.tsx`, and `Codex/RegexTab.tsx`.
+   - Unify `isMvuVariableUpdateDebugScriptLike` (aligning `theaterApi.ts` with `theaterDisplayRegex.ts`) and `inferUniversalStatusTheme` (aligning with Rust `domain/stage/universal_state.rs`).
+   - Fix user-facing cap label mismatch in `TheaterPersonaAnalyzerPanel.tsx` (`8` -> `16` matching `{worldRules.length}/16`).
+   - Wire `sandbox_proxy_cache_stats` and disk-cache purge (`includeDisk: true`) in `commandBus.ts` and Theater UI.
+   - Fix synchronous render-time mutation of module-global `boundHandlers` in `stores/theaterSessionStore.ts` (and sibling `stores/`).
+   - Deduplicate HTML entity helper in `theaterRichText.ts`, split `theaterApi.ts` (types + helpers with re-exports), split `TheaterPersonaAnalyzerPanel.tsx` subviews, extract pure helper modules from `Sandbox/host.ts`, and prune verified unused exports.
+4. **Track 4 — CI, Hygiene & Android Packaging (`.github/`, `elaina-rs/scripts/`, `elaina-rs/Web/scripts/`, `crates/theater-android/`, root config)**:
+   - Fix `.github/workflows/android-theater-apk.yml` dead-variable `USE_RELEASE` signing branch so `build_profile=auto` without keystore secrets uses debug signing instead of random ad-hoc release keys.
+   - Tighten `crates/theater-android/tauri.conf.json` `assetProtocol.scope` (replacing wide-open `["**"]`).
+   - Wire pure-Node Theater checks into `elaina-rs/Web/package.json` (`check:theater-unit` invoked by `build`) and add Theater Rust test coverage to `.github/workflows/release.yml` and `.github/workflows/android-theater-apk.yml`.
+   - Harden `elaina-rs/scripts/check-planning-record.mjs` (`--diff-filter=ACDMR`), `Web/scripts/check-release-gate.mjs` (check all 5 workspace crates + `crates/theater-android/tauri.conf.json`), `Web/scripts/check-core-boundaries.mjs` (lock `domain/stage` purity), and `Web/scripts/check-theater-worldinfo-event.mjs` (replace hard-coded local card path/title with env-var opt-in or synthetic fixture).
+   - Add `elaina-rs/Web/knip.json`, tighten `.gitignore` and `.ignore` (`.oil-ui/`, `.venv/`, `.ruff_cache/`, `elaina-rs/crates/theater-android/gen/android/`), and align root `build.ps1` with `build.py` (`elaina-rs/scripts/deploy-debug.ps1`). Do not delete user `.oil-ui/` or existing local backup files.
+
+## Affected Surfaces
+
+- **Docs**: `elaina-rs/Docs/{README.md,STATUS.md,ENGINEERING_GUIDE.md}`, `elaina-rs/Docs/reference/THEATER_ARCHITECTURE.md` (new), `elaina-rs/Docs/programs/{THEATER_*,BREATHING_COMPANION_REDESIGN_PLAN.md,GALGAME_NATIVE_STAGE_AND_VOICE_ARCHITECTURE_PLAN.md,WANDERING_WITCH_UI_AND_LATENCY_PLAN.md}`, `elaina-rs/Docs/archive/{README.md,*_HISTORY.md,*}`.
+- **Rust**: `elaina-rs/crates/core/src/{infra/{net_ssrf.rs,sandbox_protocol.rs,media_disk_cache.rs,database/mod.rs,loader/bootstrap.rs},service/performance/{asset_updater.rs,prompt_assembler.rs,output_parser.rs},runtime/theater/{mod.rs,dispatch.rs,helpers.rs,world_context.rs,sidecar_llm.rs,persona_analyzer.rs,universal_state.rs,memory_ops.rs,colab_comfy.rs}}`, `postgres`-dependent `#[cfg(test)]` modules across `crates/core/src/` & `crates/core/tests/lumos_handbook.rs`.
+- **Web**: `elaina-rs/Web/src/{Service/{commandBus.ts,theaterApi.ts,theaterApi*},Sandbox/host.ts,UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,TheaterCardWorkshop.tsx,theaterRichText.ts,Codex/RegexTab.tsx,stores/*}}`, `elaina-rs/Web/{package.json,knip.json}`.
+- **CI/Scripts/Android/Root**: `.github/workflows/{android-theater-apk.yml,release.yml}`, `elaina-rs/crates/theater-android/tauri.conf.json`, `elaina-rs/scripts/check-planning-record.mjs`, `elaina-rs/Web/scripts/{check-release-gate.mjs,check-core-boundaries.mjs,check-theater-worldinfo-event.mjs}`, `.gitignore`, `.ignore`, `build.ps1`.
+
+## Path/OS Compatibility Check
+
+- Zero hard-coded drive letters, user directories, or OS-specific path separators; all file paths resolve via runtime helpers, relative workspace paths, or explicit environment opt-ins.
+- Android/mobile unsupported desktop operations (`open_card_gallery_dir`, `colab_comfy`) return explicit `AppError::Unsupported` behind `#[cfg]` / platform boundaries instead of failing at runtime via `xdg-open` or silent no-ops.
+- SSRF/proxy validation works identically across Windows, Linux, macOS, and Android, preserving Clash/Mihomo RFC 2544 TUN Fake-IP handling.
+
+## Implementation Steps
+
+1. **Wave 1 (Planning Gate)**: Author and verify this planning record (`THEATER_AUDIT_REMEDIATION_PLAN.md`) before any code, script, CI, or governance edit starts.
+2. **Wave 2 (Parallel Execution across 4 Non-Overlapping Tracks)**:
+   - Track 1 (`docs-auditor`): Archive completed standalone plans, trim >800-line plans to `archive/<NAME>_HISTORY.md`, sync `STATUS.md` / `ENGINEERING_GUIDE.md` / `Docs/README.md`, author `Docs/reference/THEATER_ARCHITECTURE.md`, and run `check:docs`.
+   - Track 2 (Rust): Implement shared `sidecar_llm.rs`, Android `Unsupported` guards, shared `infra/net_ssrf.rs`, `TheaterManager`-scoped manual edit maps + deduplicated 3-way patchers, `delete_card()` avatar/disk-cache cleanup, `feature = "postgres"` test gating, warning cleanup, and `output_parser.rs` / `world_context.rs` extractions.
+   - Track 3 (Web): Fix Rust-to-TS drift (`RegexPlacement`, MVU debug detector, theme inference, rule-cap label), wire disk-cache stats/purge, remove render-time store mutations, deduplicate HTML entity decoding, split `theaterApi.ts` / `TheaterPersonaAnalyzerPanel.tsx` / `Sandbox/host.ts`, and prune verified unused exports.
+   - Track 4 (CI/Hygiene/Android): Fix Android CI signing branch and `assetProtocol.scope`, wire pure-Node Theater checks into `Web/package.json` and Rust Theater tests into CI workflows, harden planning/release/boundary/worldinfo scripts, add `Web/knip.json`, update `.gitignore`/`.ignore`, and align `build.ps1`.
+3. **Wave 3 (Integrated Verification & Debug-First Deploy)**: Run full Rust, Web, Theater unit/runtime/corpus, and docs/release gates, rebuild Debug `elaina-tauri` (Release untouched), and sync `Startup/elaina-tauri-debug.exe` when unlocked.
+
+## Verification
+
+- Documentation: `npm --prefix elaina-rs/Web run check:docs`
+- Rust (default & Android profile):
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --no-default-features --lib`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --tests` (relevant `theater_*` integration suites)
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check -p elaina-theater-android`
+- Web & Theater gates:
+  - `npm --prefix elaina-rs/Web run build` (including `tsc`, `check:theater-unit`, `check:release-gate`, `check:core-boundaries`, `check:docs`, and `vite build`)
+  - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+  - `node elaina-rs/Web/scripts/check-theater-compat-runtime.mjs`
+  - `node elaina-rs/Web/scripts/check-theater-corpus-compat.mjs`
+
+## Real-Run Plan
+
+- Execute all automated Rust unit/integration suites (including `--no-default-features` Android profile), pure-Node Theater checks, headless Playwright sandbox checks (`check-theater-compat-runtime.mjs`), and a Debug Tauri build (`cargo build -p elaina-tauri`) with background verification. Live desktop visual ergonomics, Android physical device installation, and live upstream provider latency remain for user interactive verification.
+
+## Startup Sync Plan
+
+- Debug-first only: deploy verified Debug build to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+
+## Rollback/Follow-up Risks
+
+- Each track modifies disjoint surfaces and can be reverted independently without schema migration or user data loss.
+- Moving completed history to `archive/<NAME>_HISTORY.md` preserves every historical verification record verbatim while restoring `<800`-line compliance on active `programs/*.md` files.
+- Splitting `theaterApi.ts` and `TheaterPersonaAnalyzerPanel.tsx` uses barrel re-exports to preserve all existing caller imports and test script expectations.
+- `MediaDiskCache::delete_by_card()` and avatar unlinking must verify no remaining card references the same avatar path before removing files on disk.
+
+---
+
+## Track 5 Planning Record: Sidecar Cancellation & Consecutive-Failure Circuit Breaker
+
+- **Scope**: Prevent long-running or failing multi-task Theater persona analyzer queues (for example, 29-task RUBY sidecar suites) from burning retries or hanging turns without user control:
+  1. **Rust cancellation & circuit breaker (`crates/core/src/runtime/theater/`)**:
+     - Track per-session `tokio::sync::watch` cancellation channels on `TheaterManager` and expose the `theater_cancel_persona_analyzer` write command in `dispatch.rs`.
+     - Abort in-flight `call_sidecar_llm_streaming_with_timeout` streams immediately via `tokio::select!` on cancellation.
+     - Check cancellation before each queued task and retry, preserving already-completed task progress and emitting a `"cancelled"` analyzer status event.
+     - Add a 2-consecutive-failure circuit breaker that halts remaining multi-task analyzer queues early instead of retrying all remaining tasks after repeated provider/proxy failures.
+  2. **Web abort control & event handling (`elaina-rs/Web/src/`)**:
+     - Expose `cancelPersonaAnalyzer(sessionId)` in `Service/commandBus.ts` and `Service/theaterApi.ts` (within `check:protocol`).
+     - Render a prominent abort button in `UI/Theater/TheaterPersonaAnalyzerPanel.tsx` (localized stop/abort action label) while analyzer execution is active, and handle `"cancelled"` runtime events cleanly without losing completed task output.
+- **Affected surfaces**: `elaina-rs/crates/core/src/runtime/theater/{mod.rs,dispatch.rs,sidecar_llm.rs,persona_analyzer.rs}`, `elaina-rs/Web/src/Service/{commandBus.ts,theaterApi.ts,theaterApi*}`, `elaina-rs/Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,TheaterWindow.tsx}`, `elaina-rs/Web/scripts/check-theater-stage.mjs`.
+- **Path/OS compatibility check**: Pure async Rust (`tokio::sync::watch` + `tokio::select!`) and React/TypeScript IPC; zero OS-specific code or hard-coded paths; works identically on desktop and Android.
+- **Implementation steps**:
+  1. Add per-session cancellation registry on `TheaterManager`, wire `theater_cancel_persona_analyzer` in `dispatch.rs`, plumb cancellation into `sidecar_llm.rs` (`tokio::select!`) and `persona_analyzer.rs` (pre-task/pre-retry checks, progress preservation, `"cancelled"` event, and 2-consecutive-failure circuit breaker), plus focused Rust unit tests.
+  2. Wire `cancelPersonaAnalyzer(sessionId)` in `commandBus.ts` / `theaterApi.ts`, add the running-state abort button in `TheaterPersonaAnalyzerPanel.tsx`, handle `"cancelled"` events, and update protocol/stage checks.
+  3. Run full Web + Rust verification, rebuild Debug `elaina-tauri`, and deploy atomically to `Startup/elaina-tauri-debug.exe` (Release untouched).
+- **Verification**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --no-default-features --lib runtime::theater`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets`
+  - `npm --prefix elaina-rs/Web run build` (including `tsc`, `check:protocol`, `check:theater-unit`, `check:docs`, `vite build`)
+  - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- **Real-run plan**: Deterministic Rust unit tests covering mid-stream `tokio::select!` abort, multi-task cancellation preserving prior progress + `"cancelled"` event, and 2-consecutive-failure circuit breaker halt, plus full Web build and Windows Debug executable compilation; interactive live abort button ergonomics remain for user desktop confirmation.
+- **Startup sync plan**: Build Debug `elaina-tauri` and atomically deploy to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+- **Rollback/follow-up risks**: Cancellation tokens must be scoped/cleaned up per session run (generation ID or fresh sender per run) so a prior cancel signal never aborts a subsequent fresh analysis run; circuit breaker must reset its consecutive-failure counter upon any successful task.
+
+---
+
+## Track 6 Planning Record: Phase 5.1 Closure (P0–P1 Review Findings)
+
+- **Scope**: Close 3 P0 and 2 P1 findings from the independent Phase 5.1 verification review across Rust prompt assembly, consciousness sidecar budgeting, world-laws telemetry, and Theater UI:
+  1. **P0-1 — Budget-tier world cue caps in final prompt assembly (`crates/core/src/service/performance/prompt_assembler.rs`, `domain/stage/budget.rs`, `runtime/theater/helpers.rs`)**:
+     - Replace hard-coded 120-char / 160-token `WORLD_INFERENCE_MAX_CUE_CHARS` / `WORLD_INFERENCE_MAX_CUE_TOKENS` rejection in `prompt_assembler.rs` with the active `TheaterBudgetTier` limits from `domain/stage/budget.rs` (`light` 360c / 256t, `standard` 768c / 512t, `deep` 1536c / 1024t) so longer tier-permitted cues are not silently dropped at final assembly.
+  2. **P0-2 — Honest Play Mode & native RUBY runtime status display (`Web/src/UI/Theater/TheaterPersonaAnalyzerPanel.tsx`)**:
+     - Surface real runtime status in the Play Mode panel (world-inference state, world-laws count, preserved native RUBY task count, four-part consciousness active vs deferred to native RUBY, and active context budget) and remove the misleading zero-extra-calls claim on Original Mode when card-native RUBY tasks are active.
+  3. **P0-3 — Hard total input token cap on consciousness sidecar requests (`crates/core/src/runtime/theater/persona_analyzer.rs`)**:
+     - Enforce `consciousness_total_input_tokens` (`16K` / `64K` / `128K`) deterministically on final assembled sidecar `messages` before dispatching the LLM request, trimming lowest-priority older context while preserving system instructions and latest delta turns.
+  4. **P1-1 — Full vs truncated lorebook coverage metrics (`crates/core/src/domain/stage/world_laws.rs`, `runtime/theater/world_laws_ops.rs`, `Web/src/Service/theaterTypes.ts`, `Web/src/UI/Theater/persona/WorldLawsAndObligationsSection.tsx`)**:
+     - Add `fullEntryCount`, `truncatedEntryCount`, and `fullCoveragePct` to `WorldLawsDistillationPreview` so users can distinguish wholly included lorebook entries from truncated ones.
+  5. **P1-2 — Resource account creation UI & contract links to World Laws / Offstage Agendas (`crates/core/src/runtime/theater/{dispatch.rs,world_laws_ops.rs,mod.rs}`, `Web/src/Service/{commandBus.ts,theaterApi.ts}`, `Web/src/UI/Theater/persona/WorldLawsAndObligationsSection.tsx`)**:
+     - Wire `theater_upsert_resource_account` (and `linkedWorldLawIds`/`linkedAgendaIds` serde aliases on obligation upsert) and add concise account creation controls plus `linkedWorldLawIds` and `linkedAgendaIds` selectors on contract creation so settling an obligation can debit accounts and extinguish linked offstage agendas end-to-end.
+  6. **Completion Notification Bubble Chime (`crates/tauri/src/completion_bubble.rs`)**:
+     - Play a gentle, synthesized in-memory 16-bit PCM WAV chime via Win32 `PlaySoundW` (`SND_MEMORY | SND_ASYNC | SND_NODEFAULT`, cached `'static` buffer; clean no-op on non-Windows) strictly when the desktop completion or error bubble actually displays (after foreground suppression), using a warm rising two-note chime for completion and a muted descending two-note tone for errors.
+     - Add optional `play_sound` (`playSound`) boolean flag on `TheaterTurnReadyPayload` (default `true`) and pure-Rust unit tests verifying WAV `RIFF`/`WAVE`/`fmt `/`data` headers, expected size/duration, and bounded PCM amplitude without playing audio during tests.
+- **Affected surfaces**: `elaina-rs/crates/core/src/domain/stage/{budget.rs,world_laws.rs}`, `elaina-rs/crates/core/src/service/performance/prompt_assembler.rs`, `elaina-rs/crates/core/src/runtime/theater/{persona_analyzer.rs,helpers.rs,world_laws_ops.rs,dispatch.rs,mod.rs}`, `elaina-rs/crates/tauri/src/completion_bubble.rs`, `elaina-rs/Web/src/Service/{commandBus.ts,theaterApi.ts,theaterTypes.ts}`, `elaina-rs/Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,persona/WorldLawsAndObligationsSection.tsx}`, `elaina-rs/crates/core/tests/{theater_phase5_living_world.rs,theater_world_inference.rs}`.
+- **Path/OS compatibility check**: Pure Rust domain/runtime logic and React/TypeScript UI with zero hard-coded paths; Win32 `PlaySoundW` chime sits behind an explicit `#[cfg(target_os = "windows")]` boundary with a clean non-Windows no-op fallback.
+- **Implementation steps**:
+  1. Rust: Thread `TheaterBudgetTier` cue caps into `prompt_assembler.rs`, enforce final `consciousness_total_input_tokens` trimming in `persona_analyzer.rs`, add `full_entry_count` / `truncated_entry_count` to `WorldLawsDistillationPreview`, verify/wire account upsert IPC, and add unit/integration regressions.
+  2. Web: Update Play Mode / native RUBY runtime status display in `TheaterPersonaAnalyzerPanel.tsx`, expose `fullEntryCount` / `truncatedEntryCount` in `theaterTypes.ts` and `WorldLawsAndObligationsSection.tsx`, and add concise account creation + `linkedWorldLawIds` / `linkedAgendaIds` selectors on contract creation.
+  3. Run full Web + Rust verification, rebuild Debug `elaina-tauri`, and deploy atomically to `Startup/elaina-tauri-debug.exe` (Release untouched).
+- **Verification**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --no-default-features --lib`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --test theater_phase5_living_world --test theater_world_inference --test theater_long_rp_regression`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib completion_bubble`
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets`
+  - `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:theater-unit` & `check:docs`, `vite build`)
+- **Real-run plan**: Verify deterministic Rust unit/integration tests covering tier-scaled world cues (`360c/256t`, `768c/512t`, `1536c/1024t`), deterministic total-input token trimming, full/truncated coverage metrics, and account debit + linked agenda settlement, plus full Web build and Windows Debug compilation.
+- **Startup sync plan**: Build Debug `elaina-tauri` and atomically deploy to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+- **Rollback/follow-up risks**: Preserving `#[serde(default)]` on new preview/account/contract fields keeps existing saves backward compatible; trimming sidecar input must always retain system instructions and latest delta turns before dropping older history/lore context.
+
+---
+
+## Result Record
+
+- **Changed**:
+  - Track 1 (Docs): Archived 3 completed standalone plans, extracted verbatim execution histories from 4 over-cap plans to `Docs/archive/*_HISTORY.md` (all active Theater plans now 38–577 lines), synced `STATUS.md`/`ENGINEERING_GUIDE.md`/`Docs/README.md`/`archive/README.md`, created `Docs/reference/THEATER_ARCHITECTURE.md`, and cleaned stale headers/paths.
+  - Track 2 (Rust): Added `runtime/theater/sidecar_llm.rs`, Android `Unsupported` guards (`open_card_gallery_dir`, `colab_comfy`), shared `infra/net_ssrf.rs`, `TheaterManager`-scoped manual edit maps & deduplicated 3-way patchers, `delete_card()` avatar & `MediaDiskCache::delete_by_card()` cleanup, `feature = "postgres"` test gating, warning cleanup, `output_parser.rs` & `world_context.rs` extractions, hermetic `ScopedEnvSqliteDb` in `infra/loader/bootstrap.rs`, and dual `[primary/fallback]` error preservation in `persona_analyzer.rs`.
+  - Track 3 (Web): Added `"slash_command"` to `RegexPlacement`, unified MVU debug detector & universal theme inference with Rust, fixed `TheaterPersonaAnalyzerPanel` cap label (`8` -> `16`), wired `sandbox_proxy_cache_stats` & disk purge (`includeDisk`), removed render-time store mutations, deduplicated HTML entity decoding, split `theaterApi.ts` / `TheaterPersonaAnalyzerPanel.tsx` / `Sandbox/host.ts`, and pruned unused exports.
+  - Track 4 (CI/Hygiene/Android): Fixed Android CI `USE_RELEASE` signing branch, tightened Android `assetProtocol.scope`, wired `check:theater-unit` into `Web/package.json` `build` & Rust Theater tests into CI workflows, hardened planning/release/boundary/worldinfo gate scripts, added `Web/knip.json`, tightened `.gitignore`/`.ignore`, and aligned root `build.ps1`.
+  - Track 5 (Sidecar Cancel & Circuit Breaker): Added per-session `tokio::sync::watch` cancellation registry & `theater_cancel_persona_analyzer`, immediate `tokio::select!` stream abort in `sidecar_llm.rs`, 2-consecutive-failure circuit breaker in `persona_analyzer.rs`, plus `cancelPersonaAnalyzer` IPC, `"cancelled"` handling, and abort controls across Panel/TopBar/Composer.
+  - Track 6 (Phase 5.1 Closure & Bubble Chime): Threaded budget-tier world cue caps into `prompt_assembler.rs`, enforced hard `consciousness_total_input_tokens` trimming in `persona_analyzer.rs`, added `fullEntryCount`/`truncatedEntryCount`/`fullCoveragePct` coverage metrics, added honest Play Mode/RUBY runtime status & account creation + world-law/agenda contract link UI, and added synthesized Win32 `PlaySoundW` completion/error chimes (guarded by foreground suppression & `play_sound`, non-Windows no-op) in `crates/tauri/src/completion_bubble.rs`.
+- **Verified**:
+  - Web: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:theater-unit`, `check:release-gate` [v1.0.0], `check:core-boundaries` [0 violations], `check:docs` [241 links / 55 files], `vite build`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`) — **PASS**.
+  - Rust: `cargo check --workspace --all-targets`, `cargo check -p elaina-theater-android` (0 warnings in `elaina-core` lib & `elaina-theater-android`), `cargo test -p elaina-core --no-default-features --lib` (913 passed, 0 failed, 7 ignored), all 6 Theater integration suites (69 passed, 0 failed), `cargo test -p elaina-tauri --lib` (56 passed, 0 failed, incl. chime WAV tests), and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Rust unit/integration suites (default & Android `--no-default-features`), pure-Node Theater checks, headless Chromium Playwright sandbox checks, and Windows Debug binary compilation passed; foreground desktop visual ergonomics, audible chime feel, live LLM round-trips, and physical Android APK testing remain for user interactive verification.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 75.6 MB, SHA-256 `EACCE4693C7D805EEB72BCBFE13326EC480D741121BB8992E248950A20F59C15`, relaunched cleanly after stopping PID 11036; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: `infra::loader::bootstrap::tests` leaked ambient `ELAINA_DATABASE_URL` under `--no-default-features` and `invoke_persona_analyzer_llm` overwrote primary errors on fallback failure; both fixed and regression-tested before final verification.
+- **Remaining risks/follow-up**: Two pre-existing non-Theater unused Web files (`OfflineJourneyCard.tsx`, `capabilityPresentation.ts`) and 3 pre-existing `elaina-tauri` dead-code warnings remain outside this remediation scope.
+- **Commit**: `refactor(theater): complete full audit remediation, sidecar cancel/breaker, Phase 5.1 closure, and bubble chime`

@@ -53,6 +53,7 @@ const WORKSHOP_REGEX_PLACEMENT_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "user_input", label: "用户输入" },
   { value: "ai_output", label: "AI 输出" },
+  { value: "slash_command", label: "斜杠命令" },
   { value: "prompt_only", label: "历史上下文" },
   { value: "world_info", label: "世界书" },
   { value: "reasoning", label: "思维链" },

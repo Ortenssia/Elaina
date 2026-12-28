@@ -1,22 +1,17 @@
+<#
+.SYNOPSIS
+  Migration diagnostic for the retired Python workshop build entry.
+  Mirrors build.py and redirects maintainers to elaina-rs/scripts/deploy-debug.ps1.
+#>
 param(
     [ValidateSet("workshop")]
     [string]$Target = "workshop"
 )
 
-$ErrorActionPreference = "Stop"
-
-$targets = @()
-if ($Target -eq "workshop") {
-    $targets += @{ Name = "魔女の工坊.exe"; Spec = "Tool\build\pyinstaller\魔女の工坊.spec" }
-}
-
-foreach ($item in $targets) {
-    Write-Host "Compiling $($item.Name)..."
-    & ".\.conda\envs\Elaina\Scripts\pyinstaller.exe" --clean -y --distpath="Startup" --workpath="Tool\build\work" $item.Spec
-}
-
-Write-Host "Cleaning up temporary build folders..."
-if (Test-Path "dist") { Remove-Item -Path "dist" -Recurse -Force -ErrorAction SilentlyContinue }
-if (Test-Path "Tool\build\work") { Remove-Item -Path "Tool\build\work" -Recurse -Force -ErrorAction SilentlyContinue }
-
-Write-Host "Build complete! Selected executables have been placed directly in the Startup folder."
+[Console]::Error.WriteLine("The Python workshop build has been retired.")
+[Console]::Error.WriteLine("Build and deploy the debug client in one step: elaina-rs/build_debug.bat")
+[Console]::Error.WriteLine("(or pwsh -File elaina-rs/scripts/deploy-debug.ps1).")
+[Console]::Error.WriteLine("Manual equivalent: npm --prefix elaina-rs/Web run build,")
+[Console]::Error.WriteLine("then cargo build -p elaina-tauri (from elaina-rs),")
+[Console]::Error.WriteLine("then deploy the verified debug executable to the repository Startup directory.")
+exit 2

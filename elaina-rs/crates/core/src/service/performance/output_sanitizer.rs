@@ -375,7 +375,11 @@ fn strip_dsml_artifacts(
     out
 }
 
-fn find_matching_close_tag_ci(text: &str, search_from: usize, tag_name: &str) -> Option<usize> {
+pub(crate) fn find_matching_close_tag_ci_span(
+    text: &str,
+    search_from: usize,
+    tag_name: &str,
+) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let tag_bytes = tag_name.as_bytes();
     let mut pos = search_from;
@@ -390,12 +394,16 @@ fn find_matching_close_tag_ci(text: &str, search_from: usize, tag_name: &str) ->
                 cursor += 1;
             }
             if cursor < bytes.len() && bytes[cursor] == b'>' {
-                return Some(cursor + 1);
+                return Some((open_close, cursor + 1));
             }
         }
         pos = open_close + 2;
     }
     None
+}
+
+fn find_matching_close_tag_ci(text: &str, search_from: usize, tag_name: &str) -> Option<usize> {
+    find_matching_close_tag_ci_span(text, search_from, tag_name).map(|(_, end)| end)
 }
 
 fn strip_antml_blocks(

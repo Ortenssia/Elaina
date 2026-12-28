@@ -20,7 +20,7 @@ const SANDBOX_ASSET_URL_RE =
  * Decodes HTML `&amp;` / `&#38;` / `&#x26;` entities that occasionally appear
  * in scraped card HTML/lorebook URLs (e.g. Discord CDN `?ex=...&amp;is=...`).
  */
-export function decodeHtmlAmpUrl(rawUrl: string): string {
+function decodeHtmlAmpUrl(rawUrl: string): string {
   let out = (rawUrl || "").trim();
   for (let i = 0; i < 4; i += 1) {
     const next = out.replace(/&(?:amp|#38|#x26);/gi, "&");

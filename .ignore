@@ -5,7 +5,10 @@
 .codegraph/
 .conda/
 .cursor/
+.oil-ui/
 .pytest_cache/
+.ruff_cache/
+.venv/
 __pycache__/
 Tool/build/cache/
 

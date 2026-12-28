@@ -123,7 +123,7 @@ function createInitialCatalogState(): TheaterCatalogState {
 
 const baseStore = createTheaterStore<TheaterCatalogState>(createInitialCatalogState);
 
-export const theaterCatalogSetters = {
+const theaterCatalogSetters = {
   setDrawerSearch: makeStoreFieldSetter(baseStore, "drawerSearch"),
 };
 
@@ -151,7 +151,9 @@ export function useSyncTheaterCatalogBridge(
   projection: Omit<TheaterCatalogState, "drawerSearch">,
   handlers: TheaterCatalogHandlers,
 ): void {
-  theaterCatalogStore.bindHandlers(handlers);
+  useLayoutEffect(() => {
+    theaterCatalogStore.bindHandlers(handlers);
+  });
   useLayoutEffect(() => {
     theaterCatalogStore.setState(projection);
   }, [

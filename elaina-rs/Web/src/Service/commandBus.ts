@@ -17,6 +17,25 @@ import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows"
 import type { ProviderConfig, RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry } from "./tts";
 import type { GlobalShortcutSnapshot } from "./globalShortcutTypes";
 
+export interface SandboxMediaDiskCacheStats {
+  entryCount: number;
+  totalBytes: number;
+  maxBytes: number;
+  diskHits: number;
+  diskMisses: number;
+  imageEntries: number;
+  fontEntries: number;
+  mediaEntries: number;
+  otherEntries: number;
+  cacheDir: string;
+}
+
+export interface SandboxProxyCacheStats {
+  ramBytes: number;
+  ramEntries: number;
+  disk: SandboxMediaDiskCacheStats | null;
+}
+
 export interface RuntimeStatus {
   intimacy: number;
   mood: string;
@@ -1865,6 +1884,36 @@ export const commandBus = {
       ...(params.note !== undefined ? { note: params.note } : {}),
     }),
 
+  upsertTheaterResourceAccount: <T = unknown>(params: {
+    sessionId: string;
+    accountId?: string;
+    label: string;
+    unit: string;
+    balance: number | { kind: "unknown" } | { kind: "known"; amount: number; scale?: number } | null;
+    scale?: number;
+    ownerActorId?: string | null;
+    shortageThreshold?: number | null;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_upsert_resource_account",
+      sessionId: params.sessionId,
+      session_id: params.sessionId,
+      ...(params.accountId ? { accountId: params.accountId, account_id: params.accountId } : {}),
+      label: params.label,
+      unit: params.unit,
+      balance: params.balance,
+      ...(params.scale !== undefined ? { scale: params.scale } : {}),
+      ...(params.ownerActorId !== undefined
+        ? { ownerActorId: params.ownerActorId, owner_actor_id: params.ownerActorId }
+        : {}),
+      ...(params.shortageThreshold !== undefined
+        ? {
+            shortageThreshold: params.shortageThreshold,
+            shortage_threshold: params.shortageThreshold,
+          }
+        : {}),
+    }),
+
   listTheaterCardGalleryFiles: <T = unknown>(cardId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
       scope: "theater_card_gallery_files",
@@ -2348,6 +2397,13 @@ export const commandBus = {
         ? { extraKeys: payload.extraKeys, extra_keys: payload.extraKeys }
         : {}),
       ...(payload.delete ? { delete: true } : {}),
+    }),
+
+  cancelTheaterPersonaAnalyzer: <T = unknown>(sessionId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_cancel_persona_analyzer",
+      sessionId,
+      session_id: sessionId,
     }),
 
   theaterGetMindHistory: async <T = unknown>(params: {
@@ -3128,6 +3184,11 @@ export const commandBus = {
       monitor_count: number;
     }>("migrate_companion_to_monitor", { request }),
 
-  purgeSandboxProxyCache: () =>
-    invoke<number>("sandbox_purge_proxy_cache").catch(() => 0),
+  purgeSandboxProxyCache: (opts?: { includeDisk?: boolean }) =>
+    invoke<number>("sandbox_purge_proxy_cache", {
+      includeDisk: opts?.includeDisk ?? false,
+    }).catch(() => 0),
+
+  getSandboxProxyCacheStats: () =>
+    invoke<SandboxProxyCacheStats | null>("sandbox_proxy_cache_stats").catch(() => null),
 };

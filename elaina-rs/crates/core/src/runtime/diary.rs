@@ -725,7 +725,7 @@ fn concatenate_wav_files(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 #[path = "diary_narration_tests.rs"]
 mod narration_tests;
 

@@ -699,8 +699,11 @@ fn select_lore_within_budget(entries: &[LoreEntry], budget: &LoreBudget) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "postgres")]
     use crate::infra::database::postgres::PgExecutor;
+    #[cfg(feature = "postgres")]
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
+    #[cfg(feature = "postgres")]
     use crate::infra::database::MemoryRepo;
     use crate::infra::loader::canonical_world_book::load_canonical_world_book;
     use crate::interface::LoreEntry;
@@ -934,6 +937,7 @@ mod tests {
         assert!(!refers_to_prior_dialogue("今晚有什么新想法？"));
     }
 
+    #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn old_dialogue_is_recalled_only_when_the_user_asks_for_it() {
         let repo = PostgresMemoryRepository::new_for_tests().expect("isolated repository");

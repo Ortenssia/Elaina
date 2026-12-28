@@ -14,6 +14,7 @@
 //!   user preset block toggles) and write a timestamped JSON backup before mutating.
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -468,130 +469,48 @@ pub fn parse_github_release_assets(
     })
 }
 
-fn is_forbidden_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.is_documentation()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 198 && (b == 18 || b == 19))
-                || (a == 192 && b == 0)
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_forbidden_ip(IpAddr::V4(v4));
-            }
-            let s = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] & 0xe000) != 0x2000
-                || (s[0] == 0x2001 && s[1] < 0x0200)
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || s[0] == 0x2002
-        }
+fn map_ssrf_error(err: crate::infra::net_ssrf::SsrfValidationError) -> AppError {
+    use crate::infra::net_ssrf::SsrfValidationError;
+    match err {
+        SsrfValidationError::BadUrl(msg) => AppError::Parse(format!("更新地址 URL 无效: {msg}")),
+        SsrfValidationError::ForbiddenScheme(other) => AppError::PermissionDenied(format!(
+            "安全拦截：不允许的更新协议 '{other}://'（仅支持 http/https）"
+        )),
+        SsrfValidationError::ForbiddenHost(host) => AppError::PermissionDenied(format!(
+            "安全拦截：禁止访问本地/内网主机 '{host}'"
+        )),
+        SsrfValidationError::ForbiddenIp(ip) => AppError::PermissionDenied(format!(
+            "安全拦截：禁止访问回环或私网 IP '{ip}'"
+        )),
+        SsrfValidationError::DnsFailure(msg) => AppError::Other(format!("DNS 解析失败: {msg}")),
     }
 }
 
-/// Pure syntactic + host guard rejecting non-HTTP(S) schemes and obvious local/private hosts.
+/// Pure syntactic + host guard rejecting non-HTTP(S) schemes, embedded credentials,
+/// and local/private hosts via the shared `infra::net_ssrf` policy.
 pub fn validate_public_http_url(raw_url: &str) -> Result<reqwest::Url> {
-    let parsed = reqwest::Url::parse(raw_url.trim())
-        .map_err(|e| AppError::Parse(format!("更新地址 URL 无效: {e}")))?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(AppError::PermissionDenied(format!(
-                "安全拦截：不允许的更新协议 '{other}://'（仅支持 http/https）"
-            )));
-        }
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::Parse("更新地址缺少主机名".into()))?
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-    {
-        return Err(AppError::PermissionDenied(format!(
-            "安全拦截：禁止访问本地/内网主机 '{host}'"
-        )));
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_forbidden_ip(ip) {
-            return Err(AppError::PermissionDenied(format!(
-                "安全拦截：禁止访问回环或私网 IP '{ip}'"
-            )));
-        }
-    }
-    Ok(parsed)
+    crate::infra::net_ssrf::validate_public_http_url(raw_url).map_err(map_ssrf_error)
 }
 
 async fn resolve_and_validate_host_addrs(
     url: &reqwest::Url,
 ) -> Result<(String, Vec<std::net::SocketAddr>)> {
-    let raw_host = url
-        .host_str()
-        .ok_or_else(|| AppError::Parse("更新地址缺少主机名".into()))?;
-    let host = raw_host.trim_start_matches('[').trim_end_matches(']');
-    let port = url.port_or_known_default().unwrap_or(443);
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_forbidden_ip(ip) {
-            return Err(AppError::PermissionDenied(format!(
-                "安全拦截：禁止访问回环或私网 IP '{ip}'"
-            )));
-        }
-        return Ok((host.to_string(), vec![std::net::SocketAddr::new(ip, port)]));
-    }
-    let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::net::lookup_host((host, port)),
-    )
-    .await
-    .map_err(|_| AppError::Other(format!("DNS 解析更新主机 '{host}' 超时")))?
-    .map_err(|e| AppError::Other(format!("DNS 解析更新主机 '{host}' 失败: {e}")))?
-    .collect();
-    if addrs.is_empty() {
-        return Err(AppError::Other(format!("DNS 未返回主机 '{host}' 的有效地址")));
-    }
-    for addr in &addrs {
-        if is_forbidden_ip(addr.ip()) {
-            return Err(AppError::PermissionDenied(format!(
-                "安全拦截：域名 '{host}' 解析到了内网/回环地址 {}",
-                addr.ip()
-            )));
-        }
-    }
-    Ok((host.to_string(), addrs))
+    crate::infra::net_ssrf::resolve_and_validate_host_addrs(url, Some(Duration::from_secs(10)))
+        .await
+        .map_err(map_ssrf_error)
 }
 
 fn build_pinned_hop_client(
     host: &str,
     addrs: &[std::net::SocketAddr],
 ) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(REMOTE_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, addrs)
-        .build()
-        .map_err(|e| AppError::Other(format!("构建更新 HTTP 客户端失败: {e}")))
+    crate::infra::net_ssrf::build_pinned_http_client(
+        host,
+        addrs,
+        Duration::from_secs(10),
+        Duration::from_secs(REMOTE_TIMEOUT_SECS),
+    )
+    .map_err(|e| AppError::Other(format!("构建更新 HTTP 客户端失败: {e}")))
 }
 
 /// SSRF-hardened HTTP(S) GET with per-redirect DNS IP validation, DNS pinning + `.no_proxy()`,
