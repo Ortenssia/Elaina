@@ -1179,6 +1179,197 @@ function runSyntheticFixtures(mods) {
     assert.ok(builtDoc.includes("展开小区地图"), "built slot doc must include matched helper script");
   });
 
+  // Fixture 14: Floating position:fixed Bento dock + dynamic head <style> vh rewrite + Shadow DOM health
+  check("synthetic:floating_fixed_bento_dock_health_and_vh_rewrite", () => {
+    const dynamicCss =
+      ".bento-flyout{max-height:min(62vh,580px);}" +
+      ".bento-isl-body{max-height:min(54dvh,470px);}" +
+      ".bento-map-stage{height:min(460px,50vh);min-height:330px;}" +
+      "#bento-map-modal{height:100dvh !important;}";
+    const rewritten = host.rewriteViewportHeightUnitsInCss(dynamicCss);
+    assert.ok(!/\b(?:62|50)vh\b/i.test(rewritten), `must rewrite vh inside min(): ${rewritten}`);
+    assert.ok(!/\b(?:54|100)dvh\b/i.test(rewritten), `must rewrite dvh inside min()/!important: ${rewritten}`);
+    assert.ok(
+      rewritten.includes("calc(var(--elaina-stage-vh, 620px) * 0.62)") &&
+        rewritten.includes("calc(var(--elaina-stage-vh, 620px) * 0.54)") &&
+        rewritten.includes("calc(var(--elaina-stage-vh, 620px) * 0.5)") &&
+        rewritten.includes("var(--elaina-stage-vh, 620px) !important"),
+      `unexpected rewritten vh CSS: ${rewritten}`,
+    );
+
+    // Minimal DOM stub verifying measureSandboxHealth & measureFloatingFixedShellNeededHeight
+    // recognize body-appended position:fixed docks + upward absolute flyouts + open Shadow DOM
+    // even when #elaina-sandbox-root itself is emptied (height 0).
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const prevElement = globalThis.Element;
+    const prevNode = globalThis.Node;
+    try {
+      class StubNode {
+        constructor() {
+          this.parentElement = null;
+          this.children = [];
+          this.isConnected = true;
+        }
+        appendChild(child) {
+          child.parentElement = this;
+          this.children.push(child);
+          return child;
+        }
+      }
+      class StubElement extends StubNode {
+        constructor(tagName, opts = {}) {
+          super();
+          this.tagName = tagName.toUpperCase();
+          this.id = opts.id || "";
+          this.hidden = Boolean(opts.hidden);
+          this.attrs = { ...(opts.attrs || {}) };
+          this.style = { ...(opts.inlineStyle || {}) };
+          this._cs = {
+            display: "block",
+            visibility: "visible",
+            opacity: "1",
+            position: "static",
+            overflowY: "visible",
+            pointerEvents: "auto",
+            bottom: "auto",
+            top: "auto",
+            paddingTop: "0px",
+            paddingBottom: "0px",
+            ...(opts.cs || {}),
+          };
+          this._rect = opts.rect || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+          this.scrollHeight = opts.scrollHeight ?? Math.max(0, this._rect.height);
+          this.clientHeight = opts.clientHeight ?? Math.max(0, this._rect.height);
+          this.innerText = opts.text || "";
+          this.textContent = opts.text || "";
+          this.shadowRoot = opts.shadowRoot || null;
+        }
+        getAttribute(name) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+        }
+        closest(sel) {
+          if (sel === "[data-elaina-hydrate-stage='1']") {
+            let cur = this;
+            while (cur) {
+              if (cur.getAttribute?.("data-elaina-hydrate-stage") === "1") return cur;
+              cur = cur.parentElement;
+            }
+          }
+          return null;
+        }
+        querySelector(sel) {
+          const all = this.querySelectorAll(sel);
+          return all[0] || null;
+        }
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = (node) => {
+            for (const c of node.children || []) {
+              if (sel === "[data-elaina-error-banner='1']" && c.getAttribute("data-elaina-error-banner") === "1") {
+                out.push(c);
+              } else if (sel.includes("button") && ["BUTTON", "CANVAS", "SVG", "IMG", "INPUT"].includes(c.tagName)) {
+                out.push(c);
+              }
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        }
+        getBoundingClientRect() {
+          return this._rect;
+        }
+      }
+
+      globalThis.Node = StubNode;
+      globalThis.Element = StubElement;
+      globalThis.HTMLElement = StubElement;
+
+      const body = new StubElement("body", { rect: { top: 0, bottom: 0, left: 0, right: 900, width: 900, height: 0 }, scrollHeight: 0 });
+      const sandboxRoot = new StubElement("div", { id: "elaina-sandbox-root", rect: { top: 0, bottom: 0, left: 0, right: 900, width: 900, height: 0 }, scrollHeight: 0 });
+      const dock = new StubElement("div", {
+        id: "bento-dock",
+        cs: { position: "fixed", bottom: "12px", overflowY: "visible" },
+        rect: { top: 116, bottom: 168, left: 20, right: 880, width: 860, height: 52 },
+        text: "状态栏 地图 互动",
+      });
+      const mapBtn = new StubElement("button", {
+        rect: { top: 124, bottom: 156, left: 30, right: 110, width: 80, height: 32 },
+        text: "地图",
+      });
+      dock.appendChild(mapBtn);
+      body.appendChild(sandboxRoot);
+      body.appendChild(dock);
+
+      globalThis.document = {
+        body,
+        getElementById: (id) => (id === "elaina-sandbox-root" ? sandboxRoot : null),
+      };
+      globalThis.window = {
+        innerWidth: 900,
+        innerHeight: 180,
+        getComputedStyle: (el) => el._cs,
+      };
+
+      const emptyDiag = {
+        getSnapshot: () => ({
+          missingApis: [],
+          failedUrls: [],
+          scriptErrors: [],
+          loadedVendors: [],
+          tauriLeakDetected: false,
+        }),
+      };
+
+      // 1) Collapsed fixed dock on body with emptied #elaina-sandbox-root must NOT report emptyRender!
+      const collapsedHealth = host.measureSandboxHealth(sandboxRoot, emptyDiag, "settled");
+      assert.equal(collapsedHealth.emptyRender, false, `Fixed dock must not trip emptyRender: ${JSON.stringify(collapsedHealth)}`);
+      assert.ok(collapsedHealth.visibleElements >= 1, `Expected visibleElements>=1, got ${JSON.stringify(collapsedHealth)}`);
+      assert.ok(collapsedHealth.rootHeight >= 52, `Expected rootHeight>=52, got ${JSON.stringify(collapsedHealth)}`);
+      const collapsedNeeded = host.measureFloatingFixedShellNeededHeight(sandboxRoot, 0);
+      assert.ok(collapsedNeeded >= 76 && collapsedNeeded <= 110, `Collapsed dock height should stay compact, got ${collapsedNeeded}`);
+
+      // 2) Expanded upward absolute flyout (rect.top < 0 in 180px frame) must expand cleanly!
+      const flyout = new StubElement("div", {
+        cs: { position: "absolute", overflowY: "hidden" },
+        rect: { top: -372, bottom: 108, left: 20, right: 880, width: 860, height: 480 },
+        text: "2.5D 实景地图",
+      });
+      dock.appendChild(flyout);
+      const expandedNeeded = host.measureFloatingFixedShellNeededHeight(sandboxRoot, 0);
+      assert.ok(expandedNeeded >= 560 && expandedNeeded <= 590, `Expanded upward flyout must measure full span (~568px), got ${expandedNeeded}`);
+
+      // 3) Collapsing flyout shrinks back immediately!
+      dock.children = [mapBtn];
+      const reCollapsedNeeded = host.measureFloatingFixedShellNeededHeight(sandboxRoot, 0);
+      assert.equal(reCollapsedNeeded, collapsedNeeded, `Re-collapsed height must return to ${collapsedNeeded}, got ${reCollapsedNeeded}`);
+
+      // 4) Shadow DOM host with empty light DOM must NOT trip emptyRender!
+      body.children = [sandboxRoot];
+      const shadowBtn = new StubElement("button", {
+        rect: { top: 8, bottom: 44, left: 8, right: 120, width: 112, height: 36 },
+        text: "Shadow Control",
+      });
+      const shadowRoot = { children: [shadowBtn], textContent: "Shadow Bento Status" };
+      const shadowHost = new StubElement("bento-shadow-widget", {
+        rect: { top: 0, bottom: 64, left: 0, right: 320, width: 320, height: 64 },
+        shadowRoot,
+      });
+      sandboxRoot.appendChild(shadowHost);
+      const shadowHealth = host.measureSandboxHealth(sandboxRoot, emptyDiag, "settled");
+      assert.equal(shadowHealth.emptyRender, false, `Shadow DOM widget must not trip emptyRender: ${JSON.stringify(shadowHealth)}`);
+      assert.ok(shadowHealth.visibleElements >= 1 && shadowHealth.textLen > 0, `Shadow DOM metrics missing: ${JSON.stringify(shadowHealth)}`);
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.HTMLElement = prevHTMLElement;
+      globalThis.Element = prevElement;
+      globalThis.Node = prevNode;
+    }
+  });
+
   return results;
 }
 

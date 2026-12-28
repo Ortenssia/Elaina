@@ -671,7 +671,7 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-lite".into(),
         template_id: Some("living_mind_lite".into()),
         discipline_note: Some(
-            "严守角色知情盲区，不读心、不泄露场外信息；忠于角色卡原作动机、执念、矛盾与条件规则，顺从、坚持、加深或抽离全凭该角色证据决定，不强行拉平性格或硬造阴谋。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。"
+            "严守知情盲区，不读心、不泄场外信息；忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁哲学术语。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -723,7 +723,7 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-deep".into(),
         template_id: Some("living_mind_deep".into()),
         discipline_note: Some(
-            "严守角色知情盲区，不读心、不泄露场外信息；若有潜台词与表里落差则不直白说破，依角色本色自然流露；忠于原作动机、执念、矛盾与作者条件，顺从、坚持、加深或抽离全凭证据决定，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。"
+            "严守知情盲区，不读心、不泄场外信息；潜台词与表里落差不直白说破，忠于原作动机、执念、矛盾与条件，全凭证据不拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文哲学心理术语。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -829,7 +829,7 @@ pub fn living_mind_four_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-four".into(),
         template_id: Some("living_mind_four".into()),
         discipline_note: Some(
-            "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。"
+            "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理；严禁末尾用选项菜单式问句或“众人目光齐刷刷落在你身上”向{{user}}请示收尾，角色应按各自节奏直接推进手头动作或具体局面。避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -895,13 +895,16 @@ pub fn persona_analyzer_config_by_template(template_id: &str) -> Option<TheaterP
 }
 
 const LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不泄露场外信息；日常互动保持松弛自然、不硬造阴谋；尊重各角色底色与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。";
+const LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；忠于角色卡原作动机、执念、矛盾与条件规则，顺从、坚持、加深或抽离全凭该角色证据决定，不强行拉平性格或硬造阴谋。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。";
 const LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE: &str = "严守角色知情盲区；潜台词与表里落差绝不直白说破，仅借表面策略与至多一处克制微动作流露；日常克制不硬造冲突；尊重各角色独立诉求与底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学分析腔。";
+const LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；若有潜台词与表里落差则不直白说破，依角色本色自然流露；忠于原作动机、执念、矛盾与作者条件，顺从、坚持、加深或抽离全凭证据决定，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
+const LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。";
 
 /// Resolve the effective `@D2` bundled performance discipline note for an analyzer config.
 ///
 /// Preserves explicit user/author overrides while seamlessly upgrading untouched legacy
-/// built-in `living_mind_lite` / `living_mind_deep` snapshot notes to the fidelity-grounded
-/// defaults.
+/// built-in `living_mind_lite` / `living_mind_deep` / `living_mind_four` snapshot notes
+/// to the latest fidelity-grounded defaults.
 pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> Option<String> {
     if let Some(note) = cfg
         .discipline_note
@@ -916,12 +919,22 @@ pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> 
         let is_legacy_lite_default = matches!(
             normalized_tpl.as_deref(),
             Some("living_mind_lite" | "living-mind-lite" | "lite")
-        ) && note == LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE;
+        ) && matches!(
+            note,
+            LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE | LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE
+        );
         let is_legacy_deep_default = matches!(
             normalized_tpl.as_deref(),
             Some("living_mind_deep" | "living-mind-deep" | "deep")
-        ) && note == LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE;
-        if !is_legacy_lite_default && !is_legacy_deep_default {
+        ) && matches!(
+            note,
+            LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE | LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE
+        );
+        let is_legacy_four_default = matches!(
+            normalized_tpl.as_deref(),
+            Some("living_mind_four" | "living-mind-four" | "four")
+        ) && note == LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE;
+        if !is_legacy_lite_default && !is_legacy_deep_default && !is_legacy_four_default {
             return Some(note.to_string());
         }
     }
@@ -1535,14 +1548,22 @@ mod tests {
         let lite = living_mind_lite_persona_analyzer_config();
         let lite_note = resolve_effective_discipline_note(&lite).expect("lite note");
         assert!(lite_note.contains("绝不替{{user}}决定台词、动作或心理"));
+        assert!(lite_note.contains("严禁末尾用选项菜单式问句"));
         assert!(lite_note.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
         assert!(lite_note.chars().count() <= 160, "lite note length: {}", lite_note.chars().count());
 
         let deep = living_mind_deep_persona_analyzer_config();
         let deep_note = resolve_effective_discipline_note(&deep).expect("deep note");
         assert!(deep_note.contains("绝不替{{user}}决定台词、动作或心理"));
+        assert!(deep_note.contains("严禁末尾用选项菜单式问句"));
         assert!(deep_note.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
         assert!(deep_note.chars().count() <= 180, "deep note length: {}", deep_note.chars().count());
+
+        let four = living_mind_four_persona_analyzer_config();
+        let four_note = resolve_effective_discipline_note(&four).expect("four note");
+        assert!(four_note.contains("绝不替{{user}}决定台词、动作或心理"));
+        assert!(four_note.contains("严禁末尾用选项菜单式问句"));
+        assert!(four_note.chars().count() <= 245, "four note length: {}", four_note.chars().count());
     }
 
     #[test]
@@ -1731,12 +1752,30 @@ mod tests {
             resolve_effective_discipline_note(&legacy_lite),
             resolve_effective_discipline_note(&lite)
         );
+        legacy_lite.discipline_note = Some(LEGACY_V2_LIVING_MIND_LITE_DISCIPLINE_NOTE.into());
+        assert_eq!(
+            resolve_effective_discipline_note(&legacy_lite),
+            resolve_effective_discipline_note(&lite)
+        );
 
         let mut legacy_deep = deep.clone();
         legacy_deep.discipline_note = Some(LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE.into());
         assert_eq!(
             resolve_effective_discipline_note(&legacy_deep),
             resolve_effective_discipline_note(&deep)
+        );
+        legacy_deep.discipline_note = Some(LEGACY_V2_LIVING_MIND_DEEP_DISCIPLINE_NOTE.into());
+        assert_eq!(
+            resolve_effective_discipline_note(&legacy_deep),
+            resolve_effective_discipline_note(&deep)
+        );
+
+        let four = living_mind_four_persona_analyzer_config();
+        let mut legacy_four = four.clone();
+        legacy_four.discipline_note = Some(LEGACY_V2_LIVING_MIND_FOUR_DISCIPLINE_NOTE.into());
+        assert_eq!(
+            resolve_effective_discipline_note(&legacy_four),
+            resolve_effective_discipline_note(&four)
         );
 
         let ruby = parse_ruby_analyzer_json_str(

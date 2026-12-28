@@ -73,7 +73,10 @@ let lastReportedContentInsetRight = -1;
 let activeExecutingScriptName = "";
 let mutationObserverObserveWrapped = false;
 let onCardDomObserverAttached: (() => void) | null = null;
+let activeResizeObserver: ResizeObserver | null = null;
+let onContentHeightVisible: ((height: number) => void) | null = null;
 const elainaInternalObservers = new WeakSet<MutationObserver>();
+const observedFloatingShells = new WeakSet<HTMLElement>();
 
 function installSessionMutationObserverProbe(): void {
   if (mutationObserverObserveWrapped || typeof MutationObserver === "undefined") return;
@@ -199,7 +202,7 @@ export function rewriteViewportHeightUnitsInCss(css: string): string {
 const PINNED_OVERLAY_ATTR = "data-elaina-pinned-overlay";
 const PINNED_OVERLAY_PROPS = ["top", "bottom", "height", "max-height", "--elaina-overlay-h"] as const;
 const OVERLAY_CANDIDATE_SELECTOR =
-  "[style*='fixed'], [class*='modal'], [class*='overlay'], [class*='backdrop'], [class*='dialog'], [class*='lightbox'], [class*='popup'], [role='dialog']";
+  "[style*='fixed'], [class*='modal'], [class*='overlay'], [class*='backdrop'], [class*='dialog'], [class*='lightbox'], [class*='popup'], [role='dialog'], dialog[open], [aria-modal='true']";
 const HYDRATE_STAGE_ATTR = "data-elaina-hydrate-stage";
 const EXCLUDED_SESSION_STYLE_IDS = new Set([
   "elaina-base-theme",
@@ -500,9 +503,53 @@ function getLiveMountRoot(): HTMLElement | null {
   return r && r.isConnected ? r : document.body;
 }
 
-function measureSandboxHealth(
+const HEALTH_IGNORED_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "LINK",
+  "META",
+  "TEMPLATE",
+  "NOSCRIPT",
+  "TITLE",
+  "HEAD",
+]);
+
+const HEALTH_INTERACTIVE_MEDIA_TAGS = new Set([
+  "BUTTON",
+  "A",
+  "INPUT",
+  "SELECT",
+  "TEXTAREA",
+  "IMG",
+  "SVG",
+  "CANVAS",
+  "TABLE",
+  "IFRAME",
+  "VIDEO",
+  "AUDIO",
+]);
+
+function isVisibleElementForHealth(el: Element): { visible: boolean; cs: CSSStyleDeclaration | null } {
+  if (el.getAttribute("data-elaina-error-banner") === "1") return { visible: false, cs: null };
+  if (isInsideHydrateStage(el)) return { visible: false, cs: null };
+  if (HEALTH_IGNORED_TAGS.has(el.tagName)) return { visible: false, cs: null };
+  if ((el as HTMLElement).hidden === true) return { visible: false, cs: null };
+  const cs = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+    ? window.getComputedStyle(el)
+    : null;
+  if (cs) {
+    if (cs.display === "none") return { visible: false, cs };
+    const opacity = Number.parseFloat(cs.opacity);
+    if (cs.visibility === "hidden" || (Number.isFinite(opacity) && opacity < 0.05)) {
+      return { visible: false, cs };
+    }
+  }
+  return { visible: true, cs };
+}
+
+export function measureSandboxHealth(
   root: HTMLElement | null,
-  diagnostics: SandboxDiagnosticsCollector,
+  diagnostics: Pick<SandboxDiagnosticsCollector, "getSnapshot">,
   phase: "early" | "settled",
 ): SandboxHealthReport {
   const snap = diagnostics.getSnapshot();
@@ -511,23 +558,134 @@ function measureSandboxHealth(
   let visibleElements = 0;
   let rootHeight = 0;
 
+  // Collect all candidate render roots: `#elaina-sandbox-root` plus any visible sibling portals
+  // appended directly to `document.body` (e.g. `position: fixed` docks, floating islands, dialogs).
+  const scanRoots: HTMLElement[] = [];
   if (liveRoot) {
-    const isSelfErrorBanner = Boolean(liveRoot.querySelector("[data-elaina-error-banner='1']"));
-    if (!isSelfErrorBanner) {
-      textLen = (liveRoot.innerText || "").trim().length;
-      const interactiveOrMedia = liveRoot.querySelectorAll(
-        "button, a, input, select, textarea, img, svg, canvas, table, iframe",
-      );
-      for (const el of Array.from(interactiveOrMedia)) {
-        const style = window.getComputedStyle(el);
-        if (style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0") {
-          visibleElements += 1;
+    scanRoots.push(liveRoot);
+  }
+  if (document.body && document.body !== liveRoot) {
+    for (const child of Array.from(document.body.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === liveRoot) continue;
+      if (HEALTH_IGNORED_TAGS.has(child.tagName)) continue;
+      if (child.getAttribute("data-elaina-error-banner") === "1") continue;
+      if (isInsideHydrateStage(child)) continue;
+      scanRoots.push(child);
+    }
+  }
+
+  let visitedNodes = 0;
+  const MAX_HEALTH_SCAN_NODES = 4000;
+
+  const inspectSubtree = (container: ParentNode, skipErrorBanners: boolean): void => {
+    const stack: ParentNode[] = [container];
+    while (stack.length > 0 && visitedNodes < MAX_HEALTH_SCAN_NODES) {
+      const curr = stack.pop()!;
+      const children = curr.children ? Array.from(curr.children) : [];
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        const el = children[i];
+        visitedNodes += 1;
+        if (visitedNodes >= MAX_HEALTH_SCAN_NODES) break;
+        if (skipErrorBanners && el.getAttribute("data-elaina-error-banner") === "1") continue;
+        if (isInsideHydrateStage(el)) continue;
+        if (HEALTH_IGNORED_TAGS.has(el.tagName)) continue;
+        if ((el as HTMLElement).hidden === true) continue;
+
+        const cs = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+          ? window.getComputedStyle(el)
+          : null;
+        if (cs && cs.display === "none") continue;
+
+        const opacity = cs ? Number.parseFloat(cs.opacity) : 1;
+        const selfVisible =
+          !cs || (cs.visibility !== "hidden" && (!Number.isFinite(opacity) || opacity >= 0.05));
+
+        if (selfVisible) {
+          const role = el.getAttribute("role");
+          if (
+            HEALTH_INTERACTIVE_MEDIA_TAGS.has(el.tagName) ||
+            role === "button" ||
+            role === "dialog"
+          ) {
+            visibleElements += 1;
+          }
+          if (cs && (cs.position === "fixed" || cs.position === "absolute")) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width >= 20 && rect.height >= 20) {
+              rootHeight = Math.max(rootHeight, Math.ceil(rect.height));
+              if (visibleElements === 0 && hasMeaningfulVisibleDom(el)) {
+                visibleElements += 1;
+              }
+            }
+          }
+        }
+
+        const shadow = (el as HTMLElement).shadowRoot;
+        if (shadow) {
+          const shadowText = (shadow.textContent || "").trim();
+          if (shadowText.length > 0) {
+            textLen += shadowText.length;
+          }
+          const hostRect = el.getBoundingClientRect();
+          if (hostRect.width >= 20 && hostRect.height >= 20) {
+            rootHeight = Math.max(rootHeight, Math.ceil(hostRect.height));
+          }
+          stack.push(shadow);
+        }
+
+        if (el.children && el.children.length > 0) {
+          stack.push(el);
         }
       }
-      rootHeight = Math.ceil(
-        Math.max(liveRoot.getBoundingClientRect().height, liveRoot.scrollHeight),
-      );
     }
+  };
+
+  for (const scanRoot of scanRoots) {
+    const hasBanner = Boolean(scanRoot.querySelector("[data-elaina-error-banner='1']"));
+    const { visible } = isVisibleElementForHealth(scanRoot);
+    if (!visible) continue;
+
+    if (!hasBanner) {
+      const rootText = (scanRoot.innerText || scanRoot.textContent || "").trim();
+      textLen += rootText.length;
+      const rect = scanRoot.getBoundingClientRect();
+      rootHeight = Math.max(
+        rootHeight,
+        Math.ceil(Math.max(rect.height, scanRoot.scrollHeight || 0)),
+      );
+      if (scanRoot.shadowRoot) {
+        const srText = (scanRoot.shadowRoot.textContent || "").trim();
+        if (srText.length > 0) textLen += srText.length;
+        inspectSubtree(scanRoot.shadowRoot, false);
+      }
+      inspectSubtree(scanRoot, false);
+    } else {
+      // Exclude our own diagnostic banner from text/height while still inspecting non-banner children.
+      for (const child of Array.from(scanRoot.children)) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (child.getAttribute("data-elaina-error-banner") === "1") continue;
+        const { visible: childVisible } = isVisibleElementForHealth(child);
+        if (!childVisible) continue;
+        const childText = (child.innerText || child.textContent || "").trim();
+        textLen += childText.length;
+        const rect = child.getBoundingClientRect();
+        rootHeight = Math.max(
+          rootHeight,
+          Math.ceil(Math.max(rect.height, child.scrollHeight || 0)),
+        );
+      }
+      inspectSubtree(scanRoot, true);
+    }
+  }
+
+  const floatingNeeded = measureFloatingFixedShellNeededHeight(liveRoot, 0);
+  if (floatingNeeded > 0) {
+    rootHeight = Math.max(rootHeight, floatingNeeded);
+  }
+  const modalNeeded = measureTransientFixedModalNeededHeight(liveRoot);
+  if (modalNeeded > 0) {
+    rootHeight = Math.max(rootHeight, modalNeeded);
   }
 
   const emptyRender = textLen === 0 && visibleElements === 0 && rootHeight < 20;
@@ -619,7 +777,22 @@ function hasMeaningfulVisibleDom(el: Element): boolean {
   if (el.querySelector("canvas, svg, img, button, input, select, textarea, iframe")) return true;
   const text = (el instanceof HTMLElement ? el.innerText : el.textContent) || "";
   if (text.trim().length > 0) return true;
+  const shadow = (el as HTMLElement).shadowRoot;
+  if (shadow) {
+    if (shadow.querySelector("canvas, svg, img, button, input, select, textarea, iframe")) {
+      return true;
+    }
+    if ((shadow.textContent || "").trim().length > 0) return true;
+    if (shadow.children.length > 0) return true;
+  }
   return el.children.length > 0;
+}
+
+function isTransientModalElement(el: HTMLElement): boolean {
+  if (el.tagName === "DIALOG") return true;
+  if (el.getAttribute("aria-modal") === "true") return true;
+  if (el.getAttribute("role") === "dialog") return true;
+  return false;
 }
 
 function hasFixedFullViewportRootApp(root: HTMLElement): boolean {
@@ -645,23 +818,397 @@ function hasFixedFullViewportRootApp(root: HTMLElement): boolean {
   const winH = Math.max(1, window.innerHeight);
   for (const el of candidates) {
     if (!el.isConnected || isInsideHydrateStage(el)) continue;
+    if (isTransientModalElement(el)) continue;
     const cs = window.getComputedStyle(el);
     if (cs.position !== "fixed") continue;
-    if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") continue;
+    const opacity = Number.parseFloat(cs.opacity);
+    if (
+      cs.display === "none" ||
+      cs.visibility === "hidden" ||
+      (Number.isFinite(opacity) && opacity < 0.05)
+    ) {
+      continue;
+    }
     const rect = el.getBoundingClientRect();
-    const coversViewport = rect.width >= winW * 0.5 && rect.height >= Math.min(winH * 0.5, 80);
-    const isInsetZero =
-      cs.top === "0px" &&
-      (cs.bottom === "0px" || rect.height >= Math.min(winH * 0.5, 80)) &&
-      rect.width >= winW * 0.5;
-    if ((coversViewport || isInsetZero) && hasMeaningfulVisibleDom(el)) {
+    const spansFullFrame =
+      rect.top <= 4 &&
+      rect.width >= winW * 0.5 &&
+      (cs.bottom === "0px" || rect.height >= Math.max(winH * 0.85, 80));
+    if (spansFullFrame && hasMeaningfulVisibleDom(el)) {
       return true;
     }
   }
   return false;
 }
 
-function maybePromoteCollapsedPercentHeightRoot(root: HTMLElement, rootH: number): boolean {
+/**
+ * Measures the unclipped vertical height needed by non-fullscreen `position: fixed` floating
+ * shells (such as bottom Bento docks with upward `position: absolute; bottom: 100%` flyout
+ * panels or draggable floating islands) attached to `document.body` or `#elaina-sandbox-root`.
+ *
+ * Uses a strictly convergent, loop-free height formula that depends on the shell's true visual
+ * bounding span (`maxBottom - minTop`) + bounded anchor inset rather than growing proportionally
+ * with `window.innerHeight`.
+ */
+/**
+ * Parses vertical translation (`ty`, in px) and optional pure-axis vertical scale (`scaleY`)
+ * from a computed CSS `transform` matrix plus standalone CSS `translate` property.
+ */
+function parseComputedVerticalTransform(cs: CSSStyleDeclaration): {
+  translateY: number;
+  scaleY: number;
+  pureAxisScale: boolean;
+} {
+  let translateY = 0;
+  let scaleY = 1;
+  let pureAxisScale = true;
+
+  const transform = cs.transform;
+  if (transform && transform !== "none") {
+    const m2d =
+      /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\)$/.exec(
+        transform,
+      );
+    if (m2d) {
+      const b = Number.parseFloat(m2d[2]);
+      const c = Number.parseFloat(m2d[3]);
+      const d = Number.parseFloat(m2d[4]);
+      const ty = Number.parseFloat(m2d[6]);
+      if (Number.isFinite(ty)) translateY += ty;
+      if (
+        Number.isFinite(b) &&
+        Number.isFinite(c) &&
+        Number.isFinite(d) &&
+        Math.abs(b) < 1e-4 &&
+        Math.abs(c) < 1e-4 &&
+        d > 0.1
+      ) {
+        scaleY = d;
+      } else {
+        pureAxisScale = false;
+      }
+    } else {
+      const m3d = /^matrix3d\(([^)]+)\)$/.exec(transform);
+      if (m3d) {
+        const parts = m3d[1].split(",");
+        if (parts.length === 16) {
+          const m12 = Number.parseFloat(parts[1]);
+          const m21 = Number.parseFloat(parts[4]);
+          const m22 = Number.parseFloat(parts[5]);
+          const m32 = Number.parseFloat(parts[9]);
+          const m42 = Number.parseFloat(parts[13]);
+          if (Number.isFinite(m42)) translateY += m42;
+          if (
+            Number.isFinite(m12) &&
+            Number.isFinite(m21) &&
+            Number.isFinite(m22) &&
+            Number.isFinite(m32) &&
+            Math.abs(m12) < 1e-4 &&
+            Math.abs(m21) < 1e-4 &&
+            Math.abs(m32) < 1e-4 &&
+            m22 > 0.1
+          ) {
+            scaleY = m22;
+          } else {
+            pureAxisScale = false;
+          }
+        }
+      }
+    }
+  }
+
+  const standaloneTranslate = (cs as CSSStyleDeclaration & { translate?: string }).translate;
+  if (standaloneTranslate && standaloneTranslate !== "none") {
+    const tokens = standaloneTranslate.trim().split(/\s+/);
+    if (tokens.length >= 2 && tokens[1].endsWith("px")) {
+      const ty = Number.parseFloat(tokens[1]);
+      if (Number.isFinite(ty)) translateY += ty;
+    }
+  }
+
+  return { translateY, scaleY, pureAxisScale };
+}
+
+function hasRunningTransformAnimation(el: HTMLElement, cs: CSSStyleDeclaration): boolean {
+  if (typeof el.getAnimations === "function") {
+    try {
+      const anims = el.getAnimations();
+      for (const anim of anims) {
+        if (anim.playState !== "running") continue;
+        const transitionProp = (anim as { transitionProperty?: unknown }).transitionProperty;
+        if (typeof transitionProp === "string") {
+          if (
+            transitionProp === "transform" ||
+            transitionProp === "translate" ||
+            transitionProp === "scale" ||
+            transitionProp === "all"
+          ) {
+            return true;
+          }
+          continue;
+        }
+        const effect = anim.effect as KeyframeEffect | null;
+        if (effect && typeof effect.getKeyframes === "function") {
+          const keyframes = effect.getKeyframes();
+          for (const kf of keyframes) {
+            if (
+              kf.transform !== undefined ||
+              kf.translate !== undefined ||
+              kf.scale !== undefined
+            ) {
+              return true;
+            }
+          }
+        } else {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      // fall back to computed-style animation check below
+    }
+  }
+  return Boolean(cs.animationName) && cs.animationName !== "none";
+}
+
+/**
+ * Computes an element's resting vertical viewport bounds (`top`/`bottom`) by removing transient
+ * Y-translation (and pure-axis Y-scale) from in-flight CSS transform animations/transitions
+ * (e.g. `animation: flyUp .16s ease` translating `translateY(10px -> 0px)`). Static transforms
+ * such as `translateY(-100%)` popovers are preserved untouched.
+ */
+function resolveRestingVerticalBounds(
+  el: HTMLElement,
+  cs: CSSStyleDeclaration,
+  rect: DOMRect,
+  inheritedTranslateY = 0,
+): { top: number; bottom: number; ownTranslateY: number } {
+  let top = rect.top - inheritedTranslateY;
+  let bottom = rect.bottom - inheritedTranslateY;
+  let ownTranslateY = 0;
+
+  if (hasRunningTransformAnimation(el, cs)) {
+    const { translateY, scaleY, pureAxisScale } = parseComputedVerticalTransform(cs);
+    if (Math.abs(translateY) > 0.01) {
+      top -= translateY;
+      bottom -= translateY;
+      ownTranslateY = translateY;
+    }
+    if (pureAxisScale && Math.abs(scaleY - 1) > 0.001) {
+      const originParts = (cs.transformOrigin || "").trim().split(/\s+/);
+      const originY = originParts.length >= 2 ? Number.parseFloat(originParts[1]) : 0;
+      const safeOriginY = Number.isFinite(originY) ? originY : 0;
+      const restingHeight = (bottom - top) / scaleY;
+      top -= safeOriginY * (1 - scaleY);
+      bottom = top + restingHeight;
+    }
+  }
+
+  return { top, bottom, ownTranslateY };
+}
+
+export function measureFloatingFixedShellNeededHeight(
+  root: HTMLElement | null,
+  baseInFlowH = 0,
+  observer?: ResizeObserver | null,
+): number {
+  if (isSessionScriptHostMode || !document.body) return 0;
+
+  const candidates = new Set<HTMLElement>();
+  for (const child of Array.from(document.body.children)) {
+    if (child instanceof HTMLElement) candidates.add(child);
+  }
+  if (root && root !== document.body) {
+    const collectShallow = (parent: Element, depth: number) => {
+      if (depth > 2) return;
+      for (const child of Array.from(parent.children)) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (HEALTH_IGNORED_TAGS.has(child.tagName)) continue;
+        candidates.add(child);
+        if (depth < 2 && child.children.length > 0 && child.children.length <= 8) {
+          collectShallow(child, depth + 1);
+        }
+      }
+    };
+    collectShallow(root, 0);
+  }
+
+  const winW = Math.max(1, window.innerWidth);
+  const winH = Math.max(1, window.innerHeight);
+  const maxCap = Math.max(activeStageVhPx + 240, 2400);
+  let maxNeeded = 0;
+
+  for (const el of candidates) {
+    if (!el.isConnected) continue;
+    if (el.id === "elaina-sandbox-root" || isInsideHydrateStage(el)) continue;
+    if (HEALTH_IGNORED_TAGS.has(el.tagName)) continue;
+    if (el.getAttribute("data-elaina-error-banner") === "1") continue;
+    if (el.hidden) continue;
+
+    const cs = window.getComputedStyle(el);
+    if (cs.position !== "fixed") continue;
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") {
+      continue;
+    }
+    const opacity = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(opacity) && opacity < 0.05) continue;
+    if (!hasMeaningfulVisibleDom(el)) continue;
+
+    const elRect = el.getBoundingClientRect();
+    if (elRect.width < 1 || elRect.height < 1) continue;
+    const elBounds = resolveRestingVerticalBounds(el, cs, elRect);
+    const elTop = elBounds.top;
+    const elBottom = elBounds.bottom;
+    const elHeight = Math.max(0, elBottom - elTop);
+    let undidAnimatedTransform = elBounds.ownTranslateY !== 0 || elHeight !== elRect.height;
+
+    // Full-frame overlays/modals are sized by `measureTransientFixedModalNeededHeight`.
+    const isFullFrameOverlay =
+      el.getAttribute(PINNED_OVERLAY_ATTR) === "1" ||
+      isTransientModalElement(el) ||
+      (elTop <= 4 &&
+        elRect.width >= Math.max(120, winW * 0.6) &&
+        elHeight >= Math.max(40, winH * 0.85));
+    if (isFullFrameOverlay) continue;
+
+    if (observer && !observedFloatingShells.has(el)) {
+      observedFloatingShells.add(el);
+      try {
+        observer.observe(el);
+      } catch {
+        // ignore observer errors on detached elements
+      }
+    }
+
+    let minTop = elTop;
+    let maxBottom = elBottom;
+
+    // Walk unclipped descendants (including `position: absolute; bottom: 100%` upward flyouts and
+    // open Shadow DOM children) without crossing into clipped scroll containers.
+    const collectUnclippedBounds = (
+      parent: ParentNode,
+      parentClipsY: boolean,
+      depth: number,
+      inheritedTranslateY: number,
+    ) => {
+      if (depth > 4) return;
+      const children = parent.children ? Array.from(parent.children) : [];
+      for (const child of children) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (HEALTH_IGNORED_TAGS.has(child.tagName)) continue;
+        if (child.hidden || isInsideHydrateStage(child)) continue;
+        const cCs = window.getComputedStyle(child);
+        if (cCs.display === "none" || cCs.visibility === "hidden") continue;
+        const cOpacity = Number.parseFloat(cCs.opacity);
+        const hasEntryAnimation =
+          Boolean(cCs.animationName) && cCs.animationName !== "none";
+        if (
+          Number.isFinite(cOpacity) &&
+          cOpacity < 0.05 &&
+          (!hasEntryAnimation || cCs.pointerEvents === "none")
+        ) {
+          continue;
+        }
+        const isFixedDesc = cCs.position === "fixed";
+        if (parentClipsY && !isFixedDesc) continue;
+
+        const cRect = child.getBoundingClientRect();
+        const cBounds = resolveRestingVerticalBounds(child, cCs, cRect, inheritedTranslateY);
+        if (
+          cBounds.ownTranslateY !== 0 ||
+          inheritedTranslateY !== 0 ||
+          cBounds.bottom - cBounds.top !== cRect.height
+        ) {
+          undidAnimatedTransform = true;
+        }
+        if (cRect.width >= 1 && cRect.height >= 1) {
+          if (cBounds.top < minTop) minTop = cBounds.top;
+          if (cBounds.bottom > maxBottom) maxBottom = cBounds.bottom;
+        }
+        if (
+          observer &&
+          (cCs.position === "absolute" || isFixedDesc) &&
+          !observedFloatingShells.has(child)
+        ) {
+          observedFloatingShells.add(child);
+          try {
+            observer.observe(child);
+          } catch {
+            // ignore
+          }
+        }
+        const childClipsY =
+          cCs.overflowY === "hidden" ||
+          cCs.overflowY === "auto" ||
+          cCs.overflowY === "scroll" ||
+          cCs.overflowY === "clip";
+        const nextInheritedTranslateY = inheritedTranslateY + cBounds.ownTranslateY;
+        if (child.shadowRoot) {
+          collectUnclippedBounds(
+            child.shadowRoot,
+            childClipsY,
+            depth + 1,
+            nextInheritedTranslateY,
+          );
+        }
+        if (child.children.length > 0) {
+          collectUnclippedBounds(child, childClipsY, depth + 1, nextInheritedTranslateY);
+        }
+      }
+    };
+
+    const elClipsY =
+      cs.overflowY === "hidden" ||
+      cs.overflowY === "auto" ||
+      cs.overflowY === "scroll" ||
+      cs.overflowY === "clip";
+    if (el.shadowRoot) {
+      collectUnclippedBounds(el.shadowRoot, elClipsY, 1, elBounds.ownTranslateY);
+    }
+    collectUnclippedBounds(el, elClipsY, 1, elBounds.ownTranslateY);
+
+    const ceilEps = undidAnimatedTransform ? 0.05 : 0;
+    const unionHeight = Math.ceil(Math.max(0, maxBottom - minTop - ceilEps));
+    if (unionHeight < 1) continue;
+
+    const explicitTopOnly = Boolean(el.style.top && !el.style.bottom);
+    const explicitBottomOnly = Boolean(el.style.bottom && !el.style.top);
+    const elBottomGap = Math.max(0, winH - elBottom);
+    const bottomGap = Math.max(0, winH - maxBottom);
+    const isBottomAnchored =
+      explicitBottomOnly ||
+      (!explicitTopOnly && elBottomGap <= 48 && (minTop < 0 || elTop > elBottomGap));
+
+    let needed: number;
+    if (isBottomAnchored) {
+      const bottomInset = Math.min(
+        48,
+        Math.ceil(Math.max(0, Math.min(elBottomGap, bottomGap) - ceilEps)),
+      );
+      const topClearance = baseInFlowH > 0 && baseInFlowH < 200 ? Math.ceil(baseInFlowH) + 12 : 16;
+      needed = unionHeight + bottomInset + topClearance;
+    } else {
+      const topInset = Math.min(64, Math.max(0, Math.ceil(minTop - ceilEps)));
+      const baseNeeded = unionHeight + topInset + 16;
+      const lowBottomNeeded = maxBottom <= 280 ? Math.ceil(maxBottom - ceilEps) + 12 : 0;
+      needed = Math.max(baseNeeded, lowBottomNeeded);
+    }
+
+    const bounded = Math.min(maxCap, Math.ceil(needed));
+    if (bounded > maxNeeded) {
+      maxNeeded = bounded;
+    }
+  }
+
+  return maxNeeded;
+}
+
+function maybePromoteCollapsedPercentHeightRoot(
+  root: HTMLElement,
+  rootH: number,
+  hasFloatingFixedShell = false,
+): boolean {
+  if (hasFloatingFixedShell) return false;
   if (rootH >= 48 || root.id !== "elaina-sandbox-root") return false;
   if (root.dataset.elainaPercentRootPromoted === "1") return false;
   if (root.querySelector("[data-elaina-error-banner='1']")) return false;
@@ -672,7 +1219,11 @@ function maybePromoteCollapsedPercentHeightRoot(root: HTMLElement, rootH: number
     if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") continue;
     const cs = window.getComputedStyle(child);
     if (cs.display === "none" || cs.visibility === "hidden") continue;
-    if (hasMeaningfulVisibleDom(child)) {
+    const hasInteractiveOrMedia = Boolean(
+      child.querySelector("canvas, svg, img, button, input, select, textarea, iframe"),
+    );
+    const hasVisibleText = ((child.innerText || "").trim().length > 0);
+    if (hasInteractiveOrMedia || hasVisibleText) {
       hasAppChild = true;
       break;
     }
@@ -891,13 +1442,22 @@ function reportHeight(rpc: SandboxRpcClient): void {
     let baseInFlowH = Math.max(rootH, bodyScrollH);
     let h = baseInFlowH;
 
+    let floatingShellH = 0;
+    if (!isFixedViewportAppActive) {
+      floatingShellH = measureFloatingFixedShellNeededHeight(
+        root,
+        baseInFlowH,
+        activeResizeObserver,
+      );
+    }
+
     if (baseInFlowH < 48 && root) {
       if (hasFixedFullViewportRootApp(root)) {
         isFixedViewportAppActive = true;
         transientModalExpanded = false;
         ensureAutoHeightLayoutClamp(true);
         h = Math.max(h, activeStageVhPx);
-      } else if (maybePromoteCollapsedPercentHeightRoot(root, rootH)) {
+      } else if (maybePromoteCollapsedPercentHeightRoot(root, rootH, floatingShellH > 0)) {
         const promotedRect = root.getBoundingClientRect();
         rootRectH = Math.ceil(Math.max(promotedRect.height, promotedRect.bottom));
         rootScrollH = root.scrollHeight;
@@ -908,14 +1468,17 @@ function reportHeight(rpc: SandboxRpcClient): void {
       }
     } else if (isFixedViewportAppActive) {
       h = Math.max(h, activeStageVhPx);
-    } else {
+    }
+
+    if (!isFixedViewportAppActive) {
       const modalNeededH = measureTransientFixedModalNeededHeight(root);
-      if (modalNeededH > baseInFlowH) {
+      const baseWithFloating = Math.max(baseInFlowH, floatingShellH);
+      if (modalNeededH > baseWithFloating) {
         transientModalExpanded = true;
-        h = Math.min(Math.max(baseInFlowH, modalNeededH), activeStageVhPx);
+        h = Math.min(Math.max(baseWithFloating, modalNeededH), activeStageVhPx);
       } else {
         transientModalExpanded = false;
-        h = baseInFlowH;
+        h = baseWithFloating;
       }
     }
 
@@ -932,6 +1495,9 @@ function reportHeight(rpc: SandboxRpcClient): void {
         height: nextHeight,
         contentInsetRight,
       });
+    }
+    if (nextHeight >= 24) {
+      onContentHeightVisible?.(nextHeight);
     }
   } catch {
     // Ignore measurement errors during teardown
@@ -3186,6 +3752,7 @@ async function mountHtmlFragmentInto(
             }
           } else {
             patchJqueryLoad();
+            scanDocumentHeadStyles(proxyConfig, baseUrl);
             reportHeight(rpc);
           }
           resolve();
@@ -3256,6 +3823,7 @@ async function mountHtmlFragmentInto(
       } finally {
         activeExecutingScriptName = prevScriptName;
       }
+      scanDocumentHeadStyles(proxyConfig, baseUrl);
       reportHeight(rpc);
     }
   }
@@ -3269,9 +3837,16 @@ async function mountHtmlFragmentInto(
     diagnostics.recordScriptError(err instanceof Error ? err.message : String(err));
   }
 
+  scanDocumentHeadStyles(proxyConfig, baseUrl);
   reportHeight(rpc);
-  window.setTimeout(() => reportHeight(rpc), 150);
-  window.setTimeout(() => reportHeight(rpc), 550);
+  window.setTimeout(() => {
+    scanDocumentHeadStyles(proxyConfig, baseUrl);
+    reportHeight(rpc);
+  }, 150);
+  window.setTimeout(() => {
+    scanDocumentHeadStyles(proxyConfig, baseUrl);
+    reportHeight(rpc);
+  }, 550);
 }
 
 function isCompactImageBox(img: HTMLImageElement): boolean {
@@ -3506,6 +4081,23 @@ function rewriteStyleElementContent(
   if (nextCss !== rawCss) st.textContent = nextCss;
 }
 
+function scanDocumentHeadStyles(
+  proxyConfig: SandboxProxyConfig,
+  baseUrl: string | undefined,
+): boolean {
+  if (isSessionScriptHostMode || !document.head) return false;
+  let changed = false;
+  for (const st of Array.from(document.head.querySelectorAll<HTMLStyleElement>("style"))) {
+    if (EXCLUDED_SESSION_STYLE_IDS.has(st.id)) continue;
+    const before = st.textContent || "";
+    rewriteStyleElementContent(st, proxyConfig, baseUrl);
+    if ((st.textContent || "") !== before) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function scanSandboxMediaSubtree(
   container: ParentNode | Element,
   proxyConfig: SandboxProxyConfig,
@@ -3610,11 +4202,16 @@ export function bootSandboxHost(): void {
   installDynamicModuleScriptHook();
   let resizeObserver: ResizeObserver | null = null;
   let mutationObserver: MutationObserver | null = null;
+  let headStyleObserver: MutationObserver | null = null;
   let overlayObserver: MutationObserver | null = null;
   let sessionStyleObserver: MutationObserver | null = null;
   let sessionStyleDebounceTimer = 0;
   let earlyHealthTimer = 0;
   let settledHealthTimer = 0;
+  let lastDomActivityAt = 0;
+  let lastHealthWasEmpty = false;
+  let settledHealthEmitted = false;
+  let settledGraceUsed = false;
   let teardownDone = false;
   let lastEmittedSessionStylesSig = "";
   let sessionHasDomObserver = false;
@@ -3664,6 +4261,13 @@ export function bootSandboxHost(): void {
   const overlayPinner = createFixedOverlayPinner(() => {
     scheduleReportHeight();
   });
+  const onAnimOrTransitionEnd = (ev: Event) => {
+    if (isSessionScriptHostMode || teardownDone) return;
+    if (ev.target instanceof Node && isInsideHydrateStage(ev.target)) return;
+    scheduleReportHeight();
+  };
+  document.addEventListener("animationend", onAnimOrTransitionEnd, true);
+  document.addEventListener("transitionend", onAnimOrTransitionEnd, true);
   window.addEventListener("resize", () => {
     overlayPinner.handleWindowResize();
     scheduleReportHeight();
@@ -4286,6 +4890,7 @@ export function bootSandboxHost(): void {
 
     if (typeof ResizeObserver !== "undefined" && !resizeObserver) {
       resizeObserver = new ResizeObserver(scheduleReportHeight);
+      activeResizeObserver = resizeObserver;
       if (postMountRoot) {
         resizeObserver.observe(postMountRoot);
       }
@@ -4293,6 +4898,63 @@ export function bootSandboxHost(): void {
         resizeObserver.observe(document.body);
       }
     }
+    if (
+      !isSessionScriptHostMode &&
+      typeof MutationObserver !== "undefined" &&
+      !headStyleObserver &&
+      document.head
+    ) {
+      headStyleObserver = new MutationObserver((mutations) => {
+        let styleUpdated = false;
+        for (const m of mutations) {
+          if (m.type === "characterData" && m.target.parentElement instanceof HTMLStyleElement) {
+            const st = m.target.parentElement;
+            if (!EXCLUDED_SESSION_STYLE_IDS.has(st.id)) {
+              const before = st.textContent || "";
+              rewriteStyleElementContent(st, activeProxyConfig, undefined);
+              if ((st.textContent || "") !== before) styleUpdated = true;
+            }
+          } else if (m.type === "childList") {
+            if (m.target instanceof HTMLStyleElement && !EXCLUDED_SESSION_STYLE_IDS.has(m.target.id)) {
+              const before = m.target.textContent || "";
+              rewriteStyleElementContent(m.target, activeProxyConfig, undefined);
+              if ((m.target.textContent || "") !== before) styleUpdated = true;
+            }
+            for (const added of Array.from(m.addedNodes)) {
+              if (added instanceof HTMLStyleElement && !EXCLUDED_SESSION_STYLE_IDS.has(added.id)) {
+                const before = added.textContent || "";
+                rewriteStyleElementContent(added, activeProxyConfig, undefined);
+                if ((added.textContent || "") !== before) styleUpdated = true;
+              }
+            }
+          }
+        }
+        if (styleUpdated) {
+          scheduleReportHeight();
+        }
+      });
+      elainaInternalObservers.add(headStyleObserver);
+      headStyleObserver.observe(document.head, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
+    const maybeRecoverHealthOnLateContent = () => {
+      if (teardownDone || !lastHealthWasEmpty) return;
+      const nextHealth = measureSandboxHealth(
+        getLiveMountRoot(),
+        diagnostics,
+        settledHealthEmitted ? "settled" : "early",
+      );
+      if (!nextHealth.emptyRender) {
+        lastHealthWasEmpty = false;
+        rpc.post({ type: "elaina_sandbox_health", health: nextHealth });
+      }
+    };
+    onContentHeightVisible = () => {
+      maybeRecoverHealthOnLateContent();
+    };
     const mutationObserveTarget = document.body ?? postMountRoot;
     if (typeof MutationObserver !== "undefined" && !mutationObserver && mutationObserveTarget) {
       mutationObserver = new MutationObserver((mutations) => {
@@ -4317,7 +4979,11 @@ export function bootSandboxHost(): void {
           }
         }
         if (shouldReportHeight) {
+          lastDomActivityAt = Date.now();
           scheduleReportHeight();
+          if (lastHealthWasEmpty) {
+            window.requestAnimationFrame(maybeRecoverHealthOnLateContent);
+          }
         }
       });
       elainaInternalObservers.add(mutationObserver);
@@ -4329,24 +4995,55 @@ export function bootSandboxHost(): void {
       });
     }
     rpc.post({ type: "elaina_sandbox_diagnostics", diagnostics: diagnostics.getSnapshot() });
+    lastHealthWasEmpty = false;
+    settledHealthEmitted = false;
+    settledGraceUsed = false;
+    lastDomActivityAt = Date.now();
+    const hasPendingAsyncMount = (): boolean => {
+      if (document.readyState !== "complete") return true;
+      if (Date.now() - lastDomActivityAt < 1200) return true;
+      const pendingLinks = document.head
+        ? Array.from(document.head.querySelectorAll<HTMLLinkElement>("link[rel='stylesheet']")).some(
+            (lnk) => !lnk.sheet,
+          )
+        : false;
+      if (pendingLinks) return true;
+      return false;
+    };
+    const emitSettledHealth = () => {
+      settledHealthTimer = 0;
+      if (teardownDone) return;
+      const report = measureSandboxHealth(getLiveMountRoot(), diagnostics, "settled");
+      if (
+        report.emptyRender &&
+        report.scriptErrorCount === 0 &&
+        !settledGraceUsed &&
+        hasPendingAsyncMount()
+      ) {
+        settledGraceUsed = true;
+        settledHealthTimer = window.setTimeout(emitSettledHealth, 2500);
+        return;
+      }
+      settledHealthEmitted = true;
+      lastHealthWasEmpty = report.emptyRender;
+      rpc.post({
+        type: "elaina_sandbox_health",
+        health: report,
+      });
+    };
     if (earlyHealthTimer) window.clearTimeout(earlyHealthTimer);
     if (settledHealthTimer) window.clearTimeout(settledHealthTimer);
     earlyHealthTimer = window.setTimeout(() => {
       earlyHealthTimer = 0;
       if (teardownDone) return;
+      const report = measureSandboxHealth(getLiveMountRoot(), diagnostics, "early");
+      lastHealthWasEmpty = report.emptyRender;
       rpc.post({
         type: "elaina_sandbox_health",
-        health: measureSandboxHealth(getLiveMountRoot(), diagnostics, "early"),
+        health: report,
       });
     }, 900);
-    settledHealthTimer = window.setTimeout(() => {
-      settledHealthTimer = 0;
-      if (teardownDone) return;
-      rpc.post({
-        type: "elaina_sandbox_health",
-        health: measureSandboxHealth(getLiveMountRoot(), diagnostics, "settled"),
-      });
-    }, 4500);
+    settledHealthTimer = window.setTimeout(emitSettledHealth, 4500);
   };
 
   let hasReceivedMount = false;
@@ -4380,12 +5077,26 @@ export function bootSandboxHost(): void {
       // ignore
     }
     resizeObserver = null;
+    activeResizeObserver = null;
+    onContentHeightVisible = null;
     try {
       mutationObserver?.disconnect();
     } catch {
       // ignore
     }
     mutationObserver = null;
+    try {
+      document.removeEventListener("animationend", onAnimOrTransitionEnd, true);
+      document.removeEventListener("transitionend", onAnimOrTransitionEnd, true);
+    } catch {
+      // ignore
+    }
+    try {
+      headStyleObserver?.disconnect();
+    } catch {
+      // ignore
+    }
+    headStyleObserver = null;
     try {
       overlayObserver?.disconnect();
     } catch {

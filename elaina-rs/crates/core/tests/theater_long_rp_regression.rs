@@ -3565,7 +3565,7 @@ async fn consciousness_a1_t01_sectioned_lore_grounding_preserves_traits_and_red_
         )
         .expect("save synthetic ensemble card");
 
-    // Case 1: Single targeted actor ("林霜") — must preserve shared constraints + late traits (>1500) + late red lines (>3100) + conditions within <= 4,200 chars.
+    // Case 1: Single targeted actor ("林霜") — must preserve shared constraints + late traits (>1500) + late red lines (>3100) + conditions within <= 9,600 chars.
     let mut sess_single = mgr
         .create_session(&card.id, Some("A1 T01 Single".into()), None)
         .expect("create single-actor session");
@@ -3593,8 +3593,8 @@ async fn consciousness_a1_t01_sectioned_lore_grounding_preserves_traits_and_red_
     let single_lore = extract_markdown_section(&single_req, "### 角色与世界书设定");
     let single_lore_chars = single_lore.chars().count();
     assert!(
-        single_lore_chars > 0 && single_lore_chars <= 4_200,
-        "build_character_lore_context MUST stay within <= 4,200 Unicode chars, got {single_lore_chars}:\n{single_lore}"
+        single_lore_chars > 0 && single_lore_chars <= 9_600,
+        "build_character_lore_context MUST stay within <= 9,600 Unicode chars, got {single_lore_chars}:\n{single_lore}"
     );
     assert!(
         single_lore.contains("钟塔宵禁期间严禁跨越黑铁闸门"),
@@ -3613,7 +3613,7 @@ async fn consciousness_a1_t01_sectioned_lore_grounding_preserves_traits_and_red_
         "red line exception/condition MUST stay intact, got:\n{single_lore}"
     );
 
-    // Case 2: 4-actor ensemble scene — must stay <= 4,200 chars and represent multiple actors fairly.
+    // Case 2: 4-actor ensemble scene — must stay <= 9,600 chars and represent multiple actors fairly.
     let mut sess_four = mgr
         .create_session(&card.id, Some("A1 T01 Four Actors".into()), None)
         .expect("create 4-actor session");
@@ -3641,8 +3641,8 @@ async fn consciousness_a1_t01_sectioned_lore_grounding_preserves_traits_and_red_
     let four_lore = extract_markdown_section(&four_req, "### 角色与世界书设定");
     let four_lore_chars = four_lore.chars().count();
     assert!(
-        four_lore_chars > 0 && four_lore_chars <= 4_200,
-        "4-actor grounding context MUST stay within <= 4,200 Unicode chars, got {four_lore_chars}"
+        four_lore_chars > 0 && four_lore_chars <= 9_600,
+        "4-actor grounding context MUST stay within <= 9,600 Unicode chars, got {four_lore_chars}"
     );
     let represented_actors = [
         ("林霜", "TRAIT_林霜", "REDLINE_林霜"),
@@ -4730,7 +4730,7 @@ async fn consciousness_bc_t04_t05_four_part_epistemic_and_unconscious_isolation(
     assert_eq!(captured.len(), 1);
     let wire_text = flatten_request_messages(&captured[0]);
 
-    // Extract the projected `[角色意识 · 林管家]` cue block and verify <= 900 Unicode chars.
+    // Extract the projected `[角色意识 · 林管家]` cue block and verify <= DEFAULT_LIVING_MIND_CUE_MAX_CHARS Unicode chars.
     let cue_msg = captured[0]["messages"]
         .as_array()
         .unwrap()

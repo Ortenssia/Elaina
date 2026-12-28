@@ -1421,11 +1421,11 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
         continue_nudge_prompt: String::new(),
         continue_postfix: String::new(),
         sampling: SamplingParams {
-            context_budget_tokens: Some(64_000),
+            context_budget_tokens: Some(128_000),
             ..SamplingParams::default()
         },
-        lorebook_max_entries: 32,
-        lorebook_max_chars: 24_000,
+        lorebook_max_entries: 48,
+        lorebook_max_chars: 48_000,
         lorebook_semantic_threshold: crate::domain::stage::lorebook::MIN_SEMANTIC_ACTIVATION_THRESHOLD,
         lorebook_recursive_depth: 2,
         lorebook_scan_depth: 4,
@@ -1561,6 +1561,19 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 forbid_overrides: false,
             },
             PromptBlock {
+                id: "blk_scene_momentum".into(),
+                name: "自然推进与去问句收尾 (@D1)".into(),
+                identifier: "scene_momentum_guard".into(),
+                role: PromptRole::System,
+                content: "叙事推进准则：严禁每轮末尾把场景定格成“全员停手、众人目光齐刷刷落在{{user}}身上等表态”，严禁以选项菜单式发问（如“今天打算做A、做B还是做C？”“怎么说？你觉得呢？”）作为收尾。各角色应按自身性格与手头事务直接行动、先做出自己的决定或自然引发具体动向，将本幕自然停在正在流动的动作、细节或具体局面切片上，把介入空间留给{{user}}而非逐事请示。".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::InChat,
+                injection_depth: 1,
+                injection_order: 88,
+                forbid_overrides: false,
+            },
+            PromptBlock {
                 id: "blk_post_history".into(),
                 name: "角色卡 · 后置指令 (Post-History)".into(),
                 identifier: "postHistory".into(),
@@ -1692,10 +1705,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_presets_use_64k_budget_and_disable_typography_in_ndjson() {
+    fn builtin_presets_use_128k_budget_and_disable_typography_in_ndjson() {
         let direct = default_direct_narrative_preset();
         assert_eq!(direct.sampling.context_budget_chars, 192_000);
-        assert_eq!(direct.sampling.context_budget_tokens, Some(64_000));
+        assert_eq!(direct.sampling.context_budget_tokens, Some(128_000));
+        assert_eq!(direct.lorebook_max_entries, 48);
+        assert_eq!(direct.lorebook_max_chars, 48_000);
         assert!(direct
             .prompts
             .iter()
@@ -1706,10 +1721,26 @@ mod tests {
             .find(|p| p.id == "blk_typography_guide")
             .unwrap();
         assert!(direct_typo.enabled);
+        let scene_momentum = direct
+            .prompts
+            .iter()
+            .find(|p| p.id == "blk_scene_momentum")
+            .expect("default_direct_narrative_preset must include blk_scene_momentum");
+        assert_eq!(scene_momentum.identifier, "scene_momentum_guard");
+        assert_eq!(scene_momentum.role, PromptRole::System);
+        assert!(scene_momentum.enabled);
+        assert!(!scene_momentum.marker);
+        assert_eq!(scene_momentum.injection_position, InjectionPosition::InChat);
+        assert_eq!(scene_momentum.injection_depth, 1);
+        assert_eq!(scene_momentum.injection_order, 88);
+        assert!(scene_momentum.content.contains("选项菜单式发问"));
+        assert!(scene_momentum.content.contains("{{user}}"));
 
         let director = default_director_ndjson_preset();
         assert_eq!(director.sampling.context_budget_chars, 192_000);
-        assert_eq!(director.sampling.context_budget_tokens, Some(64_000));
+        assert_eq!(director.sampling.context_budget_tokens, Some(128_000));
+        assert_eq!(director.lorebook_max_entries, 48);
+        assert_eq!(director.lorebook_max_chars, 48_000);
         let director_typo = director
             .prompts
             .iter()

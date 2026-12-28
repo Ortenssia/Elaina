@@ -36,7 +36,7 @@ pub(crate) fn is_living_mind_four_template(template_id: Option<&str>) -> bool {
 const MAX_INCREMENTAL_FLOORS: usize = 20;
 const MIN_RECENT_CONTEXT_FLOORS: usize = 4;
 const MAX_INCREMENTAL_CHARS: usize = 14_000;
-const MAX_PERSONA_LORE_CONTEXT_CHARS: usize = 4_200;
+pub(crate) const DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS: usize = 9_600;
 const MAX_PERSONA_MEMORY_CONTEXT_CHARS: usize = 2_400;
 const CONSCIOUSNESS_STREAM_TIMEOUT_SECS: u64 = 75;
 const NEUTRAL_LITERARY_ANALYSIS_FRAMING: &str = "以下为虚构交互小说的后台角色状态客观归档任务，仅输出简洁客观的结构化角色认知与动机笔记，严禁输出露骨内容或客套寒暄。";
@@ -1409,9 +1409,9 @@ fn render_bucket_entries(
 }
 
 /// Extract grounded character/world lore from `card.lorebook` and attached `worldbooks`
-/// using sectioned actor-targeted budgets (`800` shared rules / `2,400` active actors /
-/// `600` ties / `400` field setting, with surplus redistribution and strict `<= max_chars`
-/// Unicode character enforcement).
+/// using sectioned actor-targeted budgets (`~19%` shared rules / `~57%` active actors /
+/// `~14%` ties / `~10%` field setting, scaled proportionally to `max_chars`, with surplus
+/// redistribution and strict `<= max_chars` Unicode character enforcement).
 #[allow(dead_code)]
 pub(crate) fn build_character_lore_context(
     card: &CharacterCard,
@@ -1705,8 +1705,8 @@ pub(crate) fn build_character_lore_context_with_provenance(
     character_ties.sort_by_key(general_rank_key);
     field_settings.sort_by_key(general_rank_key);
 
-    // 4-section budget table (total nominal = 4,200):
-    // 0: Shared rules (800), 1: Active actors (2,400), 2: Ties (600), 3: Field/setting (400)
+    // 4-section proportional budget weights (~19% shared rules / ~57% active actors /
+    // ~14% ties / ~10% field setting), scaled proportionally to `max_chars`:
     const NOMINAL_WEIGHTS: [usize; 4] = [800, 2_400, 600, 400];
     const SECTION_HEADERS: [&str; 4] = [
         "【共有规则与前提】\n",
@@ -4708,7 +4708,7 @@ impl TheaterManager {
                 &card,
                 &worldbooks,
                 &incremental_turns,
-                MAX_PERSONA_LORE_CONTEXT_CHARS,
+                DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
                 Some(&grounding_opts),
             );
             let (seeded_actors, seeded_evidence) = seed_living_mind_actors_and_evidence(
@@ -5008,7 +5008,7 @@ impl TheaterManager {
                     &card,
                     &worldbooks,
                     &incremental_turns,
-                    MAX_PERSONA_LORE_CONTEXT_CHARS,
+                    DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
                     Some(&grounding_opts),
                 );
                 let run_label = if is_deep {
@@ -5240,7 +5240,7 @@ impl TheaterManager {
                         &card,
                         &worldbooks,
                         &incremental_turns,
-                        MAX_PERSONA_LORE_CONTEXT_CHARS,
+                        DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
                         Some(&grounding_opts),
                     );
                     emit_persona_analyzer_event(
@@ -5368,7 +5368,7 @@ impl TheaterManager {
                 &card,
                 &worldbooks,
                 &incremental_turns,
-                MAX_PERSONA_LORE_CONTEXT_CHARS,
+                DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
                 Some(&grounding_opts),
             );
             let mut messages = build_persona_analyzer_messages(
@@ -6242,6 +6242,36 @@ mod proxy_guard_tests {
             assert!(
                 four_lore.contains(red_line),
                 "4-actor scene must preserve late red line/condition '{red_line}' for {actor}"
+            );
+        }
+
+        // 3. Expanded default budget (`DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS` = 9_600):
+        //    scales all 4 buckets proportionally beyond 4,200 while strictly bounding <= 9,600.
+        assert_eq!(DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS, 9_600);
+        let expanded_four_lore = build_character_lore_context(
+            &card,
+            &[],
+            &["第6幕：林晚、沈清、苏棠与许栀四人同在雾港议事厅对质。".into()],
+            DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
+        );
+        let expanded_len = expanded_four_lore.chars().count();
+        assert!(
+            expanded_len > 4_200 && expanded_len <= DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS,
+            "expanded 4-actor lore ({expanded_len} chars) should scale proportionally > 4,200 and stay <= {}",
+            DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS
+        );
+        assert!(expanded_four_lore.contains("不得跨房间知晓密谈内容"));
+        for (actor, trait_snip, red_line) in [
+            ("林晚", "外冷内执、记仇却守约", "蓝釉匣"),
+            ("沈清", "善用调侃掩盖审视", "作伪证"),
+            ("苏棠", "看似随和迟钝", "住院病历"),
+            ("许栀", "克制克己的秩序维护者", "铜章信物"),
+        ] {
+            assert!(
+                expanded_four_lore.contains(actor)
+                    && expanded_four_lore.contains(trait_snip)
+                    && expanded_four_lore.contains(red_line),
+                "expanded 9,600 budget must preserve actor {actor}'s traits & red lines"
             );
         }
     }

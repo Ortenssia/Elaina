@@ -364,6 +364,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   const [diagnostics, setDiagnostics] = useState<SandboxDiagnosticsSnapshot | null>(null);
   const [health, setHealth] = useState<SandboxHealthReport | null>(null);
   const [bypassCircuitBreaker, setBypassCircuitBreaker] = useState(false);
+  const [emptyFuseProbeExpired, setEmptyFuseProbeExpired] = useState(false);
   const [localRetryNonce, setLocalRetryNonce] = useState(0);
   const [diagExpanded, setDiagExpanded] = useState(false);
   // Chromium paints an opaque canvas behind an iframe whose document color-scheme differs from the
@@ -615,6 +616,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     lastHydrationCapSigRef.current = "";
     setDiagnostics(null);
     setHealth(null);
+    setEmptyFuseProbeExpired(false);
     setDiagExpanded(false);
     setThemeHandshakeDone(false);
     setScriptsReady(false);
@@ -849,13 +851,26 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         }
         case "elaina_iframe_height": {
           if (typeof msg.height === "number" && Number.isFinite(msg.height) && msg.height > 0) {
+            const rawReportedH = Math.ceil(msg.height);
             const { minHeight: minH, maxHeight: maxH } = heightBoundsRef.current;
-            const clamped = Math.max(minH, Math.min(maxH, Math.ceil(msg.height)));
+            const clamped = Math.max(minH, Math.min(maxH, rawReportedH));
             setFrameHeight((prev) => {
               if (Math.abs(clamped - prev) < 2) return prev;
               window.dispatchEvent(new CustomEvent("elaina:theater-iframe-resized"));
               return clamped;
             });
+            // Auto-recover from a soft empty-render fuse if genuine content height arrives later.
+            if (rawReportedH >= 48) {
+              setHealth((prev) =>
+                prev && prev.emptyRender && prev.scriptErrorCount === 0
+                  ? {
+                      ...prev,
+                      emptyRender: false,
+                      rootHeight: Math.max(prev.rootHeight, rawReportedH),
+                    }
+                  : prev,
+              );
+            }
           }
           if (
             typeof msg.contentInsetRight === "number" &&
@@ -1386,9 +1401,29 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     return null;
   }, [bypassCircuitBreaker, health, diagnostics]);
 
+  const isSoftEmptyFuse = Boolean(
+    circuitBreakerReason && health && health.emptyRender && health.scriptErrorCount === 0,
+  );
+
+  // Keep a soft empty-render fuse's iframe alive off-visual for a bounded 15s window so slow
+  // async CDN / delayed DOM mounts auto-recover seamlessly if visible content arrives late.
+  useEffect(() => {
+    if (!isSoftEmptyFuse) {
+      setEmptyFuseProbeExpired(false);
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setEmptyFuseProbeExpired(true);
+    }, 15000);
+    return () => window.clearTimeout(timerId);
+  }, [isSoftEmptyFuse, instanceId]);
+
+  const shouldRenderLiveIframe =
+    isVisibleToMount && (!circuitBreakerReason || (isSoftEmptyFuse && !emptyFuseProbeExpired));
+
   return (
-    <div ref={containerRef} className="w-full max-w-full overflow-x-auto overflow-y-hidden">
-      {circuitBreakerReason ? (
+    <div ref={containerRef} className="relative w-full max-w-full overflow-x-auto overflow-y-hidden">
+      {circuitBreakerReason && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="rounded-[10px] border border-[#C69A6B]/75 bg-[#FAF2E4]/95 px-3.5 py-3 text-[12px] leading-relaxed text-[#523922] shadow-[0_2px_10px_rgba(72,54,34,0.07)]"
@@ -1439,8 +1474,16 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             )}
           </div>
         </div>
-      ) : isVisibleToMount ? (
-        <div className="relative w-full">
+      )}
+      {shouldRenderLiveIframe ? (
+        <div
+          className={
+            circuitBreakerReason
+              ? "pointer-events-none absolute inset-x-0 top-0 -z-10 overflow-hidden opacity-0"
+              : "relative w-full"
+          }
+          aria-hidden={circuitBreakerReason ? true : undefined}
+        >
           <iframe
             key={instanceId}
             ref={iframeRef}
@@ -1458,7 +1501,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             data-sandbox-theme-ready={themeHandshakeDone ? "1" : "0"}
             className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
           />
-          {!scriptsReady && !isSessionScriptHost && (
+          {!circuitBreakerReason && !scriptsReady && !isSessionScriptHost && (
             <div
               aria-hidden="true"
               data-elaina-sandbox-loading="1"
@@ -1488,14 +1531,14 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             </div>
           )}
         </div>
-      ) : (
+      ) : !circuitBreakerReason ? (
         <div
           style={{ height: `${Math.max(minHeight, 120)}px` }}
           className="flex items-center justify-center rounded-lg border border-dashed border-[#C5A265]/45 bg-[#FBF6EB]/75 text-[11.5px] text-[#7D684A]"
         >
           <span>滚动至此处自动挂载「{widget.name}」……</span>
         </div>
-      )}
+      ) : null}
       {((!circuitBreakerReason && (diagIssueCount > 0 || sandboxEnv.status === "degraded")) ||
         (circuitBreakerReason && diagExpanded && diagnostics)) && (
         <div

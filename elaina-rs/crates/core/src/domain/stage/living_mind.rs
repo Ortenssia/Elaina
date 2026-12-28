@@ -11,7 +11,7 @@ use super::persona_analyzer::normalize_ontology_npc_key;
 use super::universal_state::TheaterAwarenessLevel;
 
 pub const THEATER_MIND_JOURNAL_SCHEMA_VERSION: u32 = 1;
-pub const DEFAULT_LIVING_MIND_CUE_MAX_CHARS: usize = 900;
+pub const DEFAULT_LIVING_MIND_CUE_MAX_CHARS: usize = 1_400;
 
 const MAX_MIND_OPS_PER_DELTA: usize = 16;
 const MAX_MIND_TEXT_CHARS: usize = 360;
@@ -2879,16 +2879,47 @@ mod tests {
         assert!(player_view.interpretations.is_empty());
 
         // Prompt cues include grounded observable behavior but NEVER unconscious hypothesis.
-        let cues = project_living_mind_prompt_cues(&journal, &path, false, &[], true, 900);
+        let cues = project_living_mind_prompt_cues(
+            &journal,
+            &path,
+            false,
+            &[],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        );
         let joined: String = cues.iter().map(|(h, b)| format!("{h}\n{b}")).collect();
         assert!(joined.contains("习惯性先拆阅府中往来函件"));
         assert!(!joined.contains("暗中恐惧失去被需要的位置"));
         assert!(!joined.contains("控制感"));
 
         // Restricted mode with unknown presence or absent actor yields empty cues.
-        assert!(project_living_mind_prompt_cues(&journal, &path, true, &["林管家".into()], false, 900).is_empty());
-        assert!(project_living_mind_prompt_cues(&journal, &path, true, &["路人乙".into()], true, 900).is_empty());
-        assert!(!project_living_mind_prompt_cues(&journal, &path, true, &["林管家".into()], true, 900).is_empty());
+        assert!(project_living_mind_prompt_cues(
+            &journal,
+            &path,
+            true,
+            &["林管家".into()],
+            false,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        )
+        .is_empty());
+        assert!(project_living_mind_prompt_cues(
+            &journal,
+            &path,
+            true,
+            &["路人乙".into()],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        )
+        .is_empty());
+        assert!(!project_living_mind_prompt_cues(
+            &journal,
+            &path,
+            true,
+            &["林管家".into()],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        )
+        .is_empty());
     }
 
     #[test]
@@ -3082,7 +3113,14 @@ mod tests {
         let v89 = &replay_mind_journal_for_path(&journal, &p89, Some("actor_lin"), true)[0];
         assert!(v89.claims.iter().find(|c| c.id == "c_trust_elder").unwrap().active);
         assert_eq!(v89.events[0].status, TheaterMindEventStatus::Proposed);
-        let cues_89: String = project_living_mind_prompt_cues(&journal, &p89, false, &[], true, 900)
+        let cues_89: String = project_living_mind_prompt_cues(
+            &journal,
+            &p89,
+            false,
+            &[],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        )
             .into_iter()
             .map(|(h, b)| format!("{h}\n{b}"))
             .collect();
@@ -3535,6 +3573,7 @@ mod tests {
             Ok(true)
         );
 
+        // 1. Strict custom `max_chars` enforcement (120 chars).
         let cues = project_living_mind_prompt_cues(&journal, &path, false, &[], true, 120);
         assert_eq!(cues.len(), 1, "empty actor must be omitted");
         let total_chars: usize = cues
@@ -3542,6 +3581,165 @@ mod tests {
             .map(|(h, b)| h.chars().count() + 1 + b.chars().count())
             .sum();
         assert!(total_chars <= 120, "total cue chars {total_chars} exceeded 120");
+
+        // 2. `DEFAULT_LIVING_MIND_CUE_MAX_CHARS` (1_400) supports 4-actor ensemble cues without
+        //    starving at the old 900-char limit while strictly enforcing `<= 1_400` on overflow.
+        assert_eq!(DEFAULT_LIVING_MIND_CUE_MAX_CHARS, 1_400);
+        let mut ensemble = TheaterMindJournal::default();
+        ensemble.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_ens".into(),
+            kind: "turn".into(),
+            source_id: "n1".into(),
+            source_revision: "1".into(),
+            node_id: Some("n1".into()),
+            scope: "scene".into(),
+            owner: "scene".into(),
+            excerpt: "四人同在议事厅".into(),
+            invalidated: false,
+        });
+        for (idx, (aid, name, ch)) in [
+            ("actor_1", "林晚", "甲"),
+            ("actor_2", "沈清", "乙"),
+            ("actor_3", "苏棠", "丙"),
+            ("actor_4", "许栀", "丁"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ensemble.actors.push(TheaterMindActorRef {
+                actor_id: aid.into(),
+                author_entity_id: None,
+                canonical_name: name.into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some("n1".into()),
+            });
+            assert_eq!(
+                validate_and_apply_analyzer_delta(
+                    &mut ensemble,
+                    &path,
+                    "n1",
+                    None,
+                    &[],
+                    TheaterMindDelta {
+                        id: format!("d_ens_{idx}"),
+                        node_id: "n1".into(),
+                        actor_id: aid.into(),
+                        base_revision: 0,
+                        revision: 0,
+                        ops: vec![
+                            TheaterMindDeltaOp::RecordObservation {
+                                claim_id: format!("c_f_{idx}"),
+                                axis: TheaterMindAxis::Field,
+                                target_id: None,
+                                conditions: None,
+                                text: ch.repeat(140),
+                                basis: "scene".into(),
+                                evidence_ids: vec!["ev_ens".into()],
+                                stability: TheaterMindStabilityKind::Habitual,
+                                resistance_factors: vec![],
+                            },
+                            TheaterMindDeltaOp::RecordObservation {
+                                claim_id: format!("c_o_{idx}"),
+                                axis: TheaterMindAxis::Ontology,
+                                target_id: None,
+                                conditions: None,
+                                text: ch.repeat(140),
+                                basis: "scene".into(),
+                                evidence_ids: vec!["ev_ens".into()],
+                                stability: TheaterMindStabilityKind::IdentityBound,
+                                resistance_factors: vec![],
+                            },
+                        ],
+                        request_id: format!("req_ens_{idx}"),
+                        origin: "analyzer".into(),
+                        source_fingerprint: None,
+                        created_at: 1,
+                    },
+                ),
+                Ok(true)
+            );
+        }
+
+        let default_cues = project_living_mind_prompt_cues(
+            &ensemble,
+            &path,
+            false,
+            &[],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        );
+        assert_eq!(
+            default_cues.len(),
+            4,
+            "all 4 onstage actors should fit under DEFAULT_LIVING_MIND_CUE_MAX_CHARS (1_400)"
+        );
+        let default_total: usize = default_cues
+            .iter()
+            .map(|(h, b)| h.chars().count() + 1 + b.chars().count())
+            .sum();
+        assert!(
+            default_total > 900 && default_total <= DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+            "ensemble cue total {default_total} should utilize > 900 and stay <= {DEFAULT_LIVING_MIND_CUE_MAX_CHARS}"
+        );
+
+        // Overflow under DEFAULT_LIVING_MIND_CUE_MAX_CHARS must still strictly cap at <= 1_400.
+        ensemble.actors.push(TheaterMindActorRef {
+            actor_id: "actor_5".into(),
+            author_entity_id: None,
+            canonical_name: "陆遥".into(),
+            aliases: vec![],
+            source: "card".into(),
+            first_seen_node_id: Some("n1".into()),
+        });
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut ensemble,
+                &path,
+                "n1",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d_ens_overflow".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_5".into(),
+                    base_revision: 0,
+                    revision: 0,
+                    ops: vec![TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_f_overflow".into(),
+                        axis: TheaterMindAxis::Field,
+                        target_id: None,
+                        conditions: None,
+                        text: "戊".repeat(300),
+                        basis: "scene".into(),
+                        evidence_ids: vec!["ev_ens".into()],
+                        stability: TheaterMindStabilityKind::Habitual,
+                        resistance_factors: vec![],
+                    }],
+                    request_id: "req_ens_overflow".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 2,
+                },
+            ),
+            Ok(true)
+        );
+        let capped_default_cues = project_living_mind_prompt_cues(
+            &ensemble,
+            &path,
+            false,
+            &[],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        );
+        let capped_default_total: usize = capped_default_cues
+            .iter()
+            .map(|(h, b)| h.chars().count() + 1 + b.chars().count())
+            .sum();
+        assert!(
+            capped_default_total <= DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+            "overflow cue total {capped_default_total} exceeded DEFAULT_LIVING_MIND_CUE_MAX_CHARS ({DEFAULT_LIVING_MIND_CUE_MAX_CHARS})"
+        );
     }
 
     #[test]

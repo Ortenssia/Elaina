@@ -1941,7 +1941,7 @@ try {
   );
   assert.match(
     theaterApiSrc,
-    /export interface TheaterPersonaAnalyzerTask[\s\S]{0,1600}export interface TheaterPersonaAnalyzerConfig[\s\S]{0,1600}export interface TheaterPersonaDossierEntry[\s\S]{0,1200}export function resolveActiveBranchPersonaState/,
+    /export interface TheaterPersonaAnalyzerTask[\s\S]{0,1600}export interface TheaterPersonaAnalyzerConfig[\s\S]{0,1600}export interface TheaterPersonaDossierEntry[\s\S]*?export function resolveActiveBranchPersonaState/,
     "theaterApi.ts must export Persona Analyzer structs and branch ancestry resolver",
   );
   assert.match(
