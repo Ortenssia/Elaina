@@ -69,8 +69,11 @@ fn make_record(
         disclosed_to: Vec::new(),
         place: None,
         entity_ids: Vec::new(),
+        year: None,
         month: None,
         day: None,
+        end_month: None,
+        end_day: None,
         weekday: None,
         resolved: false,
         text: text.into(),
@@ -3404,6 +3407,516 @@ async fn w2c_p2_diagnostic_reports_clear_reason_detail_and_clock_status() {
         assert!(
             !prompt_priv.contains(forbidden),
             "prompt MUST NOT leak private commitment/event `{forbidden}`"
+        );
+    }
+}
+
+// ============================================================================
+// PART 5: W2d Synthetic End-to-End Regressions (World Fact Fidelity)
+// ============================================================================
+
+#[tokio::test]
+async fn w2d_mixed_public_festival_and_trailing_private_clause_preserves_public_and_strips_secret()
+{
+    assert_eq!(
+        gregorian_weekday(1602, 9, 15),
+        Some(0),
+        "1602-09-15 must be Sunday"
+    );
+    assert_eq!(
+        gregorian_weekday(1602, 9, 16),
+        Some(1),
+        "1602-09-16 must be Monday"
+    );
+    assert_eq!(
+        gregorian_weekday(1602, 9, 19),
+        Some(4),
+        "1602-09-19 must be Thursday"
+    );
+
+    let mut lines: Vec<&str> = vec![
+        "# 圣穗河谷风土与镇务常例",
+        "圣穗镇坐落在河谷缓坡上，石板街道自西向东穿过中央广场。",
+        "镇东分布着几座世代经营的麦芽烘房与橡木桶作坊。",
+        "河岸码头停泊着运送谷物、原木与陶罐的平底货船。",
+        "镇中建筑多采用浅灰石基与赭红瓦顶，巷口挂有铁艺风灯。",
+        "居民习惯在清晨开窗通风，面包房的炉烟常最先升起。",
+        "广场中央立着旧石喷泉，周围是杂货摊、布铺与修鞋铺。",
+        "农忙过后，河谷周边村落的农户会赶着驴车进镇换购盐铁。",
+        "镇西山坡种有大麦与啤酒花，秋季微风里总带着麦壳清香。",
+        "旧钟楼位于礼拜堂北侧，整点报时声可传遍半个河谷。",
+        "木匠与铁匠铺集中在南街，修补车轮与箍紧酒桶的敲击声不断。",
+        "商坊行会负责维护公共磅秤与度量衡，确保交易公平透明。",
+        "雨季来临时，镇务官会提前疏通石渠以防低洼处积水。",
+        "旅店门廊下常备草料与清水，供往来行商歇脚整顿行装。",
+        "河畔磨坊借助水车转动，将新收的谷粒碾成细腻面粉。",
+        "夜幕降临后，巡街更夫提着铜灯沿主街巡查火烛安全。",
+        "以下为镇上沿袭多年的节庆与日常常例记录：",
+        "- 每年9月15日-18日：圣穗酿造节开幕，全镇开放试饮与市集，亦有商贩借机暗中交易",
+        "酿酒匠人惯常提前清点橡木桶箍与封蜡，确保酒液清澈醇厚。",
+        "镇中孩童喜欢在石泉旁追逐纸鸢，老人则坐在长椅上闲谈。",
+        "集市外围设有临时拴马桩与饮水槽，避免牲畜挤占主道。",
+        "旅人若想打听河谷路况，多半会去码头茶棚询问船夫。",
+        "谷仓管理员会定期检查通风百叶，防止潮气渗入麦堆。",
+        "染坊沿下游溪畔而建，晴朗午后晾晒的粗麻布随风飘动。",
+        "书信驿站设在北门旁，快马信使负责往返邻镇递送公私信函。",
+        "镇上药草铺兼售薄荷茶与风寒散，门前常晒着成捆干草。",
+        "石桥两侧刻有早期修桥捐资者的徽记，字迹已被风雨磨浅。",
+        "入秋后清晨露水渐重，商贩会在摊位上方支起帆布遮棚。",
+        "礼拜堂庭院栽有两排银杏，深秋时满地落叶如金毯铺地。",
+        "唱诗班成员多由镇民兼任，平日傍晚在侧厅练习和声。",
+        "镇公所告示栏张贴着道路修缮、物价参考与失物招领。",
+        "每逢收获季，烘焙坊会推出掺入蜂蜜与麦芽糖的圆面包。",
+        "旧港仓库的石阶长满青苔，搬运工会在雨后撒上细沙防滑。",
+        "巡河小艇定期清理桥墩缠绕的枯枝，以保航道畅通。",
+        "以下是教区、市集与金融机构的固定周期安排：",
+        "- 每周日：礼拜堂上午举行公开礼拜",
+        "- 每月15日：银行内部进行利息与展期核查（不公开）",
+        "- 每周一：河岸广场上午开放鲜蔬市集",
+        "- 每周四：码头渡口上午检修木船",
+        "其余日常商铺营业时间依季节日照长短灵活调整。",
+        "河谷气候温和，四季景致分明，民风整体质朴平和。",
+    ];
+    assert_eq!(
+        lines[17],
+        "- 每年9月15日-18日：圣穗酿造节开幕，全镇开放试饮与市集，亦有商贩借机暗中交易"
+    );
+    assert_eq!(lines[35], "- 每周日：礼拜堂上午举行公开礼拜");
+    assert_eq!(lines[36], "- 每月15日：银行内部进行利息与展期核查（不公开）");
+    let lore_body = lines.join("\n");
+    lines.clear();
+
+    let ws = TempWorkspaceGuard::new("w2d_mixed_clause_range");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2d_mixed".into();
+    preset.name = "W2d Mixed Clause Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save w2d mixed preset");
+
+    let entry = make_synth_lore(
+        "lore_w2d_valley_almanac",
+        "圣穗河谷常例总录",
+        &["圣穗", "礼拜堂", "广场"],
+        &lore_body,
+    );
+    let card = mgr
+        .save_authored_card(
+            make_synth_w2c_card("card_w2d_mixed", "镇务书记", vec![entry]),
+            None,
+        )
+        .expect("save w2d mixed card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("W2d Mixed Public/Private + Range"), None)
+        .expect("create w2d mixed session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let query = "今天早上我们去圣穗广场和礼拜堂那边转转。";
+    let assert_no_secret_leak =
+        |diag: &elaina_core::domain::stage::WorldInferenceDiagnostic,
+         messages: &[elaina_core::domain::stage::PromptTraceMessage],
+         label: &str| {
+            let cue = diag.cue_preview.as_deref().unwrap_or("");
+            let detail = diag.reason_detail.as_deref().unwrap_or("");
+            for forbidden in ["暗中交易", "银行内部", "展期核查"] {
+                assert!(
+                    !cue.contains(forbidden),
+                    "[{label}] secret `{forbidden}` leaked into cue_preview: {cue}"
+                );
+                assert!(
+                    !detail.contains(forbidden),
+                    "[{label}] secret `{forbidden}` leaked into reason_detail: {detail}"
+                );
+            }
+            for msg in messages {
+                // Skip the raw worldbook source entry message itself; check every other prompt
+                // message including the injected `@D2` `[场景公共见闻]` cue.
+                if msg.content.contains("# 圣穗河谷风土与镇务常例") {
+                    continue;
+                }
+                for forbidden in ["暗中交易", "银行内部", "展期核查"] {
+                    assert!(
+                        !msg.content.contains(forbidden),
+                        "[{label}] secret `{forbidden}` leaked into prompt message: {}",
+                        msg.content
+                    );
+                }
+            }
+        };
+
+    // 1. 1602-09-15 (Sunday): public festival (with trailing secret stripped) + Sunday service!
+    let stat_sep15 = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, stat_sep15, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for 1602-09-15");
+
+    let trace_sun = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview 1602-09-15");
+    let diag_sun = trace_sun
+        .world_inference_trace
+        .as_ref()
+        .expect("1602-09-15 diagnostic");
+    assert!(
+        diag_sun.adopted,
+        "1602-09-15 must adopt public festival + Sunday service, diag={diag_sun:?}"
+    );
+    assert_eq!(diag_sun.kind, Some(WorldInferenceKind::Coincidence));
+    assert!(
+        diag_sun.filtered_private_count >= 1,
+        "line-37 bank internal review must be filtered, diag={diag_sun:?}"
+    );
+    assert!(
+        diag_sun.cue_chars.unwrap_or(usize::MAX) <= WORLD_INFERENCE_MAX_CUE_CHARS,
+        "cue must be <= 120 chars, got {:?}",
+        diag_sun.cue_chars
+    );
+    let cue_sun = diag_sun.cue_preview.as_deref().unwrap_or("");
+    assert!(
+        (cue_sun.contains("圣穗酿造节") || cue_sun.contains("酿造节"))
+            && (cue_sun.contains("礼拜堂") || cue_sun.contains("礼拜")),
+        "1602-09-15 cue must pair festival + Sunday service; got: {cue_sun}"
+    );
+    let cue_msg_sun = trace_sun
+        .messages
+        .iter()
+        .find(|m| m.content.contains("[场景公共见闻]"))
+        .expect("1602-09-15 must inject @D2 public cue");
+    assert!(
+        !cue_msg_sun.content.contains("暗中交易")
+            && !cue_msg_sun.content.contains("银行内部")
+            && !cue_msg_sun.content.contains("展期核查"),
+        "1602-09-15 @D2 cue message leaked secret: {}",
+        cue_msg_sun.content
+    );
+    assert_no_secret_leak(diag_sun, &trace_sun.messages, "1602-09-15");
+
+    // 2. 1602-09-16 (Monday): multi-day range `9月15日-18日` STILL matches day 16 and pairs
+    //    with the synthetic weekly Monday market line!
+    let stat_sep16 = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-16",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, stat_sep16, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for 1602-09-16");
+
+    let trace_mon = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview 1602-09-16");
+    let diag_mon = trace_mon
+        .world_inference_trace
+        .as_ref()
+        .expect("1602-09-16 diagnostic");
+    assert!(
+        diag_mon.adopted,
+        "1602-09-16 (day 16 inside 15..=18) must STILL match festival + Monday market, diag={diag_mon:?}"
+    );
+    assert_eq!(diag_mon.kind, Some(WorldInferenceKind::Coincidence));
+    assert!(
+        diag_mon.cue_chars.unwrap_or(usize::MAX) <= WORLD_INFERENCE_MAX_CUE_CHARS,
+        "1602-09-16 cue must be <= 120 chars, got {:?}",
+        diag_mon.cue_chars
+    );
+    let cue_mon = diag_mon.cue_preview.as_deref().unwrap_or("");
+    assert!(
+        (cue_mon.contains("圣穗酿造节") || cue_mon.contains("酿造节"))
+            && (cue_mon.contains("鲜蔬市集") || cue_mon.contains("河岸广场")),
+        "1602-09-16 cue must pair festival + Monday market; got: {cue_mon}"
+    );
+    assert_no_secret_leak(diag_mon, &trace_mon.messages, "1602-09-16");
+
+    // 3. 1602-09-19 (Thursday): day 19 is OUTSIDE `15..=18`, so festival does NOT match
+    //    (even though weekly Thursday dock maintenance matches on Thursday)!
+    let stat_sep19 = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-19",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, stat_sep19, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for 1602-09-19");
+
+    let trace_thu = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5, &repo)
+        .await
+        .expect("preview 1602-09-19");
+    let diag_thu = trace_thu
+        .world_inference_trace
+        .as_ref()
+        .expect("1602-09-19 diagnostic");
+    assert!(
+        !diag_thu.adopted,
+        "1602-09-19 (day 19 outside 15..=18) must NOT match festival, diag={diag_thu:?}"
+    );
+    assert!(
+        trace_thu
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("[场景公共见闻]")),
+        "1602-09-19 must not inject any coincidence cue"
+    );
+    assert_no_secret_leak(diag_thu, &trace_thu.messages, "1602-09-19");
+}
+
+#[tokio::test]
+async fn w2d_same_day_distinct_events_both_extracted_and_paired_while_duplicates_deduped() {
+    let ws = TempWorkspaceGuard::new("w2d_same_day_distinct_dedup");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2d_same_day".into();
+    preset.name = "W2d Same-Day Dedup Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save w2d same-day preset");
+
+    let lore_content = [
+        "# 圣穗镇秋季公共通告",
+        "- 每年9月15日举行开学仪式",
+        "- 每年9月15日实施全城交通管制",
+        "- 每年9月15日举行开学仪式",
+    ]
+    .join("\n");
+    let entry = make_synth_lore(
+        "lore_w2d_same_day_notice",
+        "秋季公共通告",
+        &["圣穗", "开学", "交通"],
+        &lore_content,
+    );
+    let card = mgr
+        .save_authored_card(
+            make_synth_w2c_card("card_w2d_same_day", "镇务公告员", vec![entry]),
+            None,
+        )
+        .expect("save w2d same-day card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("W2d Same-Day Distinct Events"), None)
+        .expect("create w2d same-day session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference");
+
+    let query = "今天早上圣穗镇主街和学堂附近有什么公共安排？";
+    let trace = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview same-day distinct events");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("same-day diagnostic present");
+
+    assert_eq!(diag.clock_status.as_deref(), Some("structured"));
+    assert_eq!(
+        diag.extracted_lore_facts, 2,
+        "2 distinct same-day events + 1 duplicate copy MUST yield exactly 2 extracted_lore_facts (not 1 and not 3), diag={diag:?}"
+    );
+    assert!(
+        diag.adopted,
+        "same-day distinct events must pair cleanly, diag={diag:?}"
+    );
+    assert_eq!(diag.kind, Some(WorldInferenceKind::Coincidence));
+    assert!(
+        diag.cue_chars.unwrap_or(usize::MAX) <= WORLD_INFERENCE_MAX_CUE_CHARS,
+        "cue must be <= 120 chars, got {:?}",
+        diag.cue_chars
+    );
+    let cue = diag.cue_preview.as_deref().unwrap_or("");
+    assert!(
+        cue.contains("开学仪式") && cue.contains("全城交通管制"),
+        "public cue must pair BOTH 开学仪式 and 全城交通管制; got: {cue}"
+    );
+    let cue_msg = trace
+        .messages
+        .iter()
+        .find(|m| m.content.contains("[场景公共见闻]"))
+        .expect("same-day distinct events must inject @D2 public cue");
+    assert!(
+        cue_msg.content.contains("开学仪式") && cue_msg.content.contains("全城交通管制"),
+        "@D2 cue message must mention both 开学仪式 and 全城交通管制: {}",
+        cue_msg.content
+    );
+
+    // Counterfactual duplicate-only control: two identical lines alone MUST dedup to 1 fact and NOT self-pair!
+    let dup_only_entry = make_synth_lore(
+        "lore_w2d_same_day_notice",
+        "秋季公共通告",
+        &["圣穗", "开学"],
+        "# 圣穗镇秋季公共通告\n- 每年9月15日举行开学仪式\n- 每年9月15日举行开学仪式",
+    );
+    mgr.save_authored_card(
+        make_synth_w2c_card("card_w2d_same_day", "镇务公告员", vec![dup_only_entry]),
+        None,
+    )
+    .expect("save duplicate-only card");
+
+    let trace_dup = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5, &repo)
+        .await
+        .expect("preview duplicate-only control");
+    let diag_dup = trace_dup
+        .world_inference_trace
+        .as_ref()
+        .expect("duplicate-only diagnostic present");
+    assert_eq!(
+        diag_dup.extracted_lore_facts, 1,
+        "duplicate copies of the same event must dedup to 1 extracted fact, diag={diag_dup:?}"
+    );
+    assert!(
+        !diag_dup.adopted,
+        "duplicate copies of a single event must NOT self-pair, diag={diag_dup:?}"
+    );
+}
+
+#[tokio::test]
+async fn w2d_specific_year_one_off_event_matches_only_exact_year() {
+    assert_eq!(
+        gregorian_weekday(1602, 9, 15),
+        Some(0),
+        "1602-09-15 must be Sunday"
+    );
+    assert_eq!(
+        gregorian_weekday(1613, 9, 15),
+        Some(0),
+        "1613-09-15 must also be Sunday (proves exact-year gate even when Sunday service matches)"
+    );
+
+    let ws = TempWorkspaceGuard::new("w2d_specific_year_one_off");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2d_year".into();
+    preset.name = "W2d Specific Year Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save w2d year preset");
+
+    let lore_content = [
+        "# 城邦纪事与教区周例",
+        "- 1602年9月15日：城邦签署临时停战条约",
+        "- 每周日：礼拜堂上午举行公开礼拜",
+    ]
+    .join("\n");
+    let entry = make_synth_lore(
+        "lore_w2d_treaty_chronicle",
+        "城邦纪事与教区周例",
+        &["城邦", "停战", "礼拜堂"],
+        &lore_content,
+    );
+    let card = mgr
+        .save_authored_card(
+            make_synth_w2c_card("card_w2d_year", "城邦记事官", vec![entry]),
+            None,
+        )
+        .expect("save w2d year card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("W2d Specific Year One-Off"), None)
+        .expect("create w2d year session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let query = "今天城邦广场与礼拜堂一带有什么公开日程？";
+
+    // 1. Exact matching year `1602-09-15` (Sunday): pairs 1602 treaty + Sunday service!
+    let stat_1602 = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, stat_1602, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for 1602-09-15");
+
+    let trace_1602 = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview 1602-09-15");
+    let diag_1602 = trace_1602
+        .world_inference_trace
+        .as_ref()
+        .expect("1602-09-15 diagnostic");
+    assert!(
+        diag_1602.adopted,
+        "1602-09-15 must adopt 1602 treaty + Sunday service, diag={diag_1602:?}"
+    );
+    assert_eq!(diag_1602.kind, Some(WorldInferenceKind::Coincidence));
+    let cue_1602 = diag_1602.cue_preview.as_deref().unwrap_or("");
+    assert!(
+        cue_1602.contains("停战条约") && (cue_1602.contains("礼拜堂") || cue_1602.contains("礼拜")),
+        "1602-09-15 cue must pair 1602 treaty + Sunday service; got: {cue_1602}"
+    );
+    assert!(
+        trace_1602
+            .messages
+            .iter()
+            .any(|m| m.content.contains("[场景公共见闻]") && m.content.contains("停战条约")),
+        "1602-09-15 must inject @D2 cue mentioning the 1602 treaty"
+    );
+
+    // 2. Non-matching years `1603-09-15`, `1608-09-15`, and `1613-09-15` (which is also a Sunday!):
+    //    the 1602 one-off treaty MUST NOT fire (`adopted == false`).
+    for other_date in ["1603-09-15", "1608-09-15", "1613-09-15"] {
+        let stat_other = Some(json!({
+            "世界状态": {
+                "当前时间": other_date,
+                "历法": "fixture-utc"
+            }
+        }));
+        seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, stat_other, None);
+        mgr.update_world_inference(&sess.id, true)
+            .expect("enable world inference for non-matching year");
+
+        let trace_other = mgr
+            .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+            .await
+            .expect("preview non-matching year");
+        let diag_other = trace_other
+            .world_inference_trace
+            .as_ref()
+            .expect("non-matching year diagnostic");
+        assert!(
+            !diag_other.adopted,
+            "{other_date} MUST NOT fire 1602 one-off event, diag={diag_other:?}"
+        );
+        assert!(
+            trace_other
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("[场景公共见闻]")),
+            "{other_date} must not inject any world inference cue"
         );
     }
 }

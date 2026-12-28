@@ -1,6 +1,17 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { theaterFoley } from "./theaterFoley";
 
+/**
+ * Explicit UI sans & mono font stacks for Theater floating overlays, context menus,
+ * popovers, and dialogs so Windows WebView2 always renders crisp ClearType UI text
+ * (Microsoft YaHei UI / PingFang SC) instead of falling back to SimSun / cramped
+ * unhinted variable glyphs or UA default button fonts.
+ */
+const THEATER_UI_SANS_FONT =
+  '"Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, -apple-system, sans-serif';
+const THEATER_UI_MONO_FONT =
+  'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "Segoe UI", "Microsoft YaHei UI", monospace';
+
 export interface TheaterSelectionAnchor {
   text: string;
   x: number;
@@ -60,7 +71,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
   if (!anchor) return null;
 
   const btnCls =
-    "inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[#3A2B1D] transition-colors hover:bg-[#EFE2C8] hover:text-[#7A2A34] cursor-pointer whitespace-nowrap";
+    "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium leading-snug antialiased text-[#3A2B1D] transition-colors hover:bg-[#EFE2C8] hover:text-[#7A2A34] cursor-pointer whitespace-nowrap";
 
   return (
     <div
@@ -78,11 +89,13 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
         left: pos ? `${pos.left}px` : `${Math.max(12, anchor.x - 180)}px`,
         top: pos ? `${pos.top}px` : `${Math.max(54, anchor.y - 42)}px`,
         opacity: pos ? 1 : 0,
+        fontFamily: THEATER_UI_SANS_FONT,
       }}
-      className="theater-subpanel z-[70] inline-flex items-center gap-0.5 rounded-full border border-[#C5A265]/80 bg-[#FBF6EA]/98 px-1.5 py-0.5 shadow-[0_10px_28px_rgba(46,32,16,0.22),inset_0_1px_0_rgba(255,253,247,0.9)] backdrop-blur-sm select-none"
+      className="theater-subpanel z-[70] inline-flex items-center gap-0.5 rounded-full border border-[#C5A265]/80 bg-[#FBF6EA]/98 px-1.5 py-0.5 font-sans antialiased shadow-[0_10px_28px_rgba(46,32,16,0.22),inset_0_1px_0_rgba(255,253,247,0.9)] backdrop-blur-sm select-none"
     >
       <button
         type="button"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
         className={btnCls}
         onClick={() => {
           theaterFoley.playClick("soft");
@@ -95,6 +108,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
       <button
         type="button"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
         className={btnCls}
         onClick={() => {
           theaterFoley.playClick("soft");
@@ -106,6 +120,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       </button>
       <button
         type="button"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
         className={btnCls}
         onClick={() => {
           theaterFoley.playClick("soft");
@@ -118,6 +133,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
       <button
         type="button"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
         className={btnCls}
         onClick={() => {
           theaterFoley.playClick("soft");
@@ -129,6 +145,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       </button>
       <button
         type="button"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
         className={btnCls}
         onClick={() => {
           theaterFoley.playClick("soft");
@@ -143,6 +160,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
           <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
           <button
             type="button"
+            style={{ fontFamily: THEATER_UI_SANS_FONT }}
             className={`${btnCls} ${speaking ? "!text-[#8E3535]" : ""}`}
             onClick={() => {
               theaterFoley.playClick("soft");
@@ -188,8 +206,8 @@ export const TheaterContextMenu: React.FC<{
       return;
     }
     const el = menuRef.current;
-    const width = el?.offsetWidth ?? 218;
-    const height = el?.offsetHeight ?? 240;
+    const width = el?.offsetWidth ?? 232;
+    const height = el?.offsetHeight ?? 260;
     const pad = 10;
     const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
     const vh = typeof window !== "undefined" ? window.innerHeight : 800;
@@ -249,42 +267,53 @@ export const TheaterContextMenu: React.FC<{
           left: pos ? `${pos.left}px` : `${menu.x}px`,
           top: pos ? `${pos.top}px` : `${menu.y}px`,
           opacity: pos ? 1 : 0,
+          fontFamily: THEATER_UI_SANS_FONT,
         }}
-        className="theater-subpanel z-[100] min-w-[208px] max-w-[260px] rounded-[10px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 py-1.5 shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
+        className="theater-subpanel z-[100] min-w-[224px] max-w-[280px] rounded-[11px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 p-1.5 font-sans antialiased shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
       >
       {menu.title && (
-        <div className="border-b border-[#E5D6B8]/80 px-3 pb-1 mb-1 text-[10px] font-medium tracking-[0.06em] text-[#8A7354] truncate">
+        <div
+          style={{ fontFamily: THEATER_UI_SANS_FONT }}
+          className="mx-1 mb-1 border-b border-[#E5D6B8]/80 px-1.5 pt-0.5 pb-1.5 text-[11.5px] font-medium leading-snug tracking-[0.02em] text-[#8A7354] truncate antialiased [[data-stage-theme='nocturne']_&]:border-white/10"
+        >
           {menu.title}
         </div>
       )}
       {menu.items.map((item) => (
         <React.Fragment key={item.id}>
           {item.dividerBefore && (
-            <div className="my-1 border-t border-[#E6D8BC]/80" role="separator" />
+            <div
+              className="mx-1.5 my-1 border-t border-[#E6D8BC]/80 [[data-stage-theme='nocturne']_&]:border-white/10"
+              role="separator"
+            />
           )}
           <button
             type="button"
             role="menuitem"
             disabled={item.disabled}
+            style={{ fontFamily: THEATER_UI_SANS_FONT }}
             onClick={() => {
               if (item.disabled) return;
               theaterFoley.playClick("soft");
               onClose();
               item.onSelect();
             }}
-            className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[12px] transition-colors ${
+            className={`flex w-full items-center justify-between gap-4 rounded-[7px] px-2.5 py-[6px] text-left text-[13px] font-normal leading-snug antialiased transition-colors ${
               item.disabled
                 ? "opacity-40 cursor-not-allowed text-[#7C6A54]"
                 : item.accent
-                  ? "text-[#862D3A] hover:bg-[#F5E4DE]/80 cursor-pointer"
-                  : "text-[#2F2318] hover:bg-[#F1E4CB]/80 cursor-pointer"
+                  ? "text-[#A83240] hover:bg-[#A83240]/[0.09] [[data-adaptive-dark='1']_&]:text-[#F28B96] [[data-adaptive-dark='1']_&]:hover:bg-[#F28B96]/[0.14] [[data-stage-theme='nocturne']_&]:text-[#F28B96] [[data-stage-theme='nocturne']_&]:hover:bg-[#F28B96]/[0.14] cursor-pointer"
+                  : "text-[#2C2218] hover:bg-[#F3E9D8] cursor-pointer"
             }`}
           >
             <span className="truncate">{item.label}</span>
             {item.shortcut && (
-              <span className="shrink-0 font-mono text-[10px] text-[#8E7858]">
+              <kbd
+                style={{ fontFamily: THEATER_UI_MONO_FONT }}
+                className="shrink-0 rounded-[4px] border border-[#D9C7A5]/65 bg-[#F3E9D6]/65 px-1.5 py-[1px] text-[11px] font-normal leading-tight tabular-nums text-[#8A7557] [[data-stage-theme='nocturne']_&]:border-white/10"
+              >
                 {item.shortcut}
-              </span>
+              </kbd>
             )}
           </button>
         </React.Fragment>
@@ -345,9 +374,10 @@ export const TheaterSessionSearchBar: React.FC<TheaterSessionSearchBarProps> = (
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="theater-subpanel mb-2 rounded-[9px] border border-[#C5A265]/75 bg-[#FAF3E4]/96 px-3 py-2 shadow-[0_6px_18px_rgba(62,45,24,0.12)] select-none"
+      style={{ fontFamily: THEATER_UI_SANS_FONT }}
+      className="theater-subpanel mb-2 rounded-[9px] border border-[#C5A265]/75 bg-[#FAF3E4]/96 px-3 py-2 font-sans antialiased shadow-[0_6px_18px_rgba(62,45,24,0.12)] select-none"
     >
-      <div className="flex items-center gap-2">
+      <div style={{ fontFamily: THEATER_UI_SANS_FONT }} className="flex items-center gap-2">
         <span className="text-[11px] font-medium text-[#7A5E36] shrink-0">✦ 篇内检索</span>
         <input
           ref={inputRef}
@@ -482,7 +512,8 @@ export const TheaterShortcutsHelpModal: React.FC<{
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card theater-subpanel flex max-h-[84vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
+        className="grimoire-floating-card theater-subpanel flex max-h-[84vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7] font-sans antialiased"
       >
         <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <div className="flex items-center gap-2">
@@ -506,8 +537,11 @@ export const TheaterShortcutsHelpModal: React.FC<{
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-          <p className="text-[11.5px] leading-relaxed text-[#6E5A42]">
+        <div
+          style={{ fontFamily: THEATER_UI_SANS_FONT }}
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
+        >
+          <p className="text-[12px] leading-relaxed text-[#6E5A42]">
             正文支持直接鼠标划选文本并呼出浮条（复制 / 引用回应 / 局部改写 / 记入备忘 / 收录世界书 / 朗读），
             也可在正文、选区或左侧角色卡上单击右键打开羊皮纸菜单；单键快捷键仅在阅读态生效，绝不干扰输入与弹窗编辑。
           </p>
@@ -520,15 +554,18 @@ export const TheaterShortcutsHelpModal: React.FC<{
                   gi === 2 ? "md:col-span-2" : ""
                 }`}
               >
-                <div className="text-[12px] font-semibold text-[#7A2A34]">{group.title}</div>
+                <div className="text-[12.5px] font-semibold text-[#7A2A34]">{group.title}</div>
                 <div className="divide-y divide-[#EFE4CF]">
                   {group.items.map((item) => (
                     <div
                       key={item.keys}
-                      className="flex items-center justify-between gap-2 py-1.5 text-[11.5px]"
+                      className="flex items-center justify-between gap-2 py-1.5 text-[12px] leading-snug"
                     >
                       <span className="text-[#453526]">{item.desc}</span>
-                      <kbd className="shrink-0 rounded border border-[#D4C09B] bg-[#F6EFE0] px-1.5 py-0.5 font-mono text-[10px] text-[#5B452B]">
+                      <kbd
+                        style={{ fontFamily: THEATER_UI_MONO_FONT }}
+                        className="shrink-0 rounded border border-[#D4C09B] bg-[#F6EFE0] px-1.5 py-0.5 text-[11px] tabular-nums text-[#5B452B]"
+                      >
                         {item.keys}
                       </kbd>
                     </div>
@@ -622,7 +659,8 @@ export const TheaterChapterJumpModal: React.FC<TheaterChapterJumpModalProps> = (
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card theater-subpanel flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
+        className="grimoire-floating-card theater-subpanel flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7] font-sans antialiased"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <div className="flex items-center gap-2 min-w-0">
@@ -647,7 +685,10 @@ export const TheaterChapterJumpModal: React.FC<TheaterChapterJumpModalProps> = (
         </div>
 
         {/* Direct Page Number Jump & Filter Pills */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5D6B8] bg-[#F7EEDC]/65 px-4 py-2">
+        <div
+          style={{ fontFamily: THEATER_UI_SANS_FONT }}
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5D6B8] bg-[#F7EEDC]/65 px-4 py-2"
+        >
           <div className="flex items-center gap-1.5 text-[11.5px] text-[#5B4735]">
             <span>直达第</span>
             <input
@@ -708,7 +749,11 @@ export const TheaterChapterJumpModal: React.FC<TheaterChapterJumpModalProps> = (
         </div>
 
         {/* Scrollable Full Chapter List */}
-        <div ref={listRef} className="min-h-0 flex-1 divide-y divide-[#ECE0C8] overflow-y-auto px-3 py-1.5">
+        <div
+          ref={listRef}
+          style={{ fontFamily: THEATER_UI_SANS_FONT }}
+          className="min-h-0 flex-1 divide-y divide-[#ECE0C8] overflow-y-auto px-3 py-1.5"
+        >
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-[12px] text-[#846E50]">该筛选条件下暂无章节</div>
           ) : (
@@ -828,7 +873,8 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card theater-subpanel w-full max-w-[440px] overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
+        style={{ fontFamily: THEATER_UI_SANS_FONT }}
+        className="grimoire-floating-card theater-subpanel w-full max-w-[440px] overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7] font-sans antialiased"
       >
         <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <span
@@ -848,7 +894,10 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
           </button>
         </div>
 
-        <div className="space-y-3 p-4 text-[12px] text-[#453526]">
+        <div
+          style={{ fontFamily: THEATER_UI_SANS_FONT }}
+          className="space-y-3 p-4 text-[12.5px] text-[#453526]"
+        >
           <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8] px-3 py-2 font-serif text-[12px] text-[#5B4938] line-clamp-3">
             {target.preview}
           </div>

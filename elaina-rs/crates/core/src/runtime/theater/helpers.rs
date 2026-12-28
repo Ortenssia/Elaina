@@ -3333,6 +3333,9 @@ fn is_private_lore_schedule_text(text: &str) -> bool {
         "展期核查",
         "利息核查",
         "禁止外泄",
+        "密谋",
+        "内幕",
+        "见不得光",
     ];
     if LORE_EXTRA_ZH_PRIVATE_MARKERS
         .iter()
@@ -3341,10 +3344,620 @@ fn is_private_lore_schedule_text(text: &str) -> bool {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
-    const LORE_EXTRA_EN_PRIVATE_MARKERS: &[&str] = &["restricted", "vault", "audit"];
+    const LORE_EXTRA_EN_PRIVATE_MARKERS: &[&str] = &[
+        "restricted",
+        "vault",
+        "audit",
+        "secretly",
+        "covertly",
+        "privately",
+        "clandestine",
+        "illicit",
+    ];
     LORE_EXTRA_EN_PRIVATE_MARKERS
         .iter()
         .any(|m| contains_ascii_word(&lower, m))
+}
+
+fn is_whole_event_privacy_qualifier_clause(clause: &str) -> bool {
+    let trimmed = clause
+        .trim()
+        .trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '（' | '）' | '[' | ']' | '【' | '】' | '「' | '」' | ' ' | '\t'
+            )
+        })
+        .trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const ZH_QUALIFIERS: &[&str] = &[
+        "不公开",
+        "未公开",
+        "不对外公开",
+        "仅限内部",
+        "内部事务",
+        "禁止外泄",
+        "不得外泄",
+        "保密",
+        "严格保密",
+        "高度机密",
+        "绝密",
+        "机密",
+        "私密",
+        "秘密",
+    ];
+    if ZH_QUALIFIERS.iter().any(|q| trimmed == *q) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_QUALIFIERS: &[&str] = &[
+        "private",
+        "private only",
+        "confidential",
+        "strictly confidential",
+        "internal",
+        "internal only",
+        "restricted",
+        "classified",
+        "secret",
+        "not public",
+        "do not disclose",
+    ];
+    EN_QUALIFIERS.iter().any(|q| lower == *q)
+}
+
+fn ends_with_english_month_day(s: &str) -> bool {
+    let tokens: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let len = tokens.len();
+    if len < 2 {
+        return false;
+    }
+    if parse_english_month_name(tokens[len - 2]).is_some()
+        && parse_ordinal_day_token(tokens[len - 1]).is_some()
+    {
+        return true;
+    }
+    // Also handle `September 15-18, 1602`
+    if len >= 3
+        && parse_english_month_name(tokens[len - 3]).is_some()
+        && parse_ordinal_day_token(tokens[len - 2]).is_some()
+        && parse_ordinal_day_token(tokens[len - 1]).is_some()
+    {
+        return true;
+    }
+    false
+}
+
+fn starts_with_four_digit_year(s: &str) -> bool {
+    let trimmed = s.trim_start();
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits == 4
+}
+
+fn split_lore_schedule_clauses(line: &str) -> Vec<(String, Option<char>)> {
+    let mut clauses: Vec<(String, Option<char>)> = Vec::new();
+    let mut buf = String::new();
+    let mut iter = line.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if matches!(ch, '。' | '；' | ';' | '，' | ',') {
+            // Preserve commas inside English `Month Day, YYYY` dates (e.g. `September 15, 1602`).
+            if ch == ',' {
+                let rest = &line[idx + ch.len_utf8()..];
+                if ends_with_english_month_day(&buf) && starts_with_four_digit_year(rest) {
+                    buf.push(ch);
+                    continue;
+                }
+            }
+            let part = buf.trim();
+            if !part.is_empty() {
+                clauses.push((part.to_string(), Some(ch)));
+            }
+            buf.clear();
+        } else {
+            buf.push(ch);
+        }
+    }
+    let tail = buf.trim();
+    if !tail.is_empty() {
+        clauses.push((tail.to_string(), None));
+    }
+    clauses
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoreScheduleLineClassification {
+    audience: crate::domain::stage::WorldAudienceScope,
+    sanitized_text: String,
+    stripped_private_clauses: usize,
+}
+
+fn classify_and_sanitize_lore_schedule_line(
+    line: &str,
+    section_is_private: bool,
+) -> LoreScheduleLineClassification {
+    use crate::domain::stage::WorldAudienceScope;
+
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return LoreScheduleLineClassification {
+            audience: WorldAudienceScope::Restricted,
+            sanitized_text: "[restricted_lore_schedule]".to_string(),
+            stripped_private_clauses: 0,
+        };
+    }
+
+    let clauses = split_lore_schedule_clauses(trimmed);
+    let total_clauses = clauses.len().max(1);
+
+    // Fail-closed: an enclosing private/secret/internal heading or entry title forces Restricted.
+    if section_is_private {
+        return LoreScheduleLineClassification {
+            audience: WorldAudienceScope::Restricted,
+            sanitized_text: "[restricted_lore_schedule]".to_string(),
+            stripped_private_clauses: total_clauses,
+        };
+    }
+
+    // Identify the core schedule clause(s) carrying the date/weekday + event title/subject.
+    let date_idx = clauses
+        .iter()
+        .position(|(c, _)| parse_lore_line_calendar_fact(c).is_some())
+        .unwrap_or(0);
+    let mut core_end_idx = date_idx;
+    if let Some((date_clause, _)) = clauses.get(date_idx) {
+        if normalize_schedule_subject_key(date_clause).is_empty() && date_idx + 1 < clauses.len() {
+            core_end_idx = date_idx + 1;
+        }
+    }
+
+    // Fail-closed: if the core schedule clause(s) themselves carry any private/internal marker,
+    // classify the entire record as Restricted.
+    if clauses[..=core_end_idx]
+        .iter()
+        .any(|(c, _)| is_private_lore_schedule_text(c))
+    {
+        return LoreScheduleLineClassification {
+            audience: WorldAudienceScope::Restricted,
+            sanitized_text: "[restricted_lore_schedule]".to_string(),
+            stripped_private_clauses: total_clauses,
+        };
+    }
+
+    // Inspect trailing clauses after the core schedule fact:
+    // - A bare whole-event visibility qualifier (e.g. `，不公开`, `，禁止外泄`) marks the whole event Restricted.
+    // - Any trailing clause with a private marker (e.g. `，亦有商贩借机暗中交易`) drops that clause
+    //   and all subsequent clauses elaborating on the secret, leaving only the public schedule clauses.
+    let mut keep_until = clauses.len();
+    for idx in (core_end_idx + 1)..clauses.len() {
+        let clause = &clauses[idx].0;
+        if is_whole_event_privacy_qualifier_clause(clause) {
+            return LoreScheduleLineClassification {
+                audience: WorldAudienceScope::Restricted,
+                sanitized_text: "[restricted_lore_schedule]".to_string(),
+                stripped_private_clauses: total_clauses,
+            };
+        }
+        if is_private_lore_schedule_text(clause) {
+            keep_until = idx;
+            break;
+        }
+    }
+
+    let stripped_private_clauses = clauses.len().saturating_sub(keep_until);
+    let mut sanitized = String::new();
+    for (idx, (clause, _delim)) in clauses[..keep_until].iter().enumerate() {
+        if idx > 0 {
+            if let Some(prev_delim) = clauses[idx - 1].1 {
+                sanitized.push(prev_delim);
+                if matches!(prev_delim, ',' | ';') {
+                    sanitized.push(' ');
+                }
+            } else {
+                sanitized.push('，');
+            }
+        }
+        sanitized.push_str(clause.trim());
+    }
+
+    let sanitized = sanitized.trim().to_string();
+    if sanitized.is_empty() || is_private_lore_schedule_text(&sanitized) {
+        return LoreScheduleLineClassification {
+            audience: WorldAudienceScope::Restricted,
+            sanitized_text: "[restricted_lore_schedule]".to_string(),
+            stripped_private_clauses: total_clauses,
+        };
+    }
+
+    LoreScheduleLineClassification {
+        audience: WorldAudienceScope::Public,
+        sanitized_text: sanitized,
+        stripped_private_clauses,
+    }
+}
+
+fn strip_ascii_word_prefix<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    if s.len() < word.len() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if !bytes[..word.len()].eq_ignore_ascii_case(word.as_bytes()) {
+        return None;
+    }
+    if bytes.len() > word.len() && bytes[word.len()].is_ascii_alphanumeric() {
+        return None;
+    }
+    Some(&s[word.len()..])
+}
+
+fn strip_leading_cn_or_ascii_num(s: &str, allow_zheng: bool) -> Option<(u8, &str)> {
+    let ascii_len = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if ascii_len > 0 {
+        let val = s[..ascii_len].parse::<u8>().ok()?;
+        return Some((val, &s[ascii_len..]));
+    }
+    let cn_len: usize = s
+        .chars()
+        .take_while(|c| {
+            matches!(
+                c,
+                '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
+            ) || (allow_zheng && *c == '正')
+        })
+        .map(char::len_utf8)
+        .sum();
+    if cn_len > 0 {
+        let val = parse_simple_cn_u8(&s[..cn_len])?;
+        return Some((val, &s[cn_len..]));
+    }
+    None
+}
+
+fn strip_leading_date_or_weekday_token(s: &str, saw_schedule_cue: bool) -> Option<(&str, bool)> {
+    let trimmed = s.trim_start_matches(|c: char| {
+        matches!(
+            c,
+            ' ' | '\t'
+                | '：'
+                | ':'
+                | '-'
+                | '–'
+                | '—'
+                | '~'
+                | '～'
+                | '，'
+                | ','
+                | '、'
+                | '。'
+                | '.'
+                | '；'
+                | ';'
+                | '·'
+                | '•'
+                | '|'
+        )
+    });
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. Chinese weekday with optional leading `每` (`每周日`, `每星期一`, `每礼拜天`, `周日`, ...)
+    const ZH_WEEKDAY_TOKENS: &[&str] = &[
+        "每星期日", "每星期天", "每星期一", "每星期二", "每星期三", "每星期四", "每星期五",
+        "每星期六", "每周日", "每周天", "每周一", "每周二", "每周三", "每周四", "每周五",
+        "每周六", "每礼拜日", "每礼拜天", "每礼拜一", "每礼拜二", "每礼拜三", "每礼拜四",
+        "每礼拜五", "每礼拜六", "星期日", "星期天", "星期一", "星期二", "星期三", "星期四",
+        "星期五", "星期六", "周日", "周天", "周一", "周二", "周三", "周四", "周五", "周六",
+        "礼拜日", "礼拜天", "礼拜一", "礼拜二", "礼拜三", "礼拜四", "礼拜五", "礼拜六",
+    ];
+    for tok in ZH_WEEKDAY_TOKENS {
+        if let Some(rest) = trimmed.strip_prefix(tok) {
+            return Some((rest, true));
+        }
+    }
+
+    // 2. Chinese recurrence/temporal cue prefixes (`每年`, `每月`, `每逢`, `逢`, `定于`, `将于`)
+    for cue in [
+        "每年的", "每年", "每月的", "每月", "每周的", "每周", "每逢", "逢", "定于", "将于",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(cue) {
+            return Some((rest, true));
+        }
+    }
+
+    // 3. ASCII `YYYY[-/.]MM[-/.]DD` (+ optional range `~YYYY-MM-DD` / `-MM-DD` / `-DD`)
+    {
+        let bytes = trimmed.as_bytes();
+        let y_len = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+        if y_len == 4 && y_len < bytes.len() && matches!(bytes[y_len], b'-' | b'/' | b'.') {
+            let sep = bytes[y_len];
+            let m_start = y_len + 1;
+            let m_len = bytes[m_start..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            let m_end = m_start + m_len;
+            if (1..=2).contains(&m_len) && m_end < bytes.len() && bytes[m_end] == sep {
+                let d_start = m_end + 1;
+                let d_len = bytes[d_start..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let d_end = d_start + d_len;
+                if (1..=2).contains(&d_len) {
+                    if let (Ok(m), Ok(d)) = (
+                        trimmed[m_start..m_end].parse::<u8>(),
+                        trimmed[d_start..d_end].parse::<u8>(),
+                    ) {
+                        if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                            let mut rest = &trimmed[d_end..];
+                            if let Some((_, after_end)) = parse_ascii_date_range_tail(rest, m, d) {
+                                rest = after_end;
+                            }
+                            return Some((rest, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Chinese `[YYYY年]M月D[日|号]` (+ optional range `-18日` / `至18日` / `～9月18日` / `-10月2日`)
+    {
+        let mut cursor = trimmed;
+        let y_len = cursor.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=4).contains(&y_len) {
+            if let Some(after_y) = cursor[y_len..].strip_prefix('年') {
+                cursor = after_y.trim_start();
+            }
+        }
+        if let Some((m, after_m_num)) = strip_leading_cn_or_ascii_num(cursor, true) {
+            if (1..=12).contains(&m) {
+                if let Some(after_yue) = after_m_num.strip_prefix('月') {
+                    let after_yue = after_yue.trim_start();
+                    if let Some((d, after_d)) = strip_leading_cn_or_ascii_num(after_yue, false) {
+                        if (1..=31).contains(&d) {
+                            let (had_unit, after_unit) =
+                                if let Some(r) = after_d.strip_prefix(['日', '号']) {
+                                    (true, r)
+                                } else {
+                                    (false, after_d)
+                                };
+                            if let Some((_, after_range)) =
+                                parse_cn_month_day_range_tail(after_unit, m, d, !had_unit)
+                            {
+                                return Some((after_range, true));
+                            }
+                            if had_unit {
+                                return Some((after_unit, true));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Chinese monthly day `初?D[日|号]` (+ optional range `-18日`)
+    {
+        let cursor = trimmed.strip_prefix('初').unwrap_or(trimmed);
+        if let Some((d, after_d)) = strip_leading_cn_or_ascii_num(cursor, false) {
+            if (1..=31).contains(&d) {
+                let (had_unit, after_unit) = if let Some(r) = after_d.strip_prefix(['日', '号']) {
+                    (true, r)
+                } else {
+                    (false, after_d)
+                };
+                if let Some((_, after_range)) =
+                    parse_cn_day_only_range_tail(after_unit, d, !had_unit)
+                {
+                    return Some((after_range, true));
+                }
+                if had_unit {
+                    return Some((after_unit, true));
+                }
+            }
+        }
+    }
+
+    // 6. English recurrence cues (`every`, `each`, `monthly`, `weekly`, `annually`, `yearly`)
+    for cue in [
+        "annually", "yearly", "monthly", "weekly", "every", "each",
+    ] {
+        if let Some(rest) = strip_ascii_word_prefix(trimmed, cue) {
+            return Some((rest, true));
+        }
+    }
+    if saw_schedule_cue {
+        for cue in ["month", "on", "the", "day", "of"] {
+            if let Some(rest) = strip_ascii_word_prefix(trimmed, cue) {
+                return Some((rest, true));
+            }
+        }
+    }
+
+    // 7. English weekday (`Sunday`..`Saturday`, plus short `Sun`..`Sat` after a cue)
+    const EN_FULL_WEEKDAYS: &[&str] = &[
+        "sundays",
+        "sunday",
+        "mondays",
+        "monday",
+        "tuesdays",
+        "tuesday",
+        "wednesdays",
+        "wednesday",
+        "thursdays",
+        "thursday",
+        "fridays",
+        "friday",
+        "saturdays",
+        "saturday",
+    ];
+    for wd in EN_FULL_WEEKDAYS {
+        if let Some(rest) = strip_ascii_word_prefix(trimmed, wd) {
+            return Some((rest, true));
+        }
+    }
+    if saw_schedule_cue {
+        for wd in ["sun", "mon", "tues", "tue", "wed", "thurs", "thur", "thu", "fri", "sat"] {
+            if let Some(rest) = strip_ascii_word_prefix(trimmed, wd) {
+                return Some((rest, true));
+            }
+        }
+    }
+
+    // 8. English `Month Day([range])(, YYYY)?` or `Ordinal([range]) (of Month | Month | of every month)`
+    let spans = ascii_word_spans(trimmed);
+    if !spans.is_empty() && spans[0].0 == 0 {
+        if let Some(m) = parse_english_month_name(spans[0].2) {
+            if let Some(sp1) = spans.get(1) {
+                let gap01 = &trimmed[spans[0].1..sp1.0];
+                if gap01.chars().all(|c| c.is_whitespace() || c == '.') {
+                    if let Some(d) = parse_ordinal_day_token(sp1.2) {
+                        let mut end_idx = 1usize;
+                        if let Some((_em, _ed, r_idx)) =
+                            parse_english_range_after_day(trimmed, &spans, 1, m, d)
+                        {
+                            end_idx = r_idx;
+                        }
+                        if let Some(yr_sp) = spans.get(end_idx + 1) {
+                            let gap_y = &trimmed[spans[end_idx].1..yr_sp.0];
+                            if yr_sp.2.len() == 4
+                                && yr_sp.2.bytes().all(|b| b.is_ascii_digit())
+                                && gap_y.chars().all(|c| c.is_whitespace() || c == ',')
+                            {
+                                end_idx += 1;
+                            }
+                        }
+                        return Some((&trimmed[spans[end_idx].1..], true));
+                    }
+                }
+            }
+        }
+        if let Some(d) = parse_ordinal_day_token(spans[0].2) {
+            let mut end_idx = 0usize;
+            if let Some((_ed, r_idx)) = parse_english_day_only_range_after(trimmed, &spans, 0, d) {
+                end_idx = r_idx;
+            }
+            if let Some(next_sp) = spans.get(end_idx + 1) {
+                if next_sp.2.eq_ignore_ascii_case("of") {
+                    if let Some(after_of) = spans.get(end_idx + 2) {
+                        if parse_english_month_name(after_of.2).is_some() {
+                            let mut final_idx = end_idx + 2;
+                            if let Some(yr_sp) = spans.get(final_idx + 1) {
+                                if yr_sp.2.len() == 4 && yr_sp.2.bytes().all(|b| b.is_ascii_digit())
+                                {
+                                    final_idx += 1;
+                                }
+                            }
+                            return Some((&trimmed[spans[final_idx].1..], true));
+                        }
+                        if (after_of.2.eq_ignore_ascii_case("every")
+                            || after_of.2.eq_ignore_ascii_case("each"))
+                            && spans
+                                .get(end_idx + 3)
+                                .is_some_and(|sp| sp.2.eq_ignore_ascii_case("month"))
+                        {
+                            return Some((&trimmed[spans[end_idx + 3].1..], true));
+                        }
+                    }
+                } else if parse_english_month_name(next_sp.2).is_some() {
+                    let mut final_idx = end_idx + 1;
+                    if let Some(yr_sp) = spans.get(final_idx + 1) {
+                        if yr_sp.2.len() == 4 && yr_sp.2.bytes().all(|b| b.is_ascii_digit()) {
+                            final_idx += 1;
+                        }
+                    }
+                    return Some((&trimmed[spans[final_idx].1..], true));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn normalize_schedule_subject_key(sanitized_text: &str) -> String {
+    let mut cursor = sanitized_text.trim();
+    let mut stripped_any_temporal = false;
+    for _ in 0..8 {
+        if let Some((rest, matched)) =
+            strip_leading_date_or_weekday_token(cursor, stripped_any_temporal)
+        {
+            if rest.len() == cursor.len() {
+                break;
+            }
+            cursor = rest;
+            stripped_any_temporal |= matched;
+        } else {
+            break;
+        }
+    }
+
+    cursor = cursor.trim_start_matches(|c: char| {
+        matches!(
+            c,
+            ' ' | '\t'
+                | '：'
+                | ':'
+                | '-'
+                | '–'
+                | '—'
+                | '~'
+                | '～'
+                | '，'
+                | ','
+                | '、'
+                | '。'
+                | '.'
+                | '；'
+                | ';'
+                | '·'
+                | '•'
+                | '|'
+        )
+    });
+    if stripped_any_temporal {
+        if let Some(rest) = cursor.strip_prefix('的') {
+            if !rest.trim().is_empty() {
+                cursor = rest.trim_start();
+            }
+        }
+        const ZH_GENERIC_SCHEDULE_VERBS: &[&str] = &[
+            "举行", "举办", "实施", "进行", "开展", "召开", "开启", "开始", "施行", "实行", "例行",
+        ];
+        for verb in ZH_GENERIC_SCHEDULE_VERBS {
+            if let Some(rest) = cursor.strip_prefix(verb) {
+                if !rest.trim().is_empty() {
+                    cursor = rest.trim_start();
+                    break;
+                }
+            }
+        }
+        const EN_GENERIC_SCHEDULE_VERBS: &[&str] = &[
+            "holds", "hold", "held", "hosts", "host", "conducts", "conduct", "enforces", "enforce",
+            "runs", "run",
+        ];
+        for verb in EN_GENERIC_SCHEDULE_VERBS {
+            if let Some(rest) = strip_ascii_word_prefix(cursor, verb) {
+                if !rest.trim().is_empty() {
+                    cursor = rest.trim_start();
+                    break;
+                }
+            }
+        }
+    }
+
+    cursor
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(48)
+        .collect()
 }
 
 fn has_explicit_public_event_marker(
@@ -3748,8 +4361,304 @@ fn parse_ordinal_day_token(tok: &str) -> Option<u8> {
         .filter(|d| (1..=31).contains(d))
 }
 
-fn parse_lore_specific_date(text: &str) -> Option<(i32, u8, u8)> {
-    // 1. ASCII `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`
+fn ascii_word_spans(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            out.push((start, i, &text[start..i]));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_cn_or_ascii_range_gap(gap: &str) -> bool {
+    let trimmed = gap.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '–' | '—' | '~' | '～' | ' '))
+        && trimmed
+            .chars()
+            .any(|c| matches!(c, '-' | '–' | '—' | '~' | '～'))
+}
+
+fn is_valid_day_boundary_after_cn_num(rest: &str) -> bool {
+    match rest.chars().next() {
+        None => true,
+        Some(c) => matches!(
+            c,
+            ' ' | '\t'
+                | '：'
+                | ':'
+                | '，'
+                | ','
+                | '。'
+                | '；'
+                | ';'
+                | '）'
+                | ')'
+                | '】'
+                | ']'
+                | '」'
+                | '、'
+        ),
+    }
+}
+
+fn parse_cn_month_day_range_tail<'a>(
+    rest_after_start: &'a str,
+    start_month: u8,
+    start_day: u8,
+    require_unit: bool,
+) -> Option<((u8, u8), &'a str)> {
+    let trimmed = rest_after_start.trim_start();
+    let after_conn = trimmed
+        .strip_prefix(['-', '–', '—', '~', '～', '至', '到'])?
+        .trim_start();
+    // Strip optional repeated `YYYY年` on the right-hand side (`1602年9月15日-1602年9月18日`).
+    let mut rhs = after_conn;
+    let y_len = rhs.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=4).contains(&y_len) {
+        if let Some(after_y) = rhs[y_len..].strip_prefix('年') {
+            rhs = after_y.trim_start();
+        }
+    }
+
+    // 1. Cross-month or explicit month on RHS: `9月18日` / `10月2日`
+    if let Some((end_m, after_m)) = strip_leading_cn_or_ascii_num(rhs, true) {
+        if (1..=12).contains(&end_m) {
+            if let Some(after_yue) = after_m.strip_prefix('月') {
+                let after_yue = after_yue.trim_start();
+                if let Some((end_d, after_d)) = strip_leading_cn_or_ascii_num(after_yue, false) {
+                    if (1..=31).contains(&end_d) && (end_m != start_month || end_d >= start_day) {
+                        if let Some(after_unit) = after_d.strip_prefix(['日', '号']) {
+                            return Some(((end_m, end_d), after_unit));
+                        }
+                        if !require_unit && is_valid_day_boundary_after_cn_num(after_d) {
+                            return Some(((end_m, end_d), after_d));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Same-month day on RHS: `18日` / `18号`
+    if let Some((end_d, after_d)) = strip_leading_cn_or_ascii_num(rhs, false) {
+        if (1..=31).contains(&end_d) && end_d >= start_day {
+            if let Some(after_unit) = after_d.strip_prefix(['日', '号']) {
+                return Some(((start_month, end_d), after_unit));
+            }
+            if !require_unit && is_valid_day_boundary_after_cn_num(after_d) {
+                return Some(((start_month, end_d), after_d));
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_cn_day_only_range_tail<'a>(
+    rest_after_start: &'a str,
+    start_day: u8,
+    require_unit: bool,
+) -> Option<(u8, &'a str)> {
+    let trimmed = rest_after_start.trim_start();
+    let rhs = trimmed
+        .strip_prefix(['-', '–', '—', '~', '～', '至', '到'])?
+        .trim_start();
+    let (end_d, after_d) = strip_leading_cn_or_ascii_num(rhs, false)?;
+    if !(1..=31).contains(&end_d) || end_d < start_day {
+        return None;
+    }
+    if let Some(after_unit) = after_d.strip_prefix(['日', '号']) {
+        return Some((end_d, after_unit));
+    }
+    if !require_unit && is_valid_day_boundary_after_cn_num(after_d) {
+        return Some((end_d, after_d));
+    }
+    None
+}
+
+fn parse_ascii_date_range_tail<'a>(
+    rest_after_start: &'a str,
+    start_month: u8,
+    start_day: u8,
+) -> Option<((u8, u8), &'a str)> {
+    let trimmed = rest_after_start.trim_start();
+    let rhs = if let Some(r) = trimmed.strip_prefix(['~', '～', '–', '—', '-', '至', '到']) {
+        r.trim_start()
+    } else if let Some(r) = strip_ascii_word_prefix(trimmed, "to") {
+        r.trim_start()
+    } else {
+        return None;
+    };
+
+    let bytes = rhs.as_bytes();
+    let first_len = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if first_len == 0 {
+        return None;
+    }
+
+    // 1. `YYYY[-/.]MM[-/.]DD`
+    if first_len == 4 && first_len < bytes.len() && matches!(bytes[first_len], b'-' | b'/' | b'.') {
+        let sep = bytes[first_len];
+        let m_start = first_len + 1;
+        let m_len = bytes[m_start..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let m_end = m_start + m_len;
+        if (1..=2).contains(&m_len) && m_end < bytes.len() && bytes[m_end] == sep {
+            let d_start = m_end + 1;
+            let d_len = bytes[d_start..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            let d_end = d_start + d_len;
+            if (1..=2).contains(&d_len) {
+                if let (Ok(em), Ok(ed)) = (
+                    rhs[m_start..m_end].parse::<u8>(),
+                    rhs[d_start..d_end].parse::<u8>(),
+                ) {
+                    if (1..=12).contains(&em)
+                        && (1..=31).contains(&ed)
+                        && (em != start_month || ed >= start_day)
+                    {
+                        return Some(((em, ed), &rhs[d_end..]));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. `MM[-/.]DD`
+    if (1..=2).contains(&first_len)
+        && first_len < bytes.len()
+        && matches!(bytes[first_len], b'-' | b'/' | b'.')
+    {
+        let sep = bytes[first_len];
+        let d_start = first_len + 1;
+        let d_len = bytes[d_start..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let d_end = d_start + d_len;
+        if (1..=2).contains(&d_len) && (d_end == bytes.len() || bytes[d_end] != sep) {
+            if let (Ok(em), Ok(ed)) = (
+                rhs[..first_len].parse::<u8>(),
+                rhs[d_start..d_end].parse::<u8>(),
+            ) {
+                if (1..=12).contains(&em)
+                    && (1..=31).contains(&ed)
+                    && (em != start_month || ed >= start_day)
+                {
+                    return Some(((em, ed), &rhs[d_end..]));
+                }
+            }
+        }
+    }
+
+    // 3. Bare `DD` (same month)
+    if (1..=2).contains(&first_len) {
+        let after_d = &rhs[first_len..];
+        let boundary_ok = match after_d.chars().next() {
+            None => true,
+            Some(c) => {
+                !c.is_ascii_alphanumeric() && !matches!(c, ':' | '-' | '/' | '.' | '年' | '月')
+            }
+        };
+        if boundary_ok {
+            if let Ok(ed) = rhs[..first_len].parse::<u8>() {
+                if (1..=31).contains(&ed) && ed >= start_day {
+                    return Some(((start_month, ed), after_d));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_english_range_after_day(
+    text: &str,
+    spans: &[(usize, usize, &str)],
+    day_span_idx: usize,
+    start_month: u8,
+    start_day: u8,
+) -> Option<(u8, u8, usize)> {
+    let next_sp = spans.get(day_span_idx + 1)?;
+    let gap = &text[spans[day_span_idx].1..next_sp.0];
+    let rhs_idx = if is_cn_or_ascii_range_gap(gap) {
+        day_span_idx + 1
+    } else if gap.chars().all(char::is_whitespace)
+        && (next_sp.2.eq_ignore_ascii_case("to")
+            || next_sp.2.eq_ignore_ascii_case("through")
+            || next_sp.2.eq_ignore_ascii_case("thru"))
+    {
+        day_span_idx + 2
+    } else {
+        return None;
+    };
+
+    let rhs_sp = spans.get(rhs_idx)?;
+    if let Some(em) = parse_english_month_name(rhs_sp.2) {
+        let day2_sp = spans.get(rhs_idx + 1)?;
+        let gap2 = &text[rhs_sp.1..day2_sp.0];
+        if gap2.chars().all(|c| c.is_whitespace() || c == '.') {
+            let ed = parse_ordinal_day_token(day2_sp.2)?;
+            if em != start_month || ed >= start_day {
+                return Some((em, ed, rhs_idx + 1));
+            }
+        }
+        return None;
+    }
+
+    let ed = parse_ordinal_day_token(rhs_sp.2)?;
+    if ed >= start_day {
+        return Some((start_month, ed, rhs_idx));
+    }
+    None
+}
+
+fn parse_english_day_only_range_after(
+    text: &str,
+    spans: &[(usize, usize, &str)],
+    day_span_idx: usize,
+    start_day: u8,
+) -> Option<(u8, usize)> {
+    let next_sp = spans.get(day_span_idx + 1)?;
+    let gap = &text[spans[day_span_idx].1..next_sp.0];
+    let rhs_idx = if is_cn_or_ascii_range_gap(gap) {
+        day_span_idx + 1
+    } else if gap.chars().all(char::is_whitespace)
+        && (next_sp.2.eq_ignore_ascii_case("to")
+            || next_sp.2.eq_ignore_ascii_case("through")
+            || next_sp.2.eq_ignore_ascii_case("thru"))
+    {
+        day_span_idx + 2
+    } else {
+        return None;
+    };
+    let rhs_sp = spans.get(rhs_idx)?;
+    let ed = parse_ordinal_day_token(rhs_sp.2)?;
+    if ed >= start_day {
+        Some((ed, rhs_idx))
+    } else {
+        None
+    }
+}
+
+fn parse_lore_specific_date(text: &str) -> Option<(i32, u8, u8, Option<u8>, Option<u8>)> {
+    // 1. ASCII `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD` (+ optional range `~YYYY-MM-DD` / `-MM-DD` / `-DD`)
     let bytes = text.as_bytes();
     for i in 0..bytes.len() {
         if i + 8 > bytes.len() {
@@ -3791,12 +4700,17 @@ fn parse_lore_specific_date(text: &str) -> Option<(i32, u8, u8)> {
             text[d_start..d_end].parse::<u8>(),
         ) {
             if (1..=12).contains(&m) && (1..=31).contains(&d) {
-                return Some((y, m, d));
+                let (end_month, end_day) =
+                    match parse_ascii_date_range_tail(&text[d_end..], m, d) {
+                        Some(((em, ed), _)) => (Some(em), Some(ed)),
+                        None => (None, None),
+                    };
+                return Some((y, m, d, end_month, end_day));
             }
         }
     }
 
-    // 2. Chinese `YYYY年M月D日` / `YYYY年M月D号`
+    // 2. Chinese `YYYY年M月D日` / `YYYY年M月D号` (+ optional multi-day range)
     for (y_pos, _) in text.match_indices('年') {
         let before_y = &text[..y_pos];
         let y_digits: String = before_y
@@ -3822,40 +4736,85 @@ fn parse_lore_specific_date(text: &str) -> Option<(i32, u8, u8)> {
             .take_while(|c| c.is_ascii_digit())
             .collect();
         let rest_after_d = &after_m_trim[d_digits.len()..];
-        let has_day_unit = rest_after_d.starts_with('日')
-            || rest_after_d.starts_with('号')
-            || rest_after_d.starts_with(['-', '–', '—', '~', '～', '至']);
-        if !has_day_unit {
-            continue;
-        }
-        if let (Ok(y), Ok(m), Ok(d)) = (
+        let (Ok(y), Ok(m), Ok(d)) = (
             y_digits.parse::<i32>(),
             m_str.parse::<u8>(),
             d_digits.parse::<u8>(),
-        ) {
-            if (1..=12).contains(&m) && (1..=31).contains(&d) {
-                return Some((y, m, d));
-            }
+        ) else {
+            continue;
+        };
+        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+            continue;
+        }
+        if let Some(after_unit) = rest_after_d.strip_prefix(['日', '号']) {
+            let (end_month, end_day) = match parse_cn_month_day_range_tail(after_unit, m, d, false)
+            {
+                Some(((em, ed), _)) => (Some(em), Some(ed)),
+                None => (None, None),
+            };
+            return Some((y, m, d, end_month, end_day));
+        }
+        if let Some(((em, ed), _)) = parse_cn_month_day_range_tail(rest_after_d, m, d, true) {
+            return Some((y, m, d, Some(em), Some(ed)));
         }
     }
 
-    // 3. English `September 15, 1602` / `15 September 1602`
-    let tokens: Vec<&str> = text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
-    for w in tokens.windows(3) {
-        if let (Some(m), Some(d)) = (parse_english_month_name(w[0]), parse_ordinal_day_token(w[1])) {
-            if w[2].len() == 4 && w[2].bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(y) = w[2].parse::<i32>() {
-                    return Some((y, m, d));
+    // 3. English `September 15, 1602` / `September 15-18, 1602` / `15 September 1602`
+    let spans = ascii_word_spans(text);
+    for i in 0..spans.len() {
+        if let Some(m) = parse_english_month_name(spans[i].2) {
+            if let Some(day_sp) = spans.get(i + 1) {
+                let gap_md = &text[spans[i].1..day_sp.0];
+                if gap_md.chars().all(|c| c.is_whitespace() || c == '.') {
+                    if let Some(d) = parse_ordinal_day_token(day_sp.2) {
+                        let (end_month, end_day, last_idx) =
+                            match parse_english_range_after_day(text, &spans, i + 1, m, d) {
+                                Some((em, ed, r_idx)) => (Some(em), Some(ed), r_idx),
+                                None => (None, None, i + 1),
+                            };
+                        if let Some(yr_sp) = spans.get(last_idx + 1) {
+                            let gap_y = &text[spans[last_idx].1..yr_sp.0];
+                            if yr_sp.2.len() == 4
+                                && yr_sp.2.bytes().all(|b| b.is_ascii_digit())
+                                && gap_y.chars().all(|c| c.is_whitespace() || c == ',')
+                            {
+                                if let Ok(y) = yr_sp.2.parse::<i32>() {
+                                    return Some((y, m, d, end_month, end_day));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        if let (Some(d), Some(m)) = (parse_ordinal_day_token(w[0]), parse_english_month_name(w[1])) {
-            if w[2].len() == 4 && w[2].bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(y) = w[2].parse::<i32>() {
-                    return Some((y, m, d));
+        if let Some(d) = parse_ordinal_day_token(spans[i].2) {
+            let (end_day_opt, last_day_idx) =
+                match parse_english_day_only_range_after(text, &spans, i, d) {
+                    Some((ed, r_idx)) => (Some(ed), r_idx),
+                    None => (None, i),
+                };
+            let month_idx = if spans
+                .get(last_day_idx + 1)
+                .is_some_and(|sp| sp.2.eq_ignore_ascii_case("of"))
+            {
+                last_day_idx + 2
+            } else {
+                last_day_idx + 1
+            };
+            if let Some(m_sp) = spans.get(month_idx) {
+                if let Some(m) = parse_english_month_name(m_sp.2) {
+                    if let Some(yr_sp) = spans.get(month_idx + 1) {
+                        let gap_y = &text[m_sp.1..yr_sp.0];
+                        if yr_sp.2.len() == 4
+                            && yr_sp.2.bytes().all(|b| b.is_ascii_digit())
+                            && gap_y.chars().all(|c| c.is_whitespace() || c == ',')
+                        {
+                            if let Ok(y) = yr_sp.2.parse::<i32>() {
+                                let end_month = end_day_opt.map(|_| m);
+                                return Some((y, m, d, end_month, end_day_opt));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3864,8 +4823,8 @@ fn parse_lore_specific_date(text: &str) -> Option<(i32, u8, u8)> {
     None
 }
 
-fn parse_lore_annual_date(text: &str) -> Option<(u8, u8)> {
-    // 1. Scan EVERY occurrence of Chinese `M月D日` / `M月D号` / `M月D-D2日` / `九月十五日`
+fn parse_lore_annual_date(text: &str) -> Option<(u8, u8, Option<u8>, Option<u8>)> {
+    // 1. Scan EVERY occurrence of Chinese `M月D日` / `M月D号` / `M月D-D2日` / `M月D日-M2月D2日` / `九月十五日`
     for (m_pos, _) in text.match_indices('月') {
         let before_m = &text[..m_pos];
         let m_ascii: String = before_m
@@ -3917,45 +4876,54 @@ fn parse_lore_annual_date(text: &str) -> Option<(u8, u8)> {
         let Some(d) = day_opt else {
             continue;
         };
-        // Require explicit day marker (`日`/`号`) directly or after a day range (`-18日`, `～18日`, `至18日`).
-        let direct_day_unit = rest_after_d.starts_with('日') || rest_after_d.starts_with('号');
-        let range_day_unit = rest_after_d
-            .strip_prefix(['-', '–', '—', '~', '～', '至', '到'])
-            .is_some_and(|after_dash| {
-                let end_d = after_dash.trim_start();
-                let end_digits_len = end_d.bytes().take_while(|b| b.is_ascii_digit()).count();
-                end_digits_len > 0
-                    && (end_d[end_digits_len..].starts_with('日')
-                        || end_d[end_digits_len..].starts_with('号'))
-            });
-        if direct_day_unit || range_day_unit {
-            return Some((m, d));
+        // Direct `日`/`号` + optional multi-day range (`-18日`, `至18日`, `～9月18日`, `-10月2日`).
+        if let Some(after_unit) = rest_after_d.strip_prefix(['日', '号']) {
+            let (end_month, end_day) = match parse_cn_month_day_range_tail(after_unit, m, d, false)
+            {
+                Some(((em, ed), _)) => (Some(em), Some(ed)),
+                None => (None, None),
+            };
+            return Some((m, d, end_month, end_day));
+        }
+        // Range without unit on start day (`9月15-18日`, `9月15～18日`, `9月28-10月2日`).
+        if let Some(((em, ed), _)) = parse_cn_month_day_range_tail(rest_after_d, m, d, true) {
+            return Some((m, d, Some(em), Some(ed)));
         }
     }
 
-    // 2. English `September 15`, `Sep 15-18`, `15th of September`, `15 September`
-    let tokens: Vec<&str> = text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
-    for i in 0..tokens.len() {
-        if let Some(m) = parse_english_month_name(tokens[i]) {
-            if let Some(next_tok) = tokens.get(i + 1) {
-                if let Some(d) = parse_ordinal_day_token(next_tok) {
-                    return Some((m, d));
+    // 2. English `September 15`, `September 15-18`, `September 28 - October 2`, `15th of September`, `15-18 September`
+    let spans = ascii_word_spans(text);
+    for i in 0..spans.len() {
+        if let Some(m) = parse_english_month_name(spans[i].2) {
+            if let Some(next_sp) = spans.get(i + 1) {
+                let gap = &text[spans[i].1..next_sp.0];
+                if gap.chars().all(|c| c.is_whitespace() || c == '.') {
+                    if let Some(d) = parse_ordinal_day_token(next_sp.2) {
+                        let (end_month, end_day) =
+                            match parse_english_range_after_day(text, &spans, i + 1, m, d) {
+                                Some((em, ed, _)) => (Some(em), Some(ed)),
+                                None => (None, None),
+                            };
+                        return Some((m, d, end_month, end_day));
+                    }
                 }
             }
         }
-        if let Some(d) = parse_ordinal_day_token(tokens[i]) {
-            if let Some(next_tok) = tokens.get(i + 1) {
-                if next_tok.eq_ignore_ascii_case("of") {
-                    if let Some(month_tok) = tokens.get(i + 2) {
-                        if let Some(m) = parse_english_month_name(month_tok) {
-                            return Some((m, d));
+        if let Some(d) = parse_ordinal_day_token(spans[i].2) {
+            let (end_day_opt, last_day_idx) =
+                match parse_english_day_only_range_after(text, &spans, i, d) {
+                    Some((ed, r_idx)) => (Some(ed), r_idx),
+                    None => (None, i),
+                };
+            if let Some(next_sp) = spans.get(last_day_idx + 1) {
+                if next_sp.2.eq_ignore_ascii_case("of") {
+                    if let Some(month_sp) = spans.get(last_day_idx + 2) {
+                        if let Some(m) = parse_english_month_name(month_sp.2) {
+                            return Some((m, d, end_day_opt.map(|_| m), end_day_opt));
                         }
                     }
-                } else if let Some(m) = parse_english_month_name(next_tok) {
-                    return Some((m, d));
+                } else if let Some(m) = parse_english_month_name(next_sp.2) {
+                    return Some((m, d, end_day_opt.map(|_| m), end_day_opt));
                 }
             }
         }
@@ -3964,8 +4932,8 @@ fn parse_lore_annual_date(text: &str) -> Option<(u8, u8)> {
     None
 }
 
-fn parse_lore_monthly_day(text: &str) -> Option<u8> {
-    // 1. Chinese `每月15日` / `每月15号` / `每月十五日` / `每逢15日` / `逢15日`
+fn parse_lore_monthly_day(text: &str) -> Option<(u8, Option<u8>)> {
+    // 1. Chinese `每月15日` / `每月15-18日` / `每月15日-18日` / `每月十五日` / `每逢15日` / `逢15日`
     for prefix in ["每月", "每逢", "逢"] {
         for (pos, _) in text.match_indices(prefix) {
             let after = text[pos + prefix.len()..].trim_start();
@@ -3990,42 +4958,48 @@ fn parse_lore_monthly_day(text: &str) -> Option<u8> {
             let Some(d) = day_opt else {
                 continue;
             };
-            let has_day_unit = rest.starts_with('日')
-                || rest.starts_with('号')
-                || rest
-                    .strip_prefix(['-', '–', '—', '~', '～', '至', '、'])
-                    .is_some_and(|after_sep| {
-                        let tail = after_sep.trim_start();
-                        let n = tail.bytes().take_while(|b| b.is_ascii_digit()).count();
-                        n > 0 && (tail[n..].starts_with('日') || tail[n..].starts_with('号'))
-                    });
-            if has_day_unit {
-                return Some(d);
+            if let Some(after_unit) = rest.strip_prefix(['日', '号']) {
+                let end_day = parse_cn_day_only_range_tail(after_unit, d, false).map(|(ed, _)| ed);
+                return Some((d, end_day));
+            }
+            if let Some((ed, _)) = parse_cn_day_only_range_tail(rest, d, true) {
+                return Some((d, Some(ed)));
+            }
+            // Enumeration separator `、` (e.g. `每月1、15日`) is NOT a contiguous range.
+            if let Some(after_enum) = rest.strip_prefix('、') {
+                let tail = after_enum.trim_start();
+                let n = tail.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if n > 0 && (tail[n..].starts_with('日') || tail[n..].starts_with('号')) {
+                    return Some((d, None));
+                }
             }
         }
     }
 
-    // 2. English `15th of every month` / `15th of each month` / `every month on the 15th` / `monthly on the 15th` / `day 15 of every month`
+    // 2. English `15th of every month` / `15th-18th of every month` / `monthly on the 15th`
     let lower = text.to_ascii_lowercase();
     if lower.contains("every month")
         || lower.contains("each month")
         || contains_ascii_word(&lower, "monthly")
     {
-        let tokens: Vec<&str> = lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|t| !t.is_empty())
-            .collect();
-        for (idx, tok) in tokens.iter().enumerate() {
+        let spans = ascii_word_spans(&lower);
+        for (idx, sp) in spans.iter().enumerate() {
+            let tok = sp.2;
             if let Some(d) = parse_ordinal_day_token(tok) {
                 let has_ordinal_suffix = tok.ends_with("st")
                     || tok.ends_with("nd")
                     || tok.ends_with("rd")
                     || tok.ends_with("th");
                 let prev_is_day_or_the = idx > 0
-                    && matches!(tokens[idx - 1], "day" | "the" | "on");
-                let next_is_of = tokens.get(idx + 1).copied() == Some("of");
+                    && matches!(spans[idx - 1].2, "day" | "the" | "on");
+                let (end_day, end_idx) =
+                    match parse_english_day_only_range_after(&lower, &spans, idx, d) {
+                        Some((ed, r_idx)) => (Some(ed), r_idx),
+                        None => (None, idx),
+                    };
+                let next_is_of = spans.get(end_idx + 1).map(|s| s.2) == Some("of");
                 if has_ordinal_suffix || prev_is_day_or_the || next_is_of {
-                    return Some(d);
+                    return Some((d, end_day));
                 }
             }
         }
@@ -4097,27 +5071,63 @@ fn parse_lore_weekly_weekday(text: &str) -> Option<u8> {
     None
 }
 
-fn parse_lore_line_calendar_fact(
-    cleaned_line: &str,
-) -> Option<(
-    crate::domain::stage::WorldPremiseKind,
-    Option<u8>,
-    Option<u8>,
-    Option<u8>,
-)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedLoreCalendarFact {
+    kind: crate::domain::stage::WorldPremiseKind,
+    year: Option<i32>,
+    month: Option<u8>,
+    day: Option<u8>,
+    end_month: Option<u8>,
+    end_day: Option<u8>,
+    weekday: Option<u8>,
+}
+
+fn parse_lore_line_calendar_fact(cleaned_line: &str) -> Option<ParsedLoreCalendarFact> {
     use crate::domain::stage::WorldPremiseKind;
 
-    if let Some((_y, m, d)) = parse_lore_specific_date(cleaned_line) {
-        return Some((WorldPremiseKind::SpecificDate, Some(m), Some(d), None));
+    if let Some((y, m, d, end_month, end_day)) = parse_lore_specific_date(cleaned_line) {
+        return Some(ParsedLoreCalendarFact {
+            kind: WorldPremiseKind::SpecificDate,
+            year: Some(y),
+            month: Some(m),
+            day: Some(d),
+            end_month,
+            end_day,
+            weekday: None,
+        });
     }
-    if let Some((m, d)) = parse_lore_annual_date(cleaned_line) {
-        return Some((WorldPremiseKind::AnnualDate, Some(m), Some(d), None));
+    if let Some((m, d, end_month, end_day)) = parse_lore_annual_date(cleaned_line) {
+        return Some(ParsedLoreCalendarFact {
+            kind: WorldPremiseKind::AnnualDate,
+            year: None,
+            month: Some(m),
+            day: Some(d),
+            end_month,
+            end_day,
+            weekday: None,
+        });
     }
-    if let Some(d) = parse_lore_monthly_day(cleaned_line) {
-        return Some((WorldPremiseKind::MonthlyDay, None, Some(d), None));
+    if let Some((d, end_day)) = parse_lore_monthly_day(cleaned_line) {
+        return Some(ParsedLoreCalendarFact {
+            kind: WorldPremiseKind::MonthlyDay,
+            year: None,
+            month: None,
+            day: Some(d),
+            end_month: None,
+            end_day,
+            weekday: None,
+        });
     }
     if let Some(wd) = parse_lore_weekly_weekday(cleaned_line) {
-        return Some((WorldPremiseKind::WeeklyWeekday, None, None, Some(wd)));
+        return Some(ParsedLoreCalendarFact {
+            kind: WorldPremiseKind::WeeklyWeekday,
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: Some(wd),
+        });
     }
     None
 }
@@ -4145,7 +5155,18 @@ fn extract_activated_lore_calendar_records(
     let entry_title_private = is_private_lore_schedule_text(hit.hit.name.trim());
     let mut current_section_private = entry_title_private;
     let mut out: Vec<WorldPremiseRecord> = Vec::new();
-    let mut seen_keys: HashSet<(u8, Option<u8>, Option<u8>, Option<u8>, bool)> = HashSet::new();
+    let mut seen_keys: HashSet<(
+        u8,
+        Option<i32>,
+        Option<u8>,
+        Option<u8>,
+        Option<u8>,
+        Option<u8>,
+        Option<u8>,
+        bool,
+        String,
+    )> = HashSet::new();
+    let mut _stripped_private_clauses_total: usize = 0;
 
     for (line_idx, raw_line) in hit
         .hit
@@ -4176,19 +5197,49 @@ fn extract_activated_lore_calendar_records(
         if cleaned.is_empty() {
             continue;
         }
-        let Some((kind, month, day, weekday)) = parse_lore_line_calendar_fact(&cleaned) else {
+        let Some(initial_fact) = parse_lore_line_calendar_fact(&cleaned) else {
             continue;
         };
 
-        let is_private = current_section_private || is_private_lore_schedule_text(&cleaned);
-        let kind_tag = match kind {
+        let classification =
+            classify_and_sanitize_lore_schedule_line(&cleaned, current_section_private);
+        _stripped_private_clauses_total += classification.stripped_private_clauses;
+
+        let is_private = classification.audience == WorldAudienceScope::Restricted;
+        // Re-parse on the sanitized public clause(s) when Public so no date from a dropped
+        // private trailing clause can leak into the fact.
+        let fact = if is_private {
+            initial_fact
+        } else {
+            match parse_lore_line_calendar_fact(&classification.sanitized_text) {
+                Some(public_fact) => public_fact,
+                None => continue,
+            }
+        };
+
+        let kind_tag = match fact.kind {
             crate::domain::stage::WorldPremiseKind::SpecificDate => 1,
             crate::domain::stage::WorldPremiseKind::AnnualDate => 2,
             crate::domain::stage::WorldPremiseKind::MonthlyDay => 3,
             crate::domain::stage::WorldPremiseKind::WeeklyWeekday => 4,
             _ => 0,
         };
-        if !seen_keys.insert((kind_tag, month, day, weekday, is_private)) {
+        let subject_key = if is_private {
+            normalize_schedule_subject_key(&cleaned)
+        } else {
+            normalize_schedule_subject_key(&classification.sanitized_text)
+        };
+        if !seen_keys.insert((
+            kind_tag,
+            fact.year,
+            fact.month,
+            fact.day,
+            fact.end_month,
+            fact.end_day,
+            fact.weekday,
+            is_private,
+            subject_key,
+        )) {
             continue;
         }
 
@@ -4199,7 +5250,7 @@ fn extract_activated_lore_calendar_records(
                 "[restricted_lore_schedule]".to_string(),
             )
         } else {
-            let snippet = compact_world_premise_snippet(&cleaned, 36);
+            let snippet = compact_world_premise_snippet(&classification.sanitized_text, 36);
             if snippet.is_empty() {
                 continue;
             }
@@ -4210,14 +5261,17 @@ fn extract_activated_lore_calendar_records(
             id: format!("lore:{entry_key}:L{line_no}"),
             source_id: format!("lore:{entry_key}#L{line_no}"),
             source_revision: card_revision.to_string(),
-            kind,
+            kind: fact.kind,
             audience,
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
-            month,
-            day,
-            weekday,
+            year: fact.year,
+            month: fact.month,
+            day: fact.day,
+            end_month: fact.end_month,
+            end_day: fact.end_day,
+            weekday: fact.weekday,
             resolved: false,
             text,
         });
@@ -4226,34 +5280,46 @@ fn extract_activated_lore_calendar_records(
     // Fallback: if body lines contained no schedule facts, check the entry title once (`L0`).
     if out.is_empty() && !hit.hit.name.trim().is_empty() {
         let cleaned_title = strip_markdown_line_prefix(hit.hit.name.trim());
-        if let Some((kind, month, day, weekday)) = parse_lore_line_calendar_fact(&cleaned_title) {
-            let (audience, text) = if entry_title_private {
-                (
-                    WorldAudienceScope::Restricted,
-                    "[restricted_lore_schedule]".to_string(),
-                )
+        if let Some(initial_fact) = parse_lore_line_calendar_fact(&cleaned_title) {
+            let classification = classify_and_sanitize_lore_schedule_line(&cleaned_title, false);
+            let is_private = classification.audience == WorldAudienceScope::Restricted;
+            let fact_opt = if is_private {
+                Some(initial_fact)
             } else {
-                (
-                    WorldAudienceScope::Public,
-                    compact_world_premise_snippet(&cleaned_title, 36),
-                )
+                parse_lore_line_calendar_fact(&classification.sanitized_text)
             };
-            if !text.is_empty() {
-                out.push(WorldPremiseRecord {
-                    id: format!("lore:{entry_key}:L0"),
-                    source_id: format!("lore:{entry_key}#L0"),
-                    source_revision: card_revision.to_string(),
-                    kind,
-                    audience,
-                    disclosed_to: Vec::new(),
-                    place: None,
-                    entity_ids: Vec::new(),
-                    month,
-                    day,
-                    weekday,
-                    resolved: false,
-                    text,
-                });
+            if let Some(fact) = fact_opt {
+                let (audience, text) = if is_private {
+                    (
+                        WorldAudienceScope::Restricted,
+                        "[restricted_lore_schedule]".to_string(),
+                    )
+                } else {
+                    (
+                        WorldAudienceScope::Public,
+                        compact_world_premise_snippet(&classification.sanitized_text, 36),
+                    )
+                };
+                if !text.is_empty() {
+                    out.push(WorldPremiseRecord {
+                        id: format!("lore:{entry_key}:L0"),
+                        source_id: format!("lore:{entry_key}#L0"),
+                        source_revision: card_revision.to_string(),
+                        kind: fact.kind,
+                        audience,
+                        disclosed_to: Vec::new(),
+                        place: None,
+                        entity_ids: Vec::new(),
+                        year: fact.year,
+                        month: fact.month,
+                        day: fact.day,
+                        end_month: fact.end_month,
+                        end_day: fact.end_day,
+                        weekday: fact.weekday,
+                        resolved: false,
+                        text,
+                    });
+                }
             }
         }
     }
@@ -4428,8 +5494,11 @@ pub(super) fn build_world_inference_for_turn(
                 } else {
                     commitment.parties.clone()
                 },
+                year: None,
                 month: deadline_clock.as_ref().and_then(|c| c.month),
                 day: deadline_clock.as_ref().and_then(|c| c.day),
+                end_month: None,
+                end_day: None,
                 weekday: deadline_clock.as_ref().and_then(|c| c.weekday),
                 resolved: commitment.status.is_closed(),
                 text: if redacted_private {
@@ -4492,8 +5561,11 @@ pub(super) fn build_world_inference_for_turn(
                     disclosed_to: partial_disclosed,
                     place: None,
                     entity_ids: vec![actor_slug],
+                    year: None,
                     month: partial_clock.as_ref().and_then(|c| c.month),
                     day: partial_clock.as_ref().and_then(|c| c.day),
+                    end_month: None,
+                    end_day: None,
                     weekday: partial_clock.as_ref().and_then(|c| c.weekday),
                     resolved: commitment.status.is_closed(),
                     text: partial_text,
@@ -4553,8 +5625,11 @@ pub(super) fn build_world_inference_for_turn(
                     disclosed_to: agenda.disclosed_to.clone(),
                     place: None,
                     entity_ids: entities,
+                    year: None,
                     month: None,
                     day: None,
+                    end_month: None,
+                    end_day: None,
                     weekday: None,
                     resolved: false,
                     text,
@@ -4610,8 +5685,11 @@ pub(super) fn build_world_inference_for_turn(
                 } else {
                     evt.participants.clone()
                 },
+                year: None,
                 month: None,
                 day: None,
+                end_month: None,
+                end_day: None,
                 weekday: None,
                 resolved: false,
                 text: if redacted_private {
@@ -7737,8 +8815,242 @@ mod tests {
         assert_eq!(recs[2].audience, WorldAudienceScope::Public);
 
         assert_eq!(recs[3].kind, WorldPremiseKind::SpecificDate);
+        assert_eq!(recs[3].year, Some(1602));
         assert_eq!((recs[3].month, recs[3].day), (Some(9), Some(15)));
         assert_eq!(recs[3].audience, WorldAudienceScope::Public);
+    }
+
+    #[test]
+    fn w2d_1_public_schedule_strips_trailing_private_clause_while_keeping_core_private_restricted()
+    {
+        use crate::domain::stage::{LorebookMatch, WorldAudienceScope, WorldPremiseKind};
+
+        let content = [
+            "- 每年9月15日-18日：圣穗酿造节开幕，全镇开放试饮与市集，亦有商贩借机暗中交易，账目藏于地窖",
+            "- 每月15日：银行内部进行利息与展期核查（不公开）",
+            "- 每月20日，私密会议商讨对策",
+            "- 每年9月21日：账房例行核查，不公开",
+            "### 银行内部日程",
+            "- 1602年9月15日：公开宣读年度清账名单",
+        ]
+        .join("\n");
+
+        let hit = AttributedLoreHit {
+            worldbook_name: "W2d1".into(),
+            hit: LorebookMatch {
+                id: "lore_w2d1".into(),
+                name: "圣穗镇节庆与日程".into(),
+                content,
+                priority: 100,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                order: 100,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        };
+
+        let cls = classify_and_sanitize_lore_schedule_line(
+            "每年9月15日-18日：圣穗酿造节开幕，全镇开放试饮与市集，亦有商贩借机暗中交易，账目藏于地窖",
+            false,
+        );
+        assert_eq!(cls.audience, WorldAudienceScope::Public);
+        assert_eq!(cls.stripped_private_clauses, 2);
+        assert!(cls.sanitized_text.contains("圣穗酿造节开幕"));
+        assert!(!cls.sanitized_text.contains("暗中交易"));
+        assert!(!cls.sanitized_text.contains("地窖"));
+
+        let recs = extract_activated_lore_calendar_records(&hit, "rev_w2d1", 24);
+        assert_eq!(recs.len(), 5, "unexpected extracted records: {recs:#?}");
+
+        // L1: Public festival with trailing secret stripped.
+        assert_eq!(recs[0].id, "lore:lore_w2d1:L1");
+        assert_eq!(recs[0].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!(recs[0].audience, WorldAudienceScope::Public);
+        assert!(recs[0].text.contains("圣穗酿造节"));
+        assert!(!recs[0].text.contains("暗中"));
+        assert!(!recs[0].text.contains("地窖"));
+        assert_eq!(
+            (recs[0].month, recs[0].day, recs[0].end_month, recs[0].end_day),
+            (Some(9), Some(15), Some(9), Some(18))
+        );
+
+        // L2: Core clause is bank internal review -> Restricted.
+        assert_eq!(recs[1].audience, WorldAudienceScope::Restricted);
+        assert!(recs[1].disclosed_to.is_empty());
+        assert!(!recs[1].text.contains("银行") && !recs[1].text.contains("展期核查"));
+
+        // L3: Date-only first clause + private second clause -> Restricted.
+        assert_eq!(recs[2].audience, WorldAudienceScope::Restricted);
+        assert!(recs[2].disclosed_to.is_empty());
+
+        // L4: Trailing whole-event confidentiality qualifier `不公开` -> Restricted.
+        assert_eq!(recs[3].audience, WorldAudienceScope::Restricted);
+        assert!(recs[3].disclosed_to.is_empty());
+
+        // L6: Under private section heading `### 银行内部日程` -> Restricted (fail-closed).
+        assert_eq!(recs[4].audience, WorldAudienceScope::Restricted);
+        assert!(recs[4].disclosed_to.is_empty());
+    }
+
+    #[test]
+    fn w2d_2_subject_aware_same_day_dedup_preserves_distinct_events_and_collapses_duplicates() {
+        use crate::domain::stage::{LorebookMatch, WorldAudienceScope, WorldPremiseKind};
+
+        let content = [
+            "- 每年9月15日举行开学仪式",
+            "- 每年9月15日实施全城交通管制",
+            "- 每年9月15日举行开学仪式",
+            "- 每年9月15日：举办开学仪式",
+        ]
+        .join("\n");
+
+        let hit = AttributedLoreHit {
+            worldbook_name: "W2d2".into(),
+            hit: LorebookMatch {
+                id: "lore_w2d2".into(),
+                name: "城邦通告".into(),
+                content,
+                priority: 100,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                order: 100,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        };
+
+        assert_eq!(
+            normalize_schedule_subject_key("每年9月15日举行开学仪式"),
+            "开学仪式"
+        );
+        assert_eq!(
+            normalize_schedule_subject_key("每年9月15日：举办开学仪式"),
+            "开学仪式"
+        );
+        assert_eq!(
+            normalize_schedule_subject_key("每年9月15日实施全城交通管制"),
+            "全城交通管制"
+        );
+
+        let recs = extract_activated_lore_calendar_records(&hit, "rev_w2d2", 24);
+        assert_eq!(recs.len(), 2, "must keep 2 distinct events and dedup duplicates: {recs:#?}");
+        assert_eq!(recs[0].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!(recs[0].audience, WorldAudienceScope::Public);
+        assert!(recs[0].text.contains("开学仪式"));
+        assert_eq!(recs[1].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!(recs[1].audience, WorldAudienceScope::Public);
+        assert!(recs[1].text.contains("全城交通管制"));
+    }
+
+    #[test]
+    fn w2d_3_retains_specific_year_and_multiday_date_ranges() {
+        use crate::domain::stage::{LorebookMatch, WorldPremiseKind};
+
+        let content = [
+            "- 1602年9月15日：城邦签署临时停战条约",
+            "- 每年9月15日-18日：圣穗酿造节开幕",
+            "- 每年9月15-18日：广场手工集市",
+            "- 每年9月15日至18日：河岸灯火游行",
+            "- 每年9月15日～9月18日：钟楼晚祷音乐会",
+            "- 每年9月28日-10月2日：跨月秋收大集",
+            "- September 15-18: Autumn Harvest Fair",
+            "- 每月15-18日：城门马车例检",
+            "- 1602-09-15~1602-09-18：使团驻留议和",
+        ]
+        .join("\n");
+
+        let hit = AttributedLoreHit {
+            worldbook_name: "W2d3".into(),
+            hit: LorebookMatch {
+                id: "lore_w2d3".into(),
+                name: "年度与多日日程".into(),
+                content,
+                priority: 100,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                order: 100,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        };
+
+        // Note: LORE_CALENDAR_MAX_FACTS_PER_ENTRY is 8, so check parsing directly for all 9
+        // and verify extraction output for the first 8.
+        let recs = extract_activated_lore_calendar_records(&hit, "rev_w2d3", 24);
+        assert_eq!(recs.len(), 8);
+
+        assert_eq!(recs[0].kind, WorldPremiseKind::SpecificDate);
+        assert_eq!(recs[0].year, Some(1602));
+        assert_eq!(
+            (recs[0].month, recs[0].day, recs[0].end_month, recs[0].end_day),
+            (Some(9), Some(15), None, None)
+        );
+
+        for r in &recs[1..=4] {
+            assert_eq!(r.kind, WorldPremiseKind::AnnualDate);
+            assert_eq!(r.year, None);
+            assert_eq!(
+                (r.month, r.day, r.end_month, r.end_day),
+                (Some(9), Some(15), Some(9), Some(18)),
+                "record {r:#?} should retain 9/15..9/18"
+            );
+        }
+
+        // Cross-month `9月28日-10月2日`
+        assert_eq!(recs[5].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!(
+            (recs[5].month, recs[5].day, recs[5].end_month, recs[5].end_day),
+            (Some(9), Some(28), Some(10), Some(2))
+        );
+
+        // English `September 15-18`
+        assert_eq!(recs[6].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!(
+            (recs[6].month, recs[6].day, recs[6].end_month, recs[6].end_day),
+            (Some(9), Some(15), Some(9), Some(18))
+        );
+
+        // Monthly `每月15-18日`
+        assert_eq!(recs[7].kind, WorldPremiseKind::MonthlyDay);
+        assert_eq!(
+            (recs[7].month, recs[7].day, recs[7].end_month, recs[7].end_day),
+            (None, Some(15), None, Some(18))
+        );
+
+        // Specific date range `1602-09-15~1602-09-18`
+        let parsed_iso_range =
+            parse_lore_line_calendar_fact("1602-09-15~1602-09-18：使团驻留议和")
+                .expect("ISO date range must parse");
+        assert_eq!(parsed_iso_range.kind, WorldPremiseKind::SpecificDate);
+        assert_eq!(parsed_iso_range.year, Some(1602));
+        assert_eq!(
+            (
+                parsed_iso_range.month,
+                parsed_iso_range.day,
+                parsed_iso_range.end_month,
+                parsed_iso_range.end_day
+            ),
+            (Some(9), Some(15), Some(9), Some(18))
+        );
     }
 }
 

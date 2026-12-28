@@ -142,9 +142,15 @@ pub struct WorldPremiseRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entity_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub month: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub day: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_day: Option<u8>,
     /// 0 = Sunday .. 6 = Saturday.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weekday: Option<u8>,
@@ -1395,6 +1401,351 @@ fn normalize_premise_text(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn is_cn_numeral_char(c: char) -> bool {
+    matches!(
+        c,
+        '零' | '〇' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
+    )
+}
+
+fn is_schedule_separator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '-' | '*'
+                | '•'
+                | '·'
+                | ':'
+                | '：'
+                | ','
+                | '，'
+                | '、'
+                | ';'
+                | '；'
+                | '。'
+                | '~'
+                | '～'
+                | '—'
+                | '–'
+                | '('
+                | ')'
+                | '（'
+                | '）'
+                | '['
+                | ']'
+                | '【'
+                | '】'
+        )
+}
+
+fn strip_range_connector(s: &str) -> Option<&str> {
+    let s = s.trim_start();
+    for conn in ["至", "到", "～", "~", "—", "–", "-"] {
+        if let Some(rest) = s.strip_prefix(conn) {
+            return Some(rest.trim_start());
+        }
+    }
+    None
+}
+
+fn strip_leading_digits(s: &str, min_len: usize, max_len: usize) -> Option<&str> {
+    let count = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if count >= min_len && count <= max_len {
+        Some(&s[count..])
+    } else {
+        None
+    }
+}
+
+fn strip_leading_cn_numeral(s: &str) -> Option<&str> {
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if is_cn_numeral_char(ch) {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > 0).then(|| &s[end..])
+}
+
+fn strip_leading_date_or_range(s: &str) -> Option<&str> {
+    // 1. ASCII YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD (with optional range tail)
+    if let Some(after_y) = strip_leading_digits(s, 4, 4) {
+        if let Some(sep) = after_y.as_bytes().first().copied() {
+            if matches!(sep, b'-' | b'/' | b'.') {
+                if let Some(after_m) = strip_leading_digits(&after_y[1..], 1, 2) {
+                    if after_m.as_bytes().first().copied() == Some(sep) {
+                        if let Some(mut rest) = strip_leading_digits(&after_m[1..], 1, 2) {
+                            if let Some(after_conn) = strip_range_connector(rest) {
+                                if let Some(after_end) = strip_leading_date_or_range(after_conn) {
+                                    rest = after_end;
+                                } else if let Some(after_ed) =
+                                    strip_leading_digits(after_conn, 1, 2)
+                                {
+                                    rest = after_ed
+                                        .strip_prefix('日')
+                                        .or_else(|| after_ed.strip_prefix('号'))
+                                        .unwrap_or(after_ed);
+                                }
+                            }
+                            return Some(rest);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Chinese year `YYYY年`
+    if let Some(after_y) = strip_leading_digits(s, 1, 4) {
+        if let Some(rest) = after_y.strip_prefix('年') {
+            return Some(rest);
+        }
+    }
+
+    // 3. Arabic Chinese month-day (`9月15日`, `9月15-18日`, `9月15日-18日`, `9月28日-10月2日`)
+    if let Some(after_m) = strip_leading_digits(s, 1, 2) {
+        if let Some(after_yue) = after_m.strip_prefix('月') {
+            if let Some(after_d) = strip_leading_digits(after_yue.trim_start(), 1, 2) {
+                let mut rest = after_d
+                    .strip_prefix('日')
+                    .or_else(|| after_d.strip_prefix('号'))
+                    .unwrap_or(after_d);
+                if let Some(after_conn) = strip_range_connector(rest) {
+                    if let Some(after_em) = strip_leading_digits(after_conn, 1, 2)
+                        .and_then(|r| r.strip_prefix('月'))
+                    {
+                        if let Some(after_ed) = strip_leading_digits(after_em.trim_start(), 1, 2) {
+                            rest = after_ed
+                                .strip_prefix('日')
+                                .or_else(|| after_ed.strip_prefix('号'))
+                                .unwrap_or(after_ed);
+                        }
+                    } else if let Some(after_ed) = strip_leading_digits(after_conn, 1, 2) {
+                        rest = after_ed
+                            .strip_prefix('日')
+                            .or_else(|| after_ed.strip_prefix('号'))
+                            .unwrap_or(after_ed);
+                    }
+                }
+                return Some(rest);
+            }
+        }
+    }
+
+    // 4. Chinese-numeral month-day (`九月十五日`, `九月十五日至十八日`)
+    if let Some(after_m) = strip_leading_cn_numeral(s) {
+        if let Some(after_yue) = after_m.strip_prefix('月') {
+            if let Some(after_d) = strip_leading_cn_numeral(after_yue.trim_start()) {
+                let mut rest = after_d
+                    .strip_prefix('日')
+                    .or_else(|| after_d.strip_prefix('号'))
+                    .unwrap_or(after_d);
+                if let Some(after_conn) = strip_range_connector(rest) {
+                    if let Some(after_em) = strip_leading_cn_numeral(after_conn)
+                        .and_then(|r| r.strip_prefix('月'))
+                    {
+                        if let Some(after_ed) = strip_leading_cn_numeral(after_em.trim_start()) {
+                            rest = after_ed
+                                .strip_prefix('日')
+                                .or_else(|| after_ed.strip_prefix('号'))
+                                .unwrap_or(after_ed);
+                        }
+                    } else if let Some(after_ed) = strip_leading_cn_numeral(after_conn) {
+                        rest = after_ed
+                            .strip_prefix('日')
+                            .or_else(|| after_ed.strip_prefix('号'))
+                            .unwrap_or(after_ed);
+                    }
+                }
+                return Some(rest);
+            }
+        }
+    }
+
+    // 5. Arabic day-of-month (`15日`, `15-18日`, `15日-18日`, `15号`)
+    if let Some(after_d) = strip_leading_digits(s, 1, 2) {
+        if let Some(rest_day) = after_d
+            .strip_prefix('日')
+            .or_else(|| after_d.strip_prefix('号'))
+        {
+            let mut rest = rest_day;
+            if let Some(after_conn) = strip_range_connector(rest) {
+                if let Some(after_ed) = strip_leading_digits(after_conn, 1, 2) {
+                    rest = after_ed
+                        .strip_prefix('日')
+                        .or_else(|| after_ed.strip_prefix('号'))
+                        .unwrap_or(after_ed);
+                }
+            }
+            return Some(rest);
+        }
+        if let Some(after_conn) = strip_range_connector(after_d) {
+            if let Some(after_ed) = strip_leading_digits(after_conn, 1, 2) {
+                if let Some(rest) = after_ed
+                    .strip_prefix('日')
+                    .or_else(|| after_ed.strip_prefix('号'))
+                {
+                    return Some(rest);
+                }
+            }
+        }
+    }
+
+    // 6. Chinese-numeral day-of-month (`十五日`, `十五号`)
+    if let Some(after_d) = strip_leading_cn_numeral(s) {
+        if let Some(rest) = after_d
+            .strip_prefix('日')
+            .or_else(|| after_d.strip_prefix('号'))
+        {
+            return Some(rest);
+        }
+    }
+
+    // 7. ASCII `MM-DD` / `MM/DD` (with optional range tail)
+    if let Some(after_m) = strip_leading_digits(s, 1, 2) {
+        if let Some(sep) = after_m.as_bytes().first().copied() {
+            if matches!(sep, b'-' | b'/') {
+                if let Some(mut rest) = strip_leading_digits(&after_m[1..], 1, 2) {
+                    if let Some(after_conn) = strip_range_connector(rest) {
+                        if let Some(after_end) = strip_leading_date_or_range(after_conn) {
+                            rest = after_end;
+                        } else if let Some(after_ed) = strip_leading_digits(after_conn, 1, 2) {
+                            rest = after_ed;
+                        }
+                    }
+                    return Some(rest);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn strip_ascii_word_prefix<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(word)?;
+    match rest.as_bytes().first() {
+        None => Some(rest),
+        Some(b) if !b.is_ascii_alphanumeric() => Some(rest),
+        _ => None,
+    }
+}
+
+/// Extracts a normalized event subject fingerprint from a premise text by stripping leading
+/// recurrence markers, calendar dates/ranges, weekdays, generic boilerplate verbs, and
+/// punctuation so same-day distinct events (`开学仪式` vs `全城交通管制`) stay distinct while
+/// duplicate copies/rephrasings of the same event normalize to the same subject.
+fn normalize_event_subject(text: &str) -> String {
+    let lower = text.trim().to_ascii_lowercase();
+    let mut cur = lower.as_str();
+
+    const CN_SCHEDULE_PREFIXES: &[&str] = &[
+        "每星期日", "每星期天", "每星期一", "每星期二", "每星期三", "每星期四", "每星期五", "每星期六",
+        "每礼拜日", "每礼拜天", "每礼拜一", "每礼拜二", "每礼拜三", "每礼拜四", "每礼拜五", "每礼拜六",
+        "每周日", "每周天", "每周一", "每周二", "每周三", "每周四", "每周五", "每周六",
+        "星期日", "星期天", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六",
+        "礼拜日", "礼拜天", "礼拜一", "礼拜二", "礼拜三", "礼拜四", "礼拜五", "礼拜六",
+        "周日", "周天", "周一", "周二", "周三", "周四", "周五", "周六",
+        "每年的", "每月的", "每周的", "每年", "每月", "每周", "每逢", "每到", "逢",
+    ];
+    const CN_BOILERPLATE_PREFIXES: &[&str] = &[
+        "当天", "当日", "全天", "上午", "下午", "早晨", "清晨", "傍晚", "晚间", "夜间",
+        "将会", "举行", "举办", "实施", "开展", "召开", "进行", "实行", "推行", "将", "会", "于", "在",
+    ];
+    const EN_PREFIXES: &[&str] = &[
+        "every year", "every month", "every week", "annually", "monthly", "weekly",
+        "every", "each", "on",
+        "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+        "sun", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat",
+        "january", "february", "march", "april", "may", "june",
+        "july", "august", "september", "october", "november", "december",
+        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    ];
+
+    loop {
+        let before = cur;
+        cur = cur.trim_start_matches(is_schedule_separator);
+
+        if let Some(rest) = CN_SCHEDULE_PREFIXES
+            .iter()
+            .find_map(|p| cur.strip_prefix(p))
+        {
+            cur = rest;
+            continue;
+        }
+        if let Some(rest) = strip_leading_date_or_range(cur) {
+            cur = rest;
+            continue;
+        }
+        if let Some(rest) = EN_PREFIXES
+            .iter()
+            .find_map(|p| strip_ascii_word_prefix(cur, p))
+        {
+            cur = rest;
+            continue;
+        }
+        if let Some(rest) = CN_BOILERPLATE_PREFIXES
+            .iter()
+            .find_map(|p| cur.strip_prefix(p))
+        {
+            cur = rest;
+            continue;
+        }
+        if cur == before {
+            break;
+        }
+    }
+
+    let cleaned: String = cur
+        .chars()
+        .filter(|c| !is_schedule_separator(*c))
+        .collect();
+    if cleaned.is_empty() {
+        lower
+            .chars()
+            .filter(|c| !is_schedule_separator(*c))
+            .collect()
+    } else {
+        cleaned
+    }
+}
+
+fn subjects_are_paraphrases_same_entry(sa: &str, sb: &str) -> bool {
+    if sa.is_empty() || sb.is_empty() {
+        return true;
+    }
+    if sa == sb {
+        return true;
+    }
+    let chars_a: Vec<char> = sa.chars().collect();
+    let chars_b: Vec<char> = sb.chars().collect();
+    let min_len = chars_a.len().min(chars_b.len());
+    if min_len >= 2 && (sa.contains(sb) || sb.contains(sa)) {
+        return true;
+    }
+    // Check shared bigram + strong unique-character overlap (>= 4 shared chars and >= 50% of shorter subject)
+    // to catch paraphrases like `圣穗酿造节开市` vs `圣穗节庆典开幕` in the same lorebook entry,
+    // while keeping genuinely distinct same-day events (`开学仪式` vs `全城交通管制`, or even
+    // `王城开学仪式` vs `王城交通管制`) cleanly separable.
+    let set_a: HashSet<char> = chars_a.iter().copied().collect();
+    let set_b: HashSet<char> = chars_b.iter().copied().collect();
+    let shared_chars = set_a.intersection(&set_b).count();
+    let min_unique = set_a.len().min(set_b.len());
+    if shared_chars >= 4 && min_unique > 0 && shared_chars * 2 >= min_unique {
+        let bigrams_a: HashSet<(char, char)> =
+            chars_a.windows(2).map(|w| (w[0], w[1])).collect();
+        let has_shared_bigram = chars_b
+            .windows(2)
+            .any(|w| bigrams_a.contains(&(w[0], w[1])));
+        if has_shared_bigram {
+            return true;
+        }
+    }
+    false
+}
+
 /// Checks whether a premise or curated-rule source ID is active given `active_sources`.
 /// Seamlessly matches exact IDs as well as lore entry / line-claim forms (`"lore_4"`,
 /// `"lore:lore_4"`, `"lore_4#L18"`, `"lore:lore_4#L18"`).
@@ -1445,8 +1796,10 @@ fn source_is_active(active_sources: &HashSet<String>, source_id: &str) -> bool {
 }
 
 /// Strict anti-self-pairing check that allows genuinely distinct sub-claims extracted from
-/// different lines of one multi-line lorebook entry (e.g. `lore:lore_4#L18` annual Sep 15 +
-/// `lore:lore_4#L36` weekly Sunday), while rejecting duplicates/paraphrases of the same claim.
+/// different lines of one multi-line lorebook entry (including two distinct events on the same
+/// date, e.g. `每年9月15日举行开学仪式` + `每年9月15日实施全城交通管制`), while rejecting
+/// identical IDs/sources, exact text duplicates, or duplicate/paraphrased copies of the same
+/// event on the same date.
 fn are_distinct_premises(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
     let a_id = a.id.trim();
     let b_id = b.id.trim();
@@ -1461,10 +1814,20 @@ fn are_distinct_premises(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool
     if normalize_premise_text(&a.text) == normalize_premise_text(&b.text) {
         return false;
     }
-    if enclosing_source_entry(&a.source_id) == enclosing_source_entry(&b.source_id)
-        && (a.kind, a.month, a.day, a.weekday) == (b.kind, b.month, b.day, b.weekday)
-    {
-        return false;
+
+    let same_date_slot = (a.kind, a.year, a.month, a.day, a.weekday)
+        == (b.kind, b.year, b.month, b.day, b.weekday);
+    if same_date_slot {
+        let subj_a = normalize_event_subject(&a.text);
+        let subj_b = normalize_event_subject(&b.text);
+        if subj_a.is_empty() || subj_b.is_empty() || subj_a == subj_b {
+            return false;
+        }
+        if enclosing_source_entry(&a.source_id) == enclosing_source_entry(&b.source_id)
+            && subjects_are_paraphrases_same_entry(&subj_a, &subj_b)
+        {
+            return false;
+        }
     }
     true
 }
@@ -1593,6 +1956,27 @@ fn record_visible_to_audience(
     }
 }
 
+fn month_day_in_range(
+    clock_month: u8,
+    clock_day: u8,
+    start_month: u8,
+    start_day: u8,
+    end_month: u8,
+    end_day: u8,
+    allow_year_wrap: bool,
+) -> bool {
+    let cur = (clock_month, clock_day);
+    let start = (start_month, start_day);
+    let end = (end_month, end_day);
+    if start <= end {
+        cur >= start && cur <= end
+    } else if allow_year_wrap {
+        cur >= start || cur <= end
+    } else {
+        false
+    }
+}
+
 fn calendar_record_matches_clock(
     record: &WorldPremiseRecord,
     clock: &StructuredStoryClock,
@@ -1603,14 +1987,30 @@ fn calendar_record_matches_clock(
     }
     match record.kind {
         WorldPremiseKind::AnnualDate => {
-            let matched = record.month.is_some()
-                && record.day.is_some()
-                && record.month == clock.month
-                && record.day == clock.day;
+            let matched = match (record.month, record.day, clock.month, clock.day) {
+                (Some(sm), Some(sd), Some(cm), Some(cd)) => {
+                    if let Some(ed) = record.end_day {
+                        let em = record.end_month.unwrap_or(sm);
+                        month_day_in_range(cm, cd, sm, sd, em, ed, true)
+                    } else {
+                        cm == sm && cd == sd
+                    }
+                }
+                _ => false,
+            };
             (matched, false)
         }
         WorldPremiseKind::MonthlyDay => {
-            let matched = record.day.is_some() && record.day == clock.day;
+            let matched = match (record.day, clock.day) {
+                (Some(sd), Some(cd)) => {
+                    if let Some(ed) = record.end_day {
+                        sd <= ed && cd >= sd && cd <= ed
+                    } else {
+                        cd == sd
+                    }
+                }
+                _ => false,
+            };
             (matched, false)
         }
         WorldPremiseKind::WeeklyWeekday => {
@@ -1625,11 +2025,33 @@ fn calendar_record_matches_clock(
                 return (false, true);
             }
             let has_any = record.month.is_some() || record.day.is_some() || record.weekday.is_some();
-            let matched = has_any
-                && (record.month.is_none() || record.month == clock.month)
-                && (record.day.is_none() || record.day == clock.day)
-                && (record.weekday.is_none() || record.weekday == clock.weekday);
-            (matched, false)
+            if !has_any {
+                return (false, false);
+            }
+            if let Some(req_year) = record.year {
+                if clock.year != Some(req_year) {
+                    return (false, false);
+                }
+            }
+            let date_ok = match (record.month, record.day, record.end_day) {
+                (Some(sm), Some(sd), Some(ed)) => match (clock.month, clock.day) {
+                    (Some(cm), Some(cd)) => {
+                        let em = record.end_month.unwrap_or(sm);
+                        month_day_in_range(cm, cd, sm, sd, em, ed, false)
+                    }
+                    _ => false,
+                },
+                (None, Some(sd), Some(ed)) => match clock.day {
+                    Some(cd) => sd <= ed && cd >= sd && cd <= ed,
+                    None => false,
+                },
+                _ => {
+                    (record.month.is_none() || record.month == clock.month)
+                        && (record.day.is_none() || record.day == clock.day)
+                }
+            };
+            let weekday_ok = record.weekday.is_none() || record.weekday == clock.weekday;
+            (date_ok && weekday_ok, false)
         }
         _ => (false, false),
     }
@@ -1640,9 +2062,29 @@ fn commitment_matches_clock(record: &WorldPremiseRecord, clock: &StructuredStory
     if !has_date {
         return false;
     }
-    (record.month.is_none() || record.month == clock.month)
-        && (record.day.is_none() || record.day == clock.day)
-        && (record.weekday.is_none() || record.weekday == clock.weekday)
+    if let Some(req_year) = record.year {
+        if clock.year != Some(req_year) {
+            return false;
+        }
+    }
+    let date_ok = match (record.month, record.day, record.end_day) {
+        (Some(sm), Some(sd), Some(ed)) => match (clock.month, clock.day) {
+            (Some(cm), Some(cd)) => {
+                let em = record.end_month.unwrap_or(sm);
+                month_day_in_range(cm, cd, sm, sd, em, ed, false)
+            }
+            _ => false,
+        },
+        (None, Some(sd), Some(ed)) => match clock.day {
+            Some(cd) => sd <= ed && cd >= sd && cd <= ed,
+            None => false,
+        },
+        _ => {
+            (record.month.is_none() || record.month == clock.month)
+                && (record.day.is_none() || record.day == clock.day)
+        }
+    };
+    date_ok && (record.weekday.is_none() || record.weekday == clock.weekday)
 }
 
 fn records_share_context(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
@@ -2052,7 +2494,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
                         saw_unsupported_clock = true;
                     }
                     if a_match && b_match {
-                        let mut premises = vec![a.id.clone(), b.id.clone()];
+                        let mut premises = vec![a.id.trim().to_string(), b.id.trim().to_string()];
                         premises.sort();
                         // Deterministic ordering in cue (a is already sorted before b by id).
                         let cue = format!(
@@ -2533,8 +2975,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: Some(9),
             day: Some(15),
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "9月15日公祭开市".into(),
@@ -2548,8 +2993,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: Some(0),
             resolved: false,
             text: "周日主日礼拜".into(),
@@ -2563,8 +3011,11 @@ mod tests {
             disclosed_to: vec!["steward".into()],
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: None,
             day: Some(15),
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "每月15日密室审账".into(),
@@ -2640,8 +3091,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: vec!["supplier_a".into(), "grain".into()],
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "供应商库房出现谷物短缺".into(),
@@ -2655,8 +3109,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: vec!["supplier_a".into(), "grain".into()],
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "供货合约仍处于履行期".into(),
@@ -2670,8 +3127,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: vec!["lender_b".into(), "supplier_a".into()],
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "放贷人持有未结清借款".into(),
@@ -2685,8 +3145,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: vec!["lender_b".into()],
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "短缺消息已送达放贷人".into(),
@@ -2893,8 +3356,11 @@ mod tests {
                     disclosed_to: Vec::new(),
                     place: None,
                     entity_ids: Vec::new(),
+                    year: None,
                     month: Some(9),
                     day: Some(15),
+                    end_month: None,
+                    end_day: None,
                     weekday: None,
                     resolved: false,
                     text: "公祭开市".into(),
@@ -2908,8 +3374,11 @@ mod tests {
                     disclosed_to: Vec::new(),
                     place: None,
                     entity_ids: Vec::new(),
+                    year: None,
                     month: None,
                     day: None,
+                    end_month: None,
+                    end_day: None,
                     weekday: Some(0),
                     resolved: false,
                     text: "周日礼拜".into(),
@@ -2952,8 +3421,11 @@ mod tests {
                 disclosed_to: Vec::new(),
                 place: None,
                 entity_ids: Vec::new(),
+                year: None,
                 month: Some(9),
                 day: Some(15),
+                end_month: None,
+                end_day: None,
                 weekday: None,
                 resolved: false,
                 text: format!("节令规则{i}"),
@@ -3075,8 +3547,11 @@ mod tests {
                 disclosed_to: Vec::new(),
                 place: None,
                 entity_ids: Vec::new(),
+                year: None,
                 month: Some(9),
                 day: Some(15),
+                end_month: None,
+                end_day: None,
                 weekday: None,
                 resolved: false,
                 text: format!("九月十五日公开例行活动{i}"),
@@ -3162,8 +3637,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: Some(9),
             day: Some(15),
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "每年9月15日圣穗酿造节开市".into(),
@@ -3177,8 +3655,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: Some(0),
             resolved: false,
             text: "每周日礼拜堂公开礼拜".into(),
@@ -3216,8 +3697,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: Some(9),
             day: Some(15),
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "九月十五日圣穗节庆典开幕".into(),
@@ -3294,8 +3778,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: Some(9),
             day: Some(15),
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "9月15日酿造节".into(),
@@ -3309,8 +3796,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: None,
             day: None,
+            end_month: None,
+            end_day: None,
             weekday: Some(0),
             resolved: false,
             text: "周日礼拜".into(),
@@ -3349,8 +3839,11 @@ mod tests {
             disclosed_to: Vec::new(),
             place: None,
             entity_ids: Vec::new(),
+            year: None,
             month: None,
             day: Some(15),
+            end_month: None,
+            end_day: None,
             weekday: None,
             resolved: false,
             text: "每月15日银行绝密核账".into(),
@@ -3462,5 +3955,424 @@ mod tests {
         assert_eq!(rv["weakestConsequence"], "弱结论");
         assert_eq!(rv["invalidatingEvidence"][0], "失效条件");
         assert_eq!(rv["approvedByDirector"], true);
+
+        // WorldPremiseRecord new optional fields (`year`, `endMonth`, `endDay`) serde & legacy compatibility.
+        let rec_with_range = WorldPremiseRecord {
+            id: "lore:e1:L1".into(),
+            source_id: "lore:e1#L1".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: Some(9),
+            end_day: Some(18),
+            weekday: None,
+            resolved: false,
+            text: "1602年9月15-18日停战谈判".into(),
+        };
+        let rec_v = serde_json::to_value(&rec_with_range).unwrap();
+        assert_eq!(rec_v["year"], 1602);
+        assert_eq!(rec_v["endMonth"], 9);
+        assert_eq!(rec_v["endDay"], 18);
+
+        let legacy_json = json!({
+            "id": "p_legacy",
+            "sourceId": "s_legacy",
+            "kind": "annual_date",
+            "month": 9,
+            "day": 15,
+            "text": "9月15日传统集市"
+        });
+        let legacy_rec: WorldPremiseRecord = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_rec.year, None);
+        assert_eq!(legacy_rec.end_month, None);
+        assert_eq!(legacy_rec.end_day, None);
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. W2d: Year Enforcement, Multi-Day Ranges & Same-Day Distinct Events
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn w2d_specific_date_enforces_exact_year_and_multi_day_range() {
+        let clock_1602_09_15 = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15");
+        let clock_1603_09_15 = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1603-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1603-09-15");
+        let clock_no_year_09_15 = extract_structured_story_clock(
+            Some(&json!({ "全局信息": { "日期": "09-15" } })),
+            None,
+        )
+        .expect("09-15");
+
+        let one_off_1602 = WorldPremiseRecord {
+            id: "lore:chronicle:L1".into(),
+            source_id: "lore:chronicle#L1".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "1602年9月15日城邦签署临时停战条约".into(),
+        };
+        let recurring_sep15 = WorldPremiseRecord {
+            id: "lore:chronicle:L2".into(),
+            source_id: "lore:chronicle#L2".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "每年9月15日港城开市".into(),
+        };
+
+        assert_eq!(calendar_record_matches_clock(&one_off_1602, &clock_1602_09_15), (true, false));
+        assert_eq!(calendar_record_matches_clock(&one_off_1602, &clock_1603_09_15), (false, false));
+        assert_eq!(calendar_record_matches_clock(&one_off_1602, &clock_no_year_09_15), (false, false));
+
+        // End-to-end evaluation: adopts on 1602-09-15, does NOT adopt on 1603-09-15!
+        let out_1602 = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_1602".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock_1602_09_15),
+            records: vec![one_off_1602.clone(), recurring_sep15.clone()],
+            ..Default::default()
+        });
+        assert!(out_1602.diagnostic.adopted);
+        assert_eq!(out_1602.diagnostic.kind, Some(WorldInferenceKind::Coincidence));
+
+        let out_1603 = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_1603".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock_1603_09_15),
+            records: vec![one_off_1602, recurring_sep15],
+            ..Default::default()
+        });
+        assert!(!out_1603.diagnostic.adopted);
+        assert!(out_1603.candidate.is_none());
+
+        // Multi-day SpecificDate range (1602-09-15..=1602-09-18) matches 1602-09-16 but not 1603-09-16 or 1602-09-19.
+        let one_off_range = WorldPremiseRecord {
+            id: "lore:chronicle:L3".into(),
+            source_id: "lore:chronicle#L3".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: Some(9),
+            end_day: Some(18),
+            weekday: None,
+            resolved: false,
+            text: "1602年9月15-18日城邦议会特使会谈".into(),
+        };
+        let c_1602_16 = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-16" } })),
+            None,
+        )
+        .unwrap();
+        let c_1602_19 = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-19" } })),
+            None,
+        )
+        .unwrap();
+        let c_1603_16 = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1603-09-16" } })),
+            None,
+        )
+        .unwrap();
+        assert_eq!(calendar_record_matches_clock(&one_off_range, &c_1602_16), (true, false));
+        assert_eq!(calendar_record_matches_clock(&one_off_range, &c_1602_19), (false, false));
+        assert_eq!(calendar_record_matches_clock(&one_off_range, &c_1603_16), (false, false));
+    }
+
+    #[test]
+    fn w2d_multi_day_annual_and_monthly_ranges_match_inclusively() {
+        let clock_of = |date: &str| {
+            extract_structured_story_clock(
+                Some(&json!({ "世界状态": { "当前时间": date, "历法": "fixture-utc" } })),
+                None,
+            )
+            .expect(date)
+        };
+
+        // 1. Same-month AnnualDate: 9月15-18日
+        let festival_range = WorldPremiseRecord {
+            id: "lore:fest:L18".into(),
+            source_id: "lore:fest#L18".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: Some(9),
+            end_day: Some(18),
+            weekday: None,
+            resolved: false,
+            text: "每年9月15-18日圣穗酿造节".into(),
+        };
+        assert_eq!(calendar_record_matches_clock(&festival_range, &clock_of("1602-09-14")), (false, false));
+        assert_eq!(calendar_record_matches_clock(&festival_range, &clock_of("1602-09-15")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&festival_range, &clock_of("1602-09-16")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&festival_range, &clock_of("1602-09-18")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&festival_range, &clock_of("1602-09-19")), (false, false));
+        // Recurs annually across years!
+        assert_eq!(calendar_record_matches_clock(&festival_range, &clock_of("1603-09-16")), (true, false));
+
+        // Also works when `end_month` is omitted (`None` defaults to `month`).
+        let mut festival_implicit_end_month = festival_range.clone();
+        festival_implicit_end_month.end_month = None;
+        assert_eq!(calendar_record_matches_clock(&festival_implicit_end_month, &clock_of("1602-09-16")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&festival_implicit_end_month, &clock_of("1602-09-19")), (false, false));
+
+        // 2. Cross-month AnnualDate: 9月28日-10月2日
+        let cross_month = WorldPremiseRecord {
+            id: "lore:autumn:L1".into(),
+            source_id: "lore:autumn#L1".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(28),
+            end_month: Some(10),
+            end_day: Some(2),
+            weekday: None,
+            resolved: false,
+            text: "每年9月28日-10月2日秋收市集".into(),
+        };
+        assert_eq!(calendar_record_matches_clock(&cross_month, &clock_of("1602-09-27")), (false, false));
+        assert_eq!(calendar_record_matches_clock(&cross_month, &clock_of("1602-09-28")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&cross_month, &clock_of("1602-09-30")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&cross_month, &clock_of("1602-10-01")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&cross_month, &clock_of("1602-10-02")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&cross_month, &clock_of("1602-10-03")), (false, false));
+
+        // 3. Year-wrapping AnnualDate: 12月28日-1月3日
+        let year_wrap = WorldPremiseRecord {
+            id: "lore:winter:L1".into(),
+            source_id: "lore:winter#L1".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(12),
+            day: Some(28),
+            end_month: Some(1),
+            end_day: Some(3),
+            weekday: None,
+            resolved: false,
+            text: "每年12月28日-1月3日岁末灯节".into(),
+        };
+        assert_eq!(calendar_record_matches_clock(&year_wrap, &clock_of("1602-12-27")), (false, false));
+        assert_eq!(calendar_record_matches_clock(&year_wrap, &clock_of("1602-12-30")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&year_wrap, &clock_of("1603-01-01")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&year_wrap, &clock_of("1603-01-04")), (false, false));
+
+        // 4. MonthlyDay multi-day range: 每月15-18日
+        let monthly_range = WorldPremiseRecord {
+            id: "lore:port:L5".into(),
+            source_id: "lore:port#L5".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::MonthlyDay,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: None,
+            day: Some(15),
+            end_month: None,
+            end_day: Some(18),
+            weekday: None,
+            resolved: false,
+            text: "每月15-18日港口例行清关".into(),
+        };
+        assert_eq!(calendar_record_matches_clock(&monthly_range, &clock_of("1602-08-14")), (false, false));
+        assert_eq!(calendar_record_matches_clock(&monthly_range, &clock_of("1602-08-15")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&monthly_range, &clock_of("1602-08-17")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&monthly_range, &clock_of("1602-08-18")), (true, false));
+        assert_eq!(calendar_record_matches_clock(&monthly_range, &clock_of("1602-08-19")), (false, false));
+    }
+
+    #[test]
+    fn w2d_same_day_distinct_events_from_same_lore_entry_pair_while_duplicates_rejected() {
+        let clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15");
+
+        let ceremony_l10 = WorldPremiseRecord {
+            id: "lore:city_cal:L10".into(),
+            source_id: "lore:city_cal#L10".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "每年9月15日举行开学仪式".into(),
+        };
+        let traffic_l11 = WorldPremiseRecord {
+            id: "lore:city_cal:L11".into(),
+            source_id: "lore:city_cal#L11".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "每年9月15日实施全城交通管制".into(),
+        };
+        let bell_l12 = WorldPremiseRecord {
+            id: "lore:city_cal:L12".into(),
+            source_id: "lore:city_cal#L12".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "每年9月15日钟楼鸣放礼炮".into(),
+        };
+
+        // 1. Two distinct events on the same day from L10 & L11 of the same entry pair cleanly!
+        let out_distinct = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_same_day".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![ceremony_l10.clone(), traffic_l11.clone()],
+            active_source_ids: vec!["city_cal".into()],
+            ..Default::default()
+        });
+        assert!(out_distinct.diagnostic.adopted);
+        assert_eq!(out_distinct.diagnostic.checked_pairs, 1);
+        let cand1 = out_distinct.candidate.expect("same-day distinct pair adopted");
+        assert_eq!(cand1.kind, WorldInferenceKind::Coincidence);
+        assert_eq!(
+            cand1.premises,
+            vec!["lore:city_cal:L10".to_string(), "lore:city_cal:L11".to_string()]
+        );
+        assert!(cand1.cue.contains("开学仪式"));
+        assert!(cand1.cue.contains("全城交通管制"));
+        assert!(cand1.dedup_key.contains("lore:city_cal:L10+lore:city_cal:L11"));
+
+        // 2. A different same-day pair (L10 + L12) gets a distinct dedup_key including its premise IDs!
+        let out_other_pair = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_same_day_2".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![ceremony_l10.clone(), bell_l12],
+            active_source_ids: vec!["city_cal".into()],
+            recent_suppression_keys: vec![cand1.dedup_key.clone()],
+            ..Default::default()
+        });
+        assert!(out_other_pair.diagnostic.adopted);
+        let cand2 = out_other_pair.candidate.expect("second distinct same-day pair");
+        assert_ne!(cand1.dedup_key, cand2.dedup_key);
+        assert!(cand2.dedup_key.contains("lore:city_cal:L10+lore:city_cal:L12"));
+
+        // 3. Exact duplicate copy of `开学仪式` on another line is rejected!
+        let ceremony_dup_exact = WorldPremiseRecord {
+            id: "lore:city_cal:L15".into(),
+            source_id: "lore:city_cal#L15".into(),
+            ..ceremony_l10.clone()
+        };
+        let out_dup_exact = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_dup_exact".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![ceremony_l10.clone(), ceremony_dup_exact],
+            ..Default::default()
+        });
+        assert!(!out_dup_exact.diagnostic.adopted);
+        assert_eq!(out_dup_exact.diagnostic.checked_pairs, 0);
+
+        // 4. Verb/date-format variant copy of `开学仪式` (`9月15日举办开学仪式` / `九月十五日：开学仪式`)
+        //    is ALSO rejected even across different source entries!
+        let ceremony_dup_variant = WorldPremiseRecord {
+            id: "lore:other_entry:L3".into(),
+            source_id: "lore:other_entry#L3".into(),
+            text: "九月十五日：举办开学仪式".into(),
+            ..ceremony_l10.clone()
+        };
+        let out_dup_variant = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_dup_variant".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock),
+            records: vec![ceremony_l10, ceremony_dup_variant],
+            ..Default::default()
+        });
+        assert!(!out_dup_variant.diagnostic.adopted);
+        assert_eq!(out_dup_variant.diagnostic.checked_pairs, 0);
     }
 }
