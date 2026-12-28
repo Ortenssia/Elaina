@@ -1,22 +1,62 @@
-use std::{collections::VecDeque, pin::Pin, sync::OnceLock};
+use std::{collections::VecDeque, pin::Pin, sync::{OnceLock, RwLock}};
 
 use futures::{stream, Stream, StreamExt};
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
 
+const PRE_SEND_CONNECT_RETRY_DELAYS_MS: &[u64] = &[250, 600];
+
+fn build_shared_http_client() -> HttpClient {
+    HttpClient::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .build()
+        .expect("Failed to build shared HTTP client")
+}
+
+fn shared_http_client_cell() -> &'static RwLock<HttpClient> {
+    static CLIENT: OnceLock<RwLock<HttpClient>> = OnceLock::new();
+    CLIENT.get_or_init(|| RwLock::new(build_shared_http_client()))
+}
+
 fn shared_http_client() -> HttpClient {
-    static CLIENT: OnceLock<HttpClient> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            HttpClient::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(std::time::Duration::from_secs(20))
-                .pool_idle_timeout(std::time::Duration::from_secs(90))
-                .tcp_keepalive(std::time::Duration::from_secs(30))
-                .build()
-                .expect("Failed to build shared HTTP client")
-        })
+    shared_http_client_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+/// Rebuild the shared process-wide HTTP client to drop stale TCP/TLS/HTTP2 pools and re-read
+/// live OS system-proxy / TUN settings after an IP or proxy switch.
+pub(crate) fn refresh_shared_http_client() -> HttpClient {
+    let fresh = build_shared_http_client();
+    let mut guard = shared_http_client_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = fresh.clone();
+    fresh
+}
+
+/// Strictly identifies pre-send connection / TLS handshake errors where NO HTTP request body
+/// has been transmitted to the upstream API (0 billing, 0 duplicate generation).
+fn is_transient_pre_send_connect_error(err: &reqwest::Error) -> bool {
+    if err.is_connect() {
+        return true;
+    }
+    if err.status().is_none() && !err.is_timeout() && !err.is_body() && !err.is_decode() {
+        let msg = err.to_string().to_ascii_lowercase();
+        if msg.contains("unexpected eof during handshake")
+            || msg.contains("during handshake")
+            || msg.contains("connection refused")
+            || msg.contains("proxy")
+            || msg.contains("tunnel")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 use crate::infra::providers::openai_stream::ChatStreamEvent;
@@ -87,7 +127,6 @@ pub struct OneShotChatReply {
 /// Shared model client; native wire formats are translated at the HTTP boundary.
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
-    client: HttpClient,
     default_timeout_seconds: u32,
     api_type: ProviderApiType,
     model_parameters: std::collections::HashMap<String, ModelRequestParameters>,
@@ -111,7 +150,6 @@ impl OpenAiCompatClient {
         temperature: f64,
     ) -> Self {
         Self {
-            client: shared_http_client(),
             default_timeout_seconds: timeout_seconds,
             api_type: ProviderApiType::default(),
             model_parameters: Default::default(),
@@ -173,15 +211,21 @@ impl OpenAiCompatClient {
         )
     }
 
-    fn request_for_model(&self, endpoint: String, model: &str) -> reqwest::RequestBuilder {
+    fn request_for_model_with_client(
+        &self,
+        http_client: &HttpClient,
+        endpoint: String,
+        model: &str,
+    ) -> reqwest::RequestBuilder {
         let timeout_secs = self.timeout_seconds_for(model);
-        self.client
+        http_client
             .post(endpoint)
             .timeout(std::time::Duration::from_secs(timeout_secs))
     }
 
-    fn request_for_streaming_model(
+    fn request_for_streaming_model_with_client(
         &self,
+        http_client: &HttpClient,
         endpoint: String,
         model: &str,
         header_timeout_secs: u64,
@@ -193,7 +237,7 @@ impl OpenAiCompatClient {
             .timeout_seconds_for(model)
             .saturating_mul(6)
             .max(header_timeout_secs.saturating_add(300));
-        self.client
+        http_client
             .post(endpoint)
             .timeout(std::time::Duration::from_secs(total_cap_secs))
     }
@@ -248,16 +292,31 @@ impl OpenAiCompatClient {
         let total = candidates.len();
         let mut last_err: Option<crate::AppError> = None;
 
+        let mut http_client = shared_http_client();
+
         for (attempt_idx, (slot, candidate_key)) in candidates.into_iter().enumerate() {
             let has_next = attempt_idx + 1 < total;
-            let builder = if streaming {
-                self.request_for_streaming_model(endpoint.clone(), &model, header_timeout_secs)
-            } else {
-                self.request_for_model(endpoint.clone(), &model)
-            };
-            let (authed, resolved_secret) =
-                match protocol::apply_auth(&self.client, self.api_type, builder, &candidate_key)
-                    .await
+            let mut resolved_secret: Option<String> = None;
+            let mut send_result: Option<Result<reqwest::Response>> = None;
+
+            for connect_attempt in 0..=PRE_SEND_CONNECT_RETRY_DELAYS_MS.len() {
+                let builder = if streaming {
+                    self.request_for_streaming_model_with_client(
+                        &http_client,
+                        endpoint.clone(),
+                        &model,
+                        header_timeout_secs,
+                    )
+                } else {
+                    self.request_for_model_with_client(&http_client, endpoint.clone(), &model)
+                };
+                let (authed, secret) = match protocol::apply_auth(
+                    &http_client,
+                    self.api_type,
+                    builder,
+                    &candidate_key,
+                )
+                .await
                 {
                     Ok(pair) => pair,
                     Err(err) => {
@@ -269,23 +328,58 @@ impl OpenAiCompatClient {
                                 "{operation} auth failed for key #{slot}/{total}, rotating to next key"
                             );
                             last_err = Some(err);
-                            continue;
+                            send_result = None;
+                            break;
                         }
                         return Err(err);
                     }
                 };
-            let req = authed.json(&body);
-            let send_result = if streaming {
-                match tokio::time::timeout(header_timeout, req.send()).await {
-                    Ok(result) => result.map_err(crate::AppError::from),
-                    Err(_) => Err(crate::AppError::Api(format!(
-                        "[timeout] {operation} timed out waiting for response headers after {header_timeout_secs}s ({endpoint})"
-                    ))),
+                resolved_secret = secret;
+                let req = authed.json(&body);
+                let raw_result = if streaming {
+                    match tokio::time::timeout(header_timeout, req.send()).await {
+                        Ok(res) => res,
+                        Err(_) => {
+                            send_result = Some(Err(crate::AppError::Api(format!(
+                                "[timeout] {operation} timed out waiting for response headers after {header_timeout_secs}s ({endpoint})"
+                            ))));
+                            break;
+                        }
+                    }
+                } else {
+                    req.send().await
+                };
+                match raw_result {
+                    Ok(resp) => {
+                        send_result = Some(Ok(resp));
+                        break;
+                    }
+                    Err(req_err) => {
+                        if is_transient_pre_send_connect_error(&req_err)
+                            && connect_attempt < PRE_SEND_CONNECT_RETRY_DELAYS_MS.len()
+                        {
+                            let delay_ms = PRE_SEND_CONNECT_RETRY_DELAYS_MS[connect_attempt];
+                            tracing::warn!(
+                                slot,
+                                connect_attempt = connect_attempt + 1,
+                                delay_ms,
+                                error = %req_err,
+                                "{operation} pre-send connect/TLS handshake error ({endpoint}); refreshing HTTP client and retrying"
+                            );
+                            http_client = refresh_shared_http_client();
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            continue;
+                        }
+                        send_result = Some(Err(crate::AppError::from(req_err)));
+                        break;
+                    }
                 }
-            } else {
-                req.send().await.map_err(crate::AppError::from)
+            }
+
+            let Some(attempt_result) = send_result else {
+                continue;
             };
-            let response = match send_result {
+            let response = match attempt_result {
                 Ok(resp) => resp,
                 Err(err) => {
                     key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(504));
@@ -967,30 +1061,67 @@ impl OpenAiCompatClient {
         let total = candidates.len();
         let mut last_err: Option<crate::AppError> = None;
 
+        let mut http_client = shared_http_client();
+
         for (attempt_idx, (slot, candidate_key)) in candidates.into_iter().enumerate() {
             let has_next = attempt_idx + 1 < total;
-            let (authed, resolved_secret) = match protocol::apply_auth(
-                &self.client,
-                self.api_type,
-                self.request_for_model(endpoint.to_string(), model),
-                &candidate_key,
-            )
-            .await
-            {
-                Ok(pair) => pair,
-                Err(err) => {
-                    key_pool::mark_key_failed(&self.base_url, &candidate_key, None);
-                    if has_next {
-                        last_err = Some(err);
-                        continue;
+            let mut resolved_secret: Option<String> = None;
+            let mut send_result: Option<Result<reqwest::Response>> = None;
+
+            for connect_attempt in 0..=PRE_SEND_CONNECT_RETRY_DELAYS_MS.len() {
+                let (authed, secret) = match protocol::apply_auth(
+                    &http_client,
+                    self.api_type,
+                    self.request_for_model_with_client(&http_client, endpoint.to_string(), model),
+                    &candidate_key,
+                )
+                .await
+                {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        key_pool::mark_key_failed(&self.base_url, &candidate_key, None);
+                        if has_next {
+                            last_err = Some(err);
+                            send_result = None;
+                            break;
+                        }
+                        return Err(err);
                     }
-                    return Err(err);
+                };
+                resolved_secret = secret;
+                match authed.json(body).send().await {
+                    Ok(resp) => {
+                        send_result = Some(Ok(resp));
+                        break;
+                    }
+                    Err(req_err) => {
+                        if is_transient_pre_send_connect_error(&req_err)
+                            && connect_attempt < PRE_SEND_CONNECT_RETRY_DELAYS_MS.len()
+                        {
+                            let delay_ms = PRE_SEND_CONNECT_RETRY_DELAYS_MS[connect_attempt];
+                            tracing::warn!(
+                                slot,
+                                connect_attempt = connect_attempt + 1,
+                                delay_ms,
+                                error = %req_err,
+                                "{operation} pre-send connect/TLS handshake error ({endpoint}); refreshing HTTP client and retrying"
+                            );
+                            http_client = refresh_shared_http_client();
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                            continue;
+                        }
+                        send_result = Some(Err(crate::AppError::from(req_err)));
+                        break;
+                    }
                 }
+            }
+
+            let Some(attempt_result) = send_result else {
+                continue;
             };
-            let response = match authed.json(body).send().await {
+            let response = match attempt_result {
                 Ok(resp) => resp,
-                Err(req_err) => {
-                    let err = crate::AppError::from(req_err);
+                Err(err) => {
                     key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(504));
                     if has_next {
                         tracing::warn!(
@@ -2045,5 +2176,50 @@ mod tests {
             "generic HTTP 400 must not waste a duplicate request"
         );
         srv2.abort();
+    }
+
+    #[tokio::test]
+    async fn pre_send_tls_handshake_eof_refreshes_http_client_and_retries_twice() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // Bind a raw TCP listener on localhost and speak HTTPS to it; dropping the socket
+        // immediately on accept produces the exact `unexpected EOF during handshake` pre-send
+        // connect error. The client MUST refresh the shared HttpClient and retry 2 times
+        // (total 3 handshake attempts) without leaking or hanging.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = Arc::clone(&accepted);
+        let srv = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                drop(socket);
+            }
+        });
+
+        let client = OpenAiCompatClient::new(format!("https://{addr}"), "k".into(), 5, 64, 0.2);
+        let err = client
+            .chat_raw_messages_once(
+                "gpt-4o",
+                &[json!({"role": "user", "content": "ping"})],
+                None,
+                None,
+            )
+            .await
+            .expect_err("raw TCP drop during TLS handshake must eventually return error");
+        let err_str = err.to_string().to_ascii_lowercase();
+        assert!(
+            err_str.contains("connect") || err_str.contains("handshake") || err_str.contains("eof"),
+            "unexpected error string: {err_str}"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1 + super::PRE_SEND_CONNECT_RETRY_DELAYS_MS.len(),
+            "pre-send TLS handshake EOF must execute 1 initial attempt + 2 retries after refreshing client"
+        );
+        srv.abort();
     }
 }

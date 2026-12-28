@@ -190,45 +190,61 @@ impl reqwest::dns::Resolve for SsrfSafeDnsResolver {
     }
 }
 
-fn shared_direct_proxy_http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .dns_resolver(Arc::new(SsrfSafeDnsResolver))
-            .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
-            .connect_timeout(Duration::from_secs(12))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .tcp_keepalive(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("Failed to initialize shared direct sandbox proxy HTTP client")
-    })
+fn build_direct_proxy_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .dns_resolver(Arc::new(SsrfSafeDnsResolver))
+        .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(12))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("Failed to initialize shared direct sandbox proxy HTTP client")
+}
+
+fn direct_proxy_client_cell() -> &'static std::sync::RwLock<reqwest::Client> {
+    static CLIENT: OnceLock<std::sync::RwLock<reqwest::Client>> = OnceLock::new();
+    CLIENT.get_or_init(|| std::sync::RwLock::new(build_direct_proxy_http_client()))
 }
 
 /// Dedicated HTTP client used only when an explicit `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
 /// environment variable is configured. Uses the OS DNS resolver so hostname-based local/LAN
 /// proxies (e.g. `http://localhost:7890`, `http://proxy.local:7890`) are not rejected by
 /// `SsrfSafeDnsResolver`, while `validate_proxy_url_static` still guards target & redirect URLs.
-fn shared_env_proxy_http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
-            .connect_timeout(Duration::from_secs(12))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .tcp_keepalive(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("Failed to initialize shared env-proxy sandbox HTTP client")
-    })
+fn build_env_proxy_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(12))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("Failed to initialize shared env-proxy sandbox HTTP client")
 }
 
-fn shared_proxy_http_client(use_env_proxy: bool) -> &'static reqwest::Client {
-    if use_env_proxy {
-        shared_env_proxy_http_client()
+fn env_proxy_client_cell() -> &'static std::sync::RwLock<reqwest::Client> {
+    static CLIENT: OnceLock<std::sync::RwLock<reqwest::Client>> = OnceLock::new();
+    CLIENT.get_or_init(|| std::sync::RwLock::new(build_env_proxy_http_client()))
+}
+
+fn shared_proxy_http_client(use_env_proxy: bool) -> reqwest::Client {
+    let cell = if use_env_proxy {
+        env_proxy_client_cell()
     } else {
-        shared_direct_proxy_http_client()
-    }
+        direct_proxy_client_cell()
+    };
+    cell.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn refresh_proxy_http_client(use_env_proxy: bool) -> reqwest::Client {
+    let (cell, fresh) = if use_env_proxy {
+        (env_proxy_client_cell(), build_env_proxy_http_client())
+    } else {
+        (direct_proxy_client_cell(), build_direct_proxy_http_client())
+    };
+    let mut guard = cell.write().unwrap_or_else(|e| e.into_inner());
+    *guard = fresh.clone();
+    fresh
 }
 
 /// Maps the custom `elaina-sandbox` URI scheme to the exact browser origin for every target OS.
@@ -1138,7 +1154,7 @@ async fn fetch_proxy_url(
     // If upstream rejects HEAD (405/501), fall through cleanly to the cached GET path.
     let use_env_proxy = has_explicit_env_proxy();
     if profile.enable_head_probe && is_head && range_header.is_none() {
-        let client = shared_proxy_http_client(use_env_proxy);
+        let mut client = shared_proxy_http_client(use_env_proxy);
         let mut head_url = current_url.clone();
         let mut head_fallback_to_get = false;
         for hop in 0..=PROXY_MAX_REDIRECTS {
@@ -1160,14 +1176,28 @@ async fn fetch_proxy_url(
                     };
                 }
             }
-            let resp = match client
+            let first_try = client
                 .head(head_url.clone())
                 .header(reqwest::header::USER_AGENT, profile.user_agent)
                 .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
                 .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
                 .send()
-                .await
-            {
+                .await;
+            let head_res = match first_try {
+                Err(e) if e.is_connect() => {
+                    client = refresh_proxy_http_client(use_env_proxy);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    client
+                        .head(head_url.clone())
+                        .header(reqwest::header::USER_AGENT, profile.user_agent)
+                        .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+                        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+                        .send()
+                        .await
+                }
+                other => other,
+            };
+            let resp = match head_res {
                 Ok(r) => r,
                 Err(e) if e.is_timeout() => {
                     return build_proxy_error_response(
@@ -1475,7 +1505,7 @@ async fn fetch_proxy_url(
         }
     };
 
-    let client = shared_proxy_http_client(use_env_proxy);
+    let mut client = shared_proxy_http_client(use_env_proxy);
     let mut retried_with_referer = false;
 
     for hop in 0..=PROXY_MAX_REDIRECTS {
@@ -1495,18 +1525,30 @@ async fn fetch_proxy_url(
             }
         }
 
-        let mut req_builder = client
-            .get(current_url.clone())
-            .header(reqwest::header::USER_AGENT, profile.user_agent)
-            .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
-            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8");
-        if retried_with_referer {
-            if let Some(referer) = current_url.host_str().and_then(host_specific_referer) {
-                req_builder = req_builder.header(reqwest::header::REFERER, referer);
+        let build_get = |http: &reqwest::Client| {
+            let mut rb = http
+                .get(current_url.clone())
+                .header(reqwest::header::USER_AGENT, profile.user_agent)
+                .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+                .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8");
+            if retried_with_referer {
+                if let Some(referer) = current_url.host_str().and_then(host_specific_referer) {
+                    rb = rb.header(reqwest::header::REFERER, referer);
+                }
             }
-        }
+            rb
+        };
 
-        let mut resp = match req_builder.send().await {
+        let get_res = match build_get(&client).send().await {
+            Err(e) if e.is_connect() => {
+                client = refresh_proxy_http_client(use_env_proxy);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                build_get(&client).send().await
+            }
+            other => other,
+        };
+
+        let mut resp = match get_res {
             Ok(r) => r,
             Err(e) if e.is_timeout() => {
                 return in_flight_guard.finish_text_error(504, "Proxy upstream timed out", is_head);
