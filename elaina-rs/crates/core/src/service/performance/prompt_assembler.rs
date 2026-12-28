@@ -259,6 +259,7 @@ struct DepthInjection {
     cached_tokens: Option<usize>,
     shed_tier: Option<ShedPriority>,
     skip_prompt_only_regex: bool,
+    coalesce_native_d1: bool,
 }
 
 impl DepthInjection {
@@ -272,6 +273,7 @@ impl DepthInjection {
             cached_tokens: None,
             shed_tier: None,
             skip_prompt_only_regex: false,
+            coalesce_native_d1: false,
         }
     }
 
@@ -282,6 +284,11 @@ impl DepthInjection {
 
     fn with_skip_prompt_only_regex(mut self, skip: bool) -> Self {
         self.skip_prompt_only_regex = skip;
+        self
+    }
+
+    fn with_coalesce_native_d1(mut self) -> Self {
+        self.coalesce_native_d1 = true;
         self
     }
 
@@ -1627,13 +1634,16 @@ pub fn assemble_theater_prompt_with_extras(
             } else {
                 "# 结构化记忆表册（当前最新场景、地图、人物状态与背包事实，写作时须严格对齐细节）"
             };
-            depth_injections.push(DepthInjection::new(
-                1,
-                88,
-                PromptRole::System,
-                "结构化记忆表册 (Memory Ledger @D1)".into(),
-                format!("{ledger_header}\n{md_tables}"),
-            ));
+            depth_injections.push(
+                DepthInjection::new(
+                    1,
+                    88,
+                    PromptRole::System,
+                    "结构化记忆表册 (Memory Ledger @D1)".into(),
+                    format!("{ledger_header}\n{md_tables}"),
+                )
+                .with_coalesce_native_d1(),
+            );
         }
         if input.memory_table_auto_extract {
             let active_mvu_stat = input.stat_data.or(cbs_state.stat_data);
@@ -1692,7 +1702,8 @@ pub fn assemble_theater_prompt_with_extras(
                 format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
                 format!("{rag_heading}\n{}", lines.join("\n\n")),
             )
-            .with_shed_tier(ShedPriority::RecalledMemories),
+            .with_shed_tier(ShedPriority::RecalledMemories)
+            .with_coalesce_native_d1(),
         );
         applied_regex_names.push(format!(
             "历史精准召回 (RAG · {} 段)",
@@ -2811,29 +2822,54 @@ pub fn assemble_theater_prompt_with_extras(
 
     // Apply `@D` in-chat depth injections onto `selected_history`
     // Depth 0 = after the latest message; depth K = K messages before the end.
+    // On third-party presets (`!preset.is_builtin`), coalesce consecutive Theater-native `@D1`
+    // read-only System blocks (RAG + Memory Ledger) into a single System message right before the
+    // current user turn so multi-role third-party presets keep minimal fragmentation near their
+    // `@D0` / `Post-History` / `Assistant Prefill` tail.
     depth_injections.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.order.cmp(&b.order)));
-    // Insert from largest depth to smallest so lower-depth offsets remain exact,
-    // or compute insertion slots before materializing.
     let base_len = selected_history.len();
-    let mut bucket_at_slot: Vec<Vec<DraftMessage>> = (0..=base_len).map(|_| Vec::new()).collect();
+    let mut bucket_at_slot: Vec<Vec<(DraftMessage, bool)>> =
+        (0..=base_len).map(|_| Vec::new()).collect();
+    let coalesce_d1_for_third_party = !preset.builtin;
     for inj in depth_injections {
         let slot = base_len.saturating_sub(inj.depth);
-        bucket_at_slot[slot].push(DraftMessage {
-            role: inj.role,
-            source: inj.source,
-            content: inj.content,
-            attachments: Vec::new(),
-            cached_tokens: inj.cached_tokens,
-            from_chat_history: false,
-            skip_prompt_only_regex: inj.skip_prompt_only_regex,
-        });
+        let can_coalesce =
+            coalesce_d1_for_third_party && inj.coalesce_native_d1 && inj.role == PromptRole::System;
+        if can_coalesce {
+            if let Some((first_msg, _)) = bucket_at_slot[slot]
+                .iter_mut()
+                .find(|(m, c)| *c && m.role == PromptRole::System)
+            {
+                if !first_msg.content.is_empty() && !inj.content.is_empty() {
+                    first_msg.content.push_str("\n\n");
+                }
+                first_msg.content.push_str(&inj.content);
+                first_msg.source.push_str(" + ");
+                first_msg.source.push_str(&inj.source);
+                first_msg.cached_tokens = None;
+                first_msg.skip_prompt_only_regex &= inj.skip_prompt_only_regex;
+                continue;
+            }
+        }
+        bucket_at_slot[slot].push((
+            DraftMessage {
+                role: inj.role,
+                source: inj.source,
+                content: inj.content,
+                attachments: Vec::new(),
+                cached_tokens: inj.cached_tokens,
+                from_chat_history: false,
+                skip_prompt_only_regex: inj.skip_prompt_only_regex,
+            },
+            can_coalesce,
+        ));
     }
     let mut chat_with_injections: Vec<DraftMessage> = Vec::with_capacity(base_len + 8);
     for (idx, msg) in selected_history.into_iter().enumerate() {
-        chat_with_injections.append(&mut bucket_at_slot[idx]);
+        chat_with_injections.extend(bucket_at_slot[idx].drain(..).map(|(m, _)| m));
         chat_with_injections.push(msg);
     }
-    chat_with_injections.append(&mut bucket_at_slot[base_len]);
+    chat_with_injections.extend(bucket_at_slot[base_len].drain(..).map(|(m, _)| m));
 
     // Combine pre_history + chat_with_injections + post_history_rel
     let mut combined: Vec<DraftMessage> = Vec::new();
@@ -10453,6 +10489,166 @@ mod tests {
             tight_on.trace.history_turns_included,
             tight_off.trace.history_turns_included,
             "world inference must NEVER cause additional history eviction"
+        );
+    }
+
+    #[test]
+    fn third_party_preset_coalesces_native_d1_context_and_preserves_tail_zero_d0() {
+        let mut preset = default_direct_narrative_preset();
+        preset.id = "preset_third_party_jb".into();
+        preset.name = "ThirdPartyJB".into();
+        preset.builtin = false;
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.prefill_mode = PrefillMode::AssistantMessage;
+        preset.assistant_prefill = "<game>\n".into();
+        preset.prompts.push(crate::domain::stage::PromptBlock {
+            id: "jb_d0".into(),
+            identifier: "jb_d0".into(),
+            name: "Preset D0 Tail".into(),
+            role: PromptRole::System,
+            content: "PRESET_D0_ANCHOR".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::InChat,
+            injection_depth: 0,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+
+        let card = sample_card();
+        let history = vec![HistoryTurnPair {
+            node_id: Some("n1".into()),
+            user_text: Some("前情行动".into()),
+            assistant_text: "前情回应".into(),
+            attachments: Vec::new(),
+        }];
+        let recalled = vec![RecalledHistoryExcerpt {
+            node_id: "old_1".into(),
+            chapter_index: 1,
+            time_label: Some("第1天".into()),
+            excerpt: "昨晚借给老师三十万。".into(),
+            score: 0.9,
+            matched_by_semantic: true,
+        }];
+        let mut tables = crate::service::performance::default_theater_memory_tables();
+        tables[0].rows.push(vec![
+            "05:05".into(),
+            "宗主府寝殿".into(),
+            "晴".into(),
+            "叶婉君".into(),
+            "主位".into(),
+        ]);
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "龙傲天",
+            session_id: "s_jb_coalesce",
+            turn_index: 2,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "推门出去看看。",
+            last_char_message: "前情回应",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let out = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "推门出去看看。",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "龙傲天",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 2,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 4,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &tables,
+                memory_table_enabled: true,
+                memory_table_auto_extract: false, // Sidecar mode: zero @D0 native protocol
+                recalled_memories: &recalled,
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        let cur_user_idx = out
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source == "当前玩家输入")
+            .expect("current user message present");
+        let native_d1_indices: Vec<usize> = out
+            .trace
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m.source.contains("远古剧情精准召回") || m.source.contains("Memory Ledger @D1")
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        assert_eq!(
+            native_d1_indices.len(),
+            1,
+            "RAG + Memory Ledger on third-party preset must coalesce into 1 single @D1 System message, got {:?}",
+            out.trace
+                .messages
+                .iter()
+                .map(|m| &m.source)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            native_d1_indices[0] < cur_user_idx,
+            "coalesced @D1 native context must sit strictly BEFORE current user turn"
+        );
+        let coalesced_msg = &out.trace.messages[native_d1_indices[0]];
+        assert!(coalesced_msg.content.contains("昨晚借给老师三十万"));
+        assert!(coalesced_msg.content.contains("宗主府寝殿"));
+
+        // Everything AFTER current user turn must belong strictly to the preset (@D0 + Prefill),
+        // with zero Theater-native @D0 protocol injections.
+        let tail_after_user = &out.trace.messages[(cur_user_idx + 1)..];
+        assert!(
+            tail_after_user
+                .iter()
+                .all(|m| !m.source.contains("记忆表册自动更新协议")),
+            "Sidecar mode must inject zero @D0 native memory protocol after user turn"
+        );
+        assert!(
+            tail_after_user.iter().any(|m| m.content.contains("PRESET_D0_ANCHOR")),
+            "preset @D0 block must stay intact after user turn"
+        );
+        assert_eq!(
+            tail_after_user.last().map(|m| m.content.as_str()),
+            Some("<game>\n"),
+            "preset Assistant Prefill must remain the final message untouched"
         );
     }
 }

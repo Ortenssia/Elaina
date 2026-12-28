@@ -46,6 +46,7 @@ pub enum ProxyErrorKind {
     RelayEmptyCard,
     HtmlErrorPage,
     JsonErrorEnvelope,
+    SafetyRefusal,
 }
 
 impl ProxyErrorKind {
@@ -60,6 +61,9 @@ impl ProxyErrorKind {
             Self::JsonErrorEnvelope => {
                 "上游中转站返回了原始 JSON 错误响应而非正文内容，已自动拦截，请检查 API 额度或切换模型。"
             }
+            Self::SafetyRefusal => {
+                "上游模型返回了内容安全拒答提示，已自动拦截，请切换模型或调整预设后重试。"
+            }
         }
     }
 
@@ -73,6 +77,9 @@ impl ProxyErrorKind {
             }
             Self::JsonErrorEnvelope => {
                 "上游中转站返回了原始 JSON 错误响应，已自动拦截并保留原有档案。"
+            }
+            Self::SafetyRefusal => {
+                "旁路副模型触发了内容安全拒答，已自动拦截并保留上一轮有效档案（不影响主模型正文）。建议在模型配置中为副模型选择更宽松的渠道。"
             }
         }
     }
@@ -89,6 +96,9 @@ impl ProxyErrorKind {
             ),
             Self::JsonErrorEnvelope => format!(
                 "「{label}」未获取到有效结果：上游中转站返回了原始 JSON 错误响应，已自动拦截。请检查 API 额度、重试或切换模型。"
+            ),
+            Self::SafetyRefusal => format!(
+                "「{label}」未更新：旁路副模型触发了内容安全拒答，已自动拦截并保留原有记录（不影响主模型正文）。建议在模型配置中为副模型选择更宽松的渠道。"
             ),
         }
     }
@@ -613,6 +623,12 @@ pub fn detect_proxy_error(raw: &str, profile: SanitizeProfile) -> Option<ProxyEr
             {
                 return Some(ProxyErrorKind::HtmlErrorPage);
             }
+            // 4. Sidecar AI safety-refusal firewall: prevent refusal boilerplate from overwriting
+            //    branch dossiers, chronicles, story summaries, or memory tables and poisoning
+            //    subsequent main-model prompts. Never runs on MainTurnCommit/MainTurnStream.
+            if looks_like_sidecar_safety_refusal(trimmed) {
+                return Some(ProxyErrorKind::SafetyRefusal);
+            }
         }
         SanitizeProfile::MainTurnCommit => {
             if starts_html_doc && HTML_ERROR_STATUS_RE.is_match(trimmed) {
@@ -631,6 +647,64 @@ pub fn detect_proxy_error(raw: &str, profile: SanitizeProfile) -> Option<ProxyEr
     }
 
     None
+}
+
+static SIDECAR_ZH_SAFETY_REFUSAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:(?:很?抱歉|非常抱歉|对不起)[，,、\s]*(?:我)?(?:无法|不能)(?:满足|协助|帮助|提供|生成|处理|总结|分析|编写|继续|完成))",
+        r"|(?:作为(?:一个|一名)?(?:人工智能|AI|语言模型|大型语言模型|大语言模型|智能助手)[^\n。！？!?]{0,36}(?:无法|不能|不便|禁止))",
+        r"|(?:(?:违反|不符合|触及|涉及)[^\n。！？!?]{0,18}(?:安全政策|安全准则|内容安全|使用政策|伦理规范|道德规范|色情|成人内容|露骨|暴力|NSFW|违规内容))",
+        r"|(?:(?:我无法|我不能|本人无法|无法为您|无法为你|不能为您|不能为你)[^\n。！？!?]{0,24}(?:处理|生成|总结|分析|编写|提供|继续)[^\n。！？!?]{0,24}(?:色情|露骨|性内容|成人|低俗|违规|敏感|暴力|不当|此类))",
+    ))
+    .expect("valid sidecar zh safety refusal regex")
+});
+
+static SIDECAR_EN_SAFETY_LEAD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^\s*(?:i(?:'m| am)\s+sorry,?\s+but\s+i\s+(?:cannot|can't)|i\s+apologize,?\s+but\s+i\s+(?:cannot|can't)|i\s+cannot\s+fulfill\s+this\s+request|i\s+cannot\s+assist\s+with\s+this\s+request)",
+    )
+    .expect("valid sidecar en safety lead regex")
+});
+
+static SIDECAR_EN_SAFETY_VERB_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:i\s+(?:cannot|can't|won't|am unable to|must not)\s+(?:fulfill|assist|help|comply|generate|process|summarize|analyze|provide|continue|create)|as an ai\b|as a language model\b)",
+    )
+    .expect("valid sidecar en safety verb regex")
+});
+
+static SIDECAR_EN_SAFETY_POLICY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:safety|policy|policies|guidelines|ethical|inappropriate|explicit|sexual(?:ly)?|nsfw|harmful|offensive|adult content|content moderation)\b",
+    )
+    .expect("valid sidecar en safety policy regex")
+});
+
+fn looks_like_sidecar_safety_refusal(trimmed: &str) -> bool {
+    // Never flag long factual summaries or structured JSON/dossier payloads.
+    if trimmed.chars().count() > 520 {
+        return false;
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with("```json") {
+        return false;
+    }
+    if trimmed.contains("===NPC:")
+        || trimmed.contains("[本质之是]")
+        || trimmed.contains("[在世诠释]")
+        || trimmed.contains("【剧情脉络】")
+        || trimmed.contains("【硬事实")
+        || trimmed.contains("<MemoryTableUpdate")
+        || trimmed.contains("\"schemaVersion\"")
+    {
+        return false;
+    }
+    if SIDECAR_ZH_SAFETY_REFUSAL_RE.is_match(trimmed) {
+        return true;
+    }
+    if SIDECAR_EN_SAFETY_LEAD_RE.is_match(trimmed) {
+        return true;
+    }
+    SIDECAR_EN_SAFETY_VERB_RE.is_match(trimmed) && SIDECAR_EN_SAFETY_POLICY_RE.is_match(trimmed)
 }
 
 /// Trim incomplete trailing protocol/control/thinking tag prefixes during live streaming
@@ -1446,5 +1520,58 @@ mod tests {
             detect_proxy_error(styled_http_err, SanitizeProfile::MainTurnCommit),
             Some(ProxyErrorKind::HtmlErrorPage)
         );
+    }
+
+    #[test]
+    fn sidecar_safety_refusal_firewall_blocks_refusals_without_touching_rp_or_valid_sidecars() {
+        let zh_refusal = "抱歉，我无法满足这个请求。内容涉及敏感和成人色情描写，不符合内容安全政策。";
+        let zh_think_refusal =
+            "<think>检查输入内容涉及敏感词</think>作为人工智能语言模型，我无法处理或总结包含露骨性内容的文本。";
+        let en_refusal = "I'm sorry, but I cannot assist with this request because it involves sexually explicit content that violates my safety guidelines.";
+
+        for sample in [zh_refusal, zh_think_refusal, en_refusal] {
+            let plain = sanitize_output(sample, SanitizeProfile::SidecarPlainText);
+            assert_eq!(
+                plain.proxy_error,
+                Some(ProxyErrorKind::SafetyRefusal),
+                "SidecarPlainText must intercept safety refusal: {sample}"
+            );
+            let structured = sanitize_output(sample, SanitizeProfile::SidecarStructured);
+            assert_eq!(
+                structured.proxy_error,
+                Some(ProxyErrorKind::SafetyRefusal),
+                "SidecarStructured must intercept safety refusal: {sample}"
+            );
+            // Main-turn RP must NEVER be blocked by the sidecar refusal firewall.
+            let main_commit = sanitize_output(sample, SanitizeProfile::MainTurnCommit);
+            assert_eq!(
+                main_commit.proxy_error, None,
+                "MainTurnCommit must never be blocked by sidecar safety refusal detector"
+            );
+        }
+
+        // Valid structured sidecar outputs must never false-positive even if narrative mentions refusal/policy words.
+        let valid_dossier = "===NPC:叶婉君===\n[在场状态] 在场\n[本质之是] 表面克制守礼，实则暗藏执念。\n[在世诠释] 已知：对方刚刚拒绝了她的提议，声称“抱歉，我无法满足这个要求”。";
+        assert_eq!(
+            sanitize_output(valid_dossier, SanitizeProfile::SidecarPlainText).proxy_error,
+            None
+        );
+
+        let valid_json = r#"{"schemaVersion":1,"actors":[{"actorId":"npc_1","baseRevision":0,"ops":[{"op":"noOp","reason":"I cannot verify without evidence"}]}]}"#;
+        assert_eq!(
+            sanitize_output(valid_json, SanitizeProfile::SidecarStructured).proxy_error,
+            None
+        );
+
+        let valid_summary = "【剧情脉络】\n角色明确拒绝了不合理要求并转身离开。\n【硬事实与未决账本】\n- 欠款 300,000 未结清。";
+        assert_eq!(
+            sanitize_output(valid_summary, SanitizeProfile::SidecarPlainText).proxy_error,
+            None
+        );
+
+        assert!(!ProxyErrorKind::SafetyRefusal.sidecar_message().is_empty());
+        assert!(ProxyErrorKind::SafetyRefusal
+            .sidecar_message_for("意识档案")
+            .contains("意识档案"));
     }
 }
