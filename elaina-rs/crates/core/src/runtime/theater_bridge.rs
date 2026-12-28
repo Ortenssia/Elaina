@@ -1520,9 +1520,15 @@ impl TheaterManager {
                                 })
                             {
                                 session.user_name_override = Some(custom_user_name.to_string());
+                                // Switch this session off any external global persona description
+                                // when an opening UI submits a custom protagonist name so the old
+                                // global `personaDescription` never collides with the UI-created
+                                // character profile.
+                                session.persona_id =
+                                    Some(crate::runtime::theater::PERSONA_CARD_NATIVE_ID.into());
                                 persona_name = custom_user_name.to_string();
                                 card_persona_pref_update = Some((
-                                    session.persona_id.clone(),
+                                    Some(crate::runtime::theater::PERSONA_CARD_NATIVE_ID.into()),
                                     session.user_name_override.clone(),
                                 ));
                                 mutated = true;
@@ -1598,11 +1604,24 @@ impl TheaterManager {
                         created_count += 1;
                     }
 
-                    // If only a standalone user message was passed, attach it as a node with empty stage prose.
+                    // If only a standalone user message was passed (e.g. interactive opening form
+                    // calling `updateVariablesWith` -> `createChatMessages([{role:'user'}])` ->
+                    // `triggerSlash('/trigger')`), inherit active branch `stat_data` onto the new
+                    // node so customized opening variables are immediately preserved on the leaf.
                     if let Some(orphan_user) = pending_user {
                         let now = Utc::now().to_rfc3339();
                         let node_id = new_protocol_id("node");
                         let parent_id = session.active_leaf_id.clone();
+                        let prev_stat = active_branch_stat_data(session, None);
+                        let stat_opt = if prev_stat
+                            .as_object()
+                            .map(|m| !m.is_empty())
+                            .unwrap_or(false)
+                        {
+                            Some(prev_stat)
+                        } else {
+                            None
+                        };
                         let stage_turn = TheaterTurn {
                             id: node_id.clone(),
                             role: "stage".into(),
@@ -1616,7 +1635,7 @@ impl TheaterManager {
                             inline_illustrations: Vec::new(),
                             thinking_text: None,
                             metrics: None,
-                            stat_data: None,
+                            stat_data: stat_opt.clone(),
                             raw_output: None,
                             extra: serde_json::Map::new(),
                             created_at: now.clone(),
@@ -1627,7 +1646,7 @@ impl TheaterManager {
                             user_input: Some(orphan_user),
                             user_attachments: Vec::new(),
                             stage_turn,
-                            stat_data: None,
+                            stat_data: stat_opt,
                             memory_tables: None,
                             variables: None,
                             lorebook_state: None,
@@ -5637,6 +5656,108 @@ mod tests {
             .await
             .unwrap();
         assert_deduped_session("execute_slash_command", &slash_res["session"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn opening_creator_create_user_message_clears_global_persona_and_inherits_stat_data() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_creator_submit_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        let global_persona = mgr
+            .save_persona(crate::domain::stage::UserPersona {
+                id: "persona_global_conflict".into(),
+                name: "龙傲天".into(),
+                description: "外部全局人设描述，绝不能留在UI创角后的会话里。".into(),
+                avatar_path: None,
+                updated_at: Utc::now().to_rfc3339(),
+            })
+            .unwrap();
+        mgr.set_default_persona(&global_persona.id).unwrap();
+
+        let session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("表单提交测试"), Some(0))
+            .unwrap();
+        // Starts with external global persona (simulating an opening UI card before submission).
+        assert_eq!(
+            session.persona_id.as_deref(),
+            Some(global_persona.id.as_str())
+        );
+
+        // Step 1: Opening UI calls `updateVariablesWith` on floor 0 to store customized `stat_data`.
+        mgr.bridge_variables_batch(
+            &session.id,
+            vec![VariableBatchOp {
+                op: "replace".into(),
+                scope: Some("message".into()),
+                message_id: Some(0),
+                key: None,
+                value: None,
+                vars: Some(json!({
+                    "stat_data": {
+                        "主角": { "姓名": "小林", "资产": 24000 },
+                        "当前地点": "涩谷咖啡馆"
+                    }
+                })),
+            }],
+        )
+        .unwrap();
+
+        // Step 2: Opening UI calls `createChatMessages([{ role: 'user', name: '小林', message }])`.
+        mgr.bridge_messages_batch(
+            &session.id,
+            vec![MessageBatchOp {
+                op: "create".into(),
+                message_id: None,
+                message_ids: None,
+                range: None,
+                role: None,
+                message: None,
+                messages: Some(vec![json!({
+                    "role": "user",
+                    "name": "小林",
+                    "message": "我叫小林，刚注册加入 Liaison。"
+                })]),
+                swipe_id: None,
+                direction: None,
+                hidden: None,
+                stat_data: None,
+            }],
+        )
+        .unwrap();
+
+        let refreshed = mgr.get_session(&session.id).unwrap();
+        // 1. Session persona must switch to card-native (clearing external global personaDescription)
+        //    while preserving the UI-submitted custom name `"小林"`.
+        assert_eq!(
+            refreshed.persona_id.as_deref(),
+            Some(crate::runtime::theater::PERSONA_CARD_NATIVE_ID)
+        );
+        assert_eq!(refreshed.user_name_override.as_deref(), Some("小林"));
+        // 2. Standalone orphan user node (leaf) must inherit floor 0's customized `stat_data`.
+        let leaf = refreshed.story_nodes.last().expect("leaf node created");
+        assert_eq!(
+            leaf.user_input.as_deref(),
+            Some("我叫小林，刚注册加入 Liaison。")
+        );
+        let leaf_stat = leaf.stat_data.as_ref().expect("leaf must inherit stat_data");
+        assert_eq!(leaf_stat["主角"]["姓名"], json!("小林"));
+        assert_eq!(leaf_stat["当前地点"], json!("涩谷咖啡馆"));
+        // 3. Card pref records card-native mode (no external global description) + submitted name.
+        let cat = mgr.lock_catalog();
+        let pref = cat
+            .card_persona_prefs
+            .get(BUILTIN_ELAINA_CARD_ID)
+            .expect("card pref recorded");
+        assert_eq!(
+            pref.persona_id.as_deref(),
+            Some(crate::runtime::theater::PERSONA_CARD_NATIVE_ID)
+        );
+        assert_eq!(pref.user_name_override.as_deref(), Some("小林"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

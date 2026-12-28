@@ -7846,6 +7846,126 @@ fn card_native_user_p1_01_never_extracts_section_nouns_and_separates_profile_fro
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn card_native_user_detects_interactive_opening_creator_ui_without_status_bar_false_positives() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_card_native_user_creator_ui_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+
+    let global_persona = mgr
+        .save_persona(UserPersona {
+            id: "persona_global_long".into(),
+            name: "龙傲天".into(),
+            description: "外部全局人设描述，不应污染开局创角UI卡。".into(),
+            avatar_path: None,
+            updated_at: Utc::now().to_rfc3339(),
+        })
+        .unwrap();
+    mgr.set_default_persona(&global_persona.id).unwrap();
+
+    // 1. Compiled Vue SFC opening form (like Liaison `开局表单界面` + `<OpeningPlaceHolder/>`)
+    let vue_creator_card = CharacterCard {
+        id: "card_vue_opening_form".into(),
+        name: "开局表单测试卡".into(),
+        first_mes: "<OpeningPlaceHolder/>".into(),
+        alternate_greetings: vec!["普通纯文字开场，无创角界面。".into()],
+        regex_scripts: vec![
+            RegexScript {
+                id: "rx_hide".into(),
+                name: "对AI隐藏开局表单界面".into(),
+                enabled: true,
+                find_regex: "<OpeningPlaceHolder/>".into(),
+                replace_string: String::new(),
+                placement: vec![crate::domain::stage::RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "rx_form".into(),
+                name: "开局表单界面".into(),
+                enabled: true,
+                find_regex: "<OpeningPlaceHolder/>".into(),
+                replace_string: format!(
+                    "```html\n<script type=\"module\">const v=createElementVNode(\"input\",{{\"onUpdate:modelValue\":e=>n.value=e,placeholder:\"输入主角姓名\"}});const btn=\"进入 Liaison 自定义开局\";</script>{}\n```",
+                    " ".repeat(80)
+                ),
+                placement: vec![crate::domain::stage::RegexPlacement::AiOutput],
+                markdown_only: true,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ],
+        ..Default::default()
+    };
+
+    // Opening 0 (<OpeningPlaceHolder/>) -> detected with detected_name = None
+    let detected_0 =
+        detect_card_native_user_profile_for_opening(&vue_creator_card, Some("<OpeningPlaceHolder/>"))
+            .expect("Vue opening form must trigger card-native identity");
+    assert_eq!(detected_0.source, "开局创角界面「开局表单界面」");
+    assert_eq!(detected_0.detected_name, None);
+
+    // Opening 1 (plain prose) -> NOT matched as opening creator
+    assert_eq!(
+        detect_card_native_user_profile_for_opening(
+            &vue_creator_card,
+            Some("普通纯文字开场，无创角界面。")
+        ),
+        None
+    );
+
+    // Creating session on Opening 0 auto-selects PERSONA_CARD_NATIVE_ID (suppressing global description)
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.push(vue_creator_card.clone());
+    }
+    let sess = mgr
+        .create_session(&vue_creator_card.id, Some("创角测试".into()), Some(0))
+        .unwrap();
+    assert_eq!(sess.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(sess.user_name_override, None);
+
+    // 2. Status-bar-only card must NOT false-positive as an opening character creator
+    let status_only_card = CharacterCard {
+        id: "card_status_only".into(),
+        name: "普通状态栏卡".into(),
+        first_mes: "欢迎来到酒馆。<StatusPlaceHolderImpl/>".into(),
+        regex_scripts: vec![RegexScript {
+            id: "rx_sb".into(),
+            name: "状态栏界面".into(),
+            enabled: true,
+            find_regex: "<StatusPlaceHolderImpl/>".into(),
+            replace_string: format!(
+                "<html><body><input placeholder=\"搜索物品\" /><div>主角状态</div>{}</body></html>",
+                " ".repeat(120)
+            ),
+            placement: vec![crate::domain::stage::RegexPlacement::AiOutput],
+            markdown_only: true,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(detect_card_native_user_profile(&status_only_card), None);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn card_native_user_p1_02_opening_aware_conditional_protagonist_end_to_end() {
     let root = std::env::temp_dir().join(format!(

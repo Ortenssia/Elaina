@@ -329,7 +329,58 @@ async function main() {
       detectedName: null,
     });
 
-    console.log("PASS check-theater-persona-detection.mjs (all P1-01 & P1-02 cases passed)");
+    // 7. Interactive opening character-creator UI (Vue SFC + raw HTML `<input>`), multi-opening
+    //    isolation, and zero false positives on ordinary status-bar widgets.
+    const vueCreatorCard = makeCard({
+      name: "不能让姐姐知道的秘密契约",
+      firstMes: "<OpeningPlaceHolder/>",
+      alternateGreetings: ["普通纯文字开场，无表单。"],
+      regexScripts: [
+        {
+          id: "rx_hide",
+          name: "对AI隐藏开局表单界面",
+          enabled: true,
+          findRegex: "<OpeningPlaceHolder/>",
+          replaceString: "",
+          promptOnly: true,
+          markdownOnly: false,
+        },
+        {
+          id: "rx_form",
+          name: "开局表单界面",
+          enabled: true,
+          findRegex: "<OpeningPlaceHolder/>",
+          replaceString:
+            `\`\`\`html\n<script type="module">createElementVNode("input",{"onUpdate:modelValue":v=>name.value=v,placeholder:"输入姓名"});const t="进入 Liaison 自定义开局";</script>${" ".repeat(80)}\n\`\`\``,
+          markdownOnly: true,
+          promptOnly: false,
+        },
+      ],
+    });
+    assert.deepEqual(detectCardNativeUserProfile(vueCreatorCard, "<OpeningPlaceHolder/>"), {
+      source: "开局创角界面「开局表单界面」",
+      detectedName: null,
+    });
+    assert.equal(detectCardNativeUserProfile(vueCreatorCard, "普通纯文字开场，无表单。"), null);
+
+    const statusOnlyCard = makeCard({
+      name: "普通状态栏卡",
+      firstMes: "你好。<StatusPlaceHolderImpl/>",
+      regexScripts: [
+        {
+          id: "rx_sb",
+          name: "状态栏界面",
+          enabled: true,
+          findRegex: "<StatusPlaceHolderImpl/>",
+          replaceString: `<html><body><input placeholder="搜索背包" /><div>主角状态</div>${" ".repeat(120)}</body></html>`,
+          markdownOnly: true,
+          promptOnly: false,
+        },
+      ],
+    });
+    assert.equal(detectCardNativeUserProfile(statusOnlyCard), null);
+
+    console.log("PASS check-theater-persona-detection.mjs (all P1-01, P1-02 & opening-creator cases passed)");
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

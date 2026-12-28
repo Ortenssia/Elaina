@@ -1063,6 +1063,142 @@ pub(crate) fn detect_card_native_user_profile_for_opening(
         }
     }
 
+    // 3. Fallback: interactive opening / character-creator UI form matching the selected opening
+    //    (supports both raw HTML `<input>`/`<select>`/`<textarea>` forms and compiled Vue/React
+    //    SFC bundles such as `开局表单界面` / `[界面]角色创建` / `角色创建卡片`).
+    //    Suppresses external global `personaDescription` while leaving `detected_name = None`
+    //    so the user's preferred name or in-form custom input is never overwritten.
+    if let Some(raw_opening) = opening_text.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(creator_source) =
+            detect_interactive_opening_creator_for_opening(card, raw_opening)
+        {
+            return Some(CardNativeUserProfile {
+                source: creator_source,
+                detected_name: None,
+            });
+        }
+    }
+
+    None
+}
+
+fn regex_script_matches_raw_opening(find_regex: &str, raw_opening: &str) -> bool {
+    let trimmed = find_regex.trim();
+    if trimmed.is_empty() || raw_opening.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix('/') {
+        if let Some(last_slash) = rest.rfind('/') {
+            let pattern = &rest[..last_slash];
+            let flags = &rest[last_slash + 1..];
+            if !pattern.is_empty() && flags.chars().all(|c| matches!(c, 'i' | 'g' | 'm' | 'u' | 's'))
+            {
+                let mut builder = regex::RegexBuilder::new(pattern);
+                if flags.contains('i') {
+                    builder.case_insensitive(true);
+                }
+                if flags.contains('m') {
+                    builder.multi_line(true);
+                }
+                if flags.contains('s') {
+                    builder.dot_matches_new_line(true);
+                }
+                return builder
+                    .build()
+                    .map(|re| re.is_match(raw_opening))
+                    .unwrap_or(false);
+            }
+        }
+    }
+    if raw_opening.contains(trimmed) {
+        return true;
+    }
+    regex::RegexBuilder::new(trimmed)
+        .case_insensitive(true)
+        .build()
+        .map(|re| re.is_match(raw_opening))
+        .unwrap_or(false)
+}
+
+fn detect_interactive_opening_creator_for_opening(
+    card: &CharacterCard,
+    raw_opening: &str,
+) -> Option<String> {
+    use std::sync::OnceLock;
+    static OPENING_CREATOR_NAME_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static OPENING_PLACEHOLDER_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static INTERACTIVE_FORM_UI_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static PROTAG_OR_SETUP_CUE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static EXCLUDE_HIDE_ONLY_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let name_re = OPENING_CREATOR_NAME_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:开局表单|开场表单|角色创建|创角|捏人|自定义开局|自由开局|开局问卷|开局定制台|玩家形象自定义|开局设定|开局页面|开局首页|开局页|开局导演|开局正则|char_creator|character_creation|opening_?wizard)",
+        )
+        .unwrap()
+    });
+    let placeholder_re = OPENING_PLACEHOLDER_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:<OpeningPlaceHolder\s*/?>|<OpeningPagePlaceHolder\s*/?>|<MesuOpeningPagePlaceHolder\s*/?>|<CreateCardPlaceHolder\s*/?>|<character_creation\b|<char_creator\b|<sl-opening-wizard\b|<start_screen\b|<GX3:FORM\s*/?>|【CharacterCreationImpl】|<自定义开局>|<黑堕航线开局定制台|<dy_open\b)",
+        )
+        .unwrap()
+    });
+    let form_ui_re = INTERACTIVE_FORM_UI_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(?:<(?:input|textarea|select)\b|(?:createElementVNode|createElementBlock|createElement|h)\s*\(\s*["'](?:input|textarea|select)["']|onUpdate:modelValue|\bplaceholder\s*[:=])"#,
+        )
+        .unwrap()
+    });
+    let cue_re = PROTAG_OR_SETUP_CUE_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:姓名|名字|角色名|主角|昵称|玩家|身份|性别|年龄|外貌|性格|开局|自定义|人设|背景|档案|进入|开始|确认|提交|name|nickname|gender|persona|profile|start)",
+        )
+        .unwrap()
+    });
+    let exclude_re = EXCLUDE_HIDE_ONLY_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)(?:^对AI隐藏|隐藏.*(?:表单|开局|变量)|收起|清理|省Token|回执美化)")
+            .unwrap()
+    });
+
+    for script in card.regex_scripts.iter().filter(|r| r.enabled) {
+        if script.prompt_only && !script.markdown_only {
+            continue;
+        }
+        let r_name = script.name.trim();
+        if !r_name.is_empty() && exclude_re.is_match(r_name) {
+            continue;
+        }
+        let find = script.find_regex.trim();
+        let rep = script.replace_string.as_str();
+        if rep.len() < 120 {
+            continue;
+        }
+        if !(name_re.is_match(r_name) || placeholder_re.is_match(find)) {
+            continue;
+        }
+        if !regex_script_matches_raw_opening(find, raw_opening) {
+            continue;
+        }
+        if !form_ui_re.is_match(rep) || !cue_re.is_match(rep) {
+            continue;
+        }
+        let label = if r_name.is_empty() {
+            "开局创角界面".to_string()
+        } else {
+            format!("开局创角界面「{r_name}」")
+        };
+        return Some(label);
+    }
+
+    // Inline HTML opening creator directly inside `opening_text` (no regex wrapper).
+    if raw_opening.len() >= 120
+        && form_ui_re.is_match(raw_opening)
+        && cue_re.is_match(raw_opening)
+        && (name_re.is_match(raw_opening) || placeholder_re.is_match(raw_opening))
+    {
+        return Some("开局创角界面".to_string());
+    }
+
     None
 }
 

@@ -33,6 +33,21 @@ const OPTIONAL_EXAMPLE_RE =
 const DESC_FIXED_PROTAG_RE =
   /(女性主角视角|女主视角|男性主角视角|男主视角|user\s*设定\s*[:：]|玩家设定\s*[:：]|主角设定\s*[:：]|【主角[：:][^\n】]{1,20}】|扮演主角[\u4e00-\u9fa5A-Za-z]{1,8}|你是\{\{\s*user\s*\}\}[，,]\s*\d+岁)/i;
 
+const OPENING_CREATOR_NAME_RE =
+  /(?:开局表单|开场表单|角色创建|创角|捏人|自定义开局|自由开局|开局问卷|开局定制台|玩家形象自定义|开局设定|开局页面|开局首页|开局页|开局导演|开局正则|char_creator|character_creation|opening_?wizard)/i;
+
+const OPENING_PLACEHOLDER_RE =
+  /(?:<OpeningPlaceHolder\s*\/?>|<OpeningPagePlaceHolder\s*\/?>|<MesuOpeningPagePlaceHolder\s*\/?>|<CreateCardPlaceHolder\s*\/?>|<character_creation\b|<char_creator\b|<sl-opening-wizard\b|<start_screen\b|<GX3:FORM\s*\/?>|【CharacterCreationImpl】|<自定义开局>|<黑堕航线开局定制台|<dy_open\b)/i;
+
+const INTERACTIVE_FORM_UI_RE =
+  /(?:<(?:input|textarea|select)\b|(?:createElementVNode|createElementBlock|createElement|h)\s*\(\s*["'](?:input|textarea|select)["']|onUpdate:modelValue|\bplaceholder\s*[:=])/i;
+
+const PROTAG_OR_SETUP_CUE_RE =
+  /(?:姓名|名字|角色名|主角|昵称|玩家|身份|性别|年龄|外貌|性格|开局|自定义|人设|背景|档案|进入|开始|确认|提交|name|nickname|gender|persona|profile|start)/i;
+
+const EXCLUDE_HIDE_ONLY_RE =
+  /(?:^对AI隐藏|隐藏.*(?:表单|开局|变量)|收起|清理|省Token|回执美化)/i;
+
 const DYNAMIC_EXACT_CJK = new Set([
   "主角",
   "玩家",
@@ -817,6 +832,66 @@ export function detectCardNativeUserProfile(
         detectedName: extractConcreteProtagonistName(text),
       };
     }
+  }
+
+  const rawOpening = effectiveOpening.trim();
+  if (rawOpening) {
+    const creatorSource = detectInteractiveOpeningCreatorForOpening(card, rawOpening);
+    if (creatorSource) {
+      return {
+        source: creatorSource,
+        detectedName: null,
+      };
+    }
+  }
+
+  return null;
+}
+
+function regexScriptMatchesRawOpening(findRegex: string, rawOpening: string): boolean {
+  const trimmed = findRegex.trim();
+  if (!trimmed || !rawOpening) return false;
+  const parsed = parseJsRegexLiteral(trimmed);
+  if (parsed) {
+    try {
+      return new RegExp(parsed.pattern, parsed.flags).test(rawOpening);
+    } catch {
+      return false;
+    }
+  }
+  if (rawOpening.includes(trimmed)) return true;
+  try {
+    return new RegExp(trimmed, "i").test(rawOpening);
+  } catch {
+    return false;
+  }
+}
+
+function detectInteractiveOpeningCreatorForOpening(
+  card: TheaterCharacterCard,
+  rawOpening: string,
+): string | null {
+  for (const script of card.regexScripts ?? []) {
+    if (script.enabled === false) continue;
+    if (script.promptOnly && !script.markdownOnly) continue;
+    const rName = (script.name ?? "").trim();
+    if (rName && EXCLUDE_HIDE_ONLY_RE.test(rName)) continue;
+    const find = (script.findRegex ?? "").trim();
+    const rep = script.replaceString ?? "";
+    if (rep.length < 120) continue;
+    if (!(OPENING_CREATOR_NAME_RE.test(rName) || OPENING_PLACEHOLDER_RE.test(find))) continue;
+    if (!regexScriptMatchesRawOpening(find, rawOpening)) continue;
+    if (!INTERACTIVE_FORM_UI_RE.test(rep) || !PROTAG_OR_SETUP_CUE_RE.test(rep)) continue;
+    return rName ? `开局创角界面「${rName}」` : "开局创角界面";
+  }
+
+  if (
+    rawOpening.length >= 120 &&
+    INTERACTIVE_FORM_UI_RE.test(rawOpening) &&
+    PROTAG_OR_SETUP_CUE_RE.test(rawOpening) &&
+    (OPENING_CREATOR_NAME_RE.test(rawOpening) || OPENING_PLACEHOLDER_RE.test(rawOpening))
+  ) {
+    return "开局创角界面";
   }
 
   return null;
