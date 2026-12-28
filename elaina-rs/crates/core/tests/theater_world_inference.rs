@@ -64,6 +64,7 @@ fn make_record(
         id: id.into(),
         source_id: source_id.into(),
         source_revision: "synth_rev_1".into(),
+        subject_id: None,
         kind,
         audience,
         disclosed_to: Vec::new(),

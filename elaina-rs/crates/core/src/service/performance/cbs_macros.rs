@@ -7,7 +7,8 @@
 //! local/global variables (`{{setvar::k::v}}`, `{{getvar::k}}`, `{{addvar::k::n}}`,
 //! `{{incvar::k}}`, `{{decvar::k}}`, `{{setglobalvar::k::v}}`, `{{getglobalvar::k}}`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -26,6 +27,7 @@ pub struct CbsMacroExtras<'a> {
     pub last_message_id: Option<usize>,
     pub user_avatar_path: &'a str,
     pub outlets: Option<&'a HashMap<String, String>>,
+    pub consumed_outlets: Option<&'a RefCell<HashSet<String>>>,
     pub idle_duration: &'a str,
     pub char_description: &'a str,
     pub char_personality: &'a str,
@@ -480,14 +482,22 @@ fn evaluate_macro_token(
     }
     if let Some(outlet_key) = strip_macro_prefix(token, "outlet::") {
         let target = outlet_key.trim();
+        let lower = target.to_ascii_lowercase();
         let val = extras.outlets.and_then(|map| {
-            map.get(target).cloned().or_else(|| {
-                let lower = target.to_ascii_lowercase();
-                map.iter()
-                    .find(|(k, _)| k.trim().to_ascii_lowercase() == lower)
-                    .map(|(_, v)| v.clone())
-            })
+            map.get(target)
+                .or_else(|| map.get(&lower))
+                .cloned()
+                .or_else(|| {
+                    map.iter()
+                        .find(|(k, _)| k.trim().to_ascii_lowercase() == lower)
+                        .map(|(_, v)| v.clone())
+                })
         });
+        if val.is_some() && !lower.is_empty() {
+            if let Some(consumed) = extras.consumed_outlets {
+                consumed.borrow_mut().insert(lower);
+            }
+        }
         return Some(val.unwrap_or_default());
     }
     if token.eq_ignore_ascii_case("lastUserMessage") {
@@ -1364,10 +1374,13 @@ mod tests {
         };
         let mut outlets = HashMap::new();
         outlets.insert("InventorySlot".to_string(), "星尘胸针、法杖".to_string());
+        outlets.insert("UnusedSlot".to_string(), "绝不泄露".to_string());
+        let consumed = RefCell::new(HashSet::new());
         let extras = CbsMacroExtras {
             last_message_id: Some(7),
             user_avatar_path: "/avatars/traveler.png",
             outlets: Some(&outlets),
+            consumed_outlets: Some(&consumed),
             idle_duration: "5 minutes",
             char_description: "灰之魔女",
             char_personality: "自信从容",
@@ -1378,7 +1391,7 @@ mod tests {
         };
         let mut seq = 0;
         let out = expand_cbs_macros_stateful_with_extras(
-            "id={{lastMessageId}}|av={{userAvatarPath}}|out={{outlet::inventoryslot}}|idle={{idle_duration}}|desc={{description}}|pers={{personality}}|sc={{scenario}}|ex={{mesExamples}}|p={{persona}}|orig={{original}}|t={{isotime}}|d={{isodate}}",
+            "id={{lastMessageId}}|av={{userAvatarPath}}|out={{outlet::inventoryslot}}|idle={{idle_duration}}|desc={{description}}|pers={{personality}}|sc={{scenario}}|ex={{mesExamples}}|p={{persona}}|orig={{original}}|t={{isotime}}|d={{isodate}}|skip={{#if false}}{{outlet::UnusedSlot}}{{/if}}|cmt={{// {{outlet::UnusedSlot}} }}|miss={{outlet::NoSuchOutlet}}",
             &ctx,
             &mut state,
             &extras,
@@ -1396,5 +1409,10 @@ mod tests {
         assert!(out.contains("orig=原始主指令"));
         assert!(!out.contains("{{isotime}}"));
         assert!(!out.contains("{{isodate}}"));
+        assert!(!out.contains("绝不泄露"));
+        let consumed_set = consumed.into_inner();
+        assert!(consumed_set.contains("inventoryslot"));
+        assert!(!consumed_set.contains("unusedslot"));
+        assert!(!consumed_set.contains("nosuchoutlet"));
     }
 }

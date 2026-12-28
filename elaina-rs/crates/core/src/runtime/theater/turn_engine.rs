@@ -1353,12 +1353,14 @@ impl TheaterManager {
                         AppError::NotFound(format!("Story node '{target_node_id}' not found"))
                     })?;
 
+                let prev_node_stat_data = node
+                    .stage_turn
+                    .stat_data
+                    .clone()
+                    .or_else(|| node.stat_data.clone());
                 let next_val = if merge {
-                    let mut base = node
-                        .stage_turn
-                        .stat_data
+                    let mut base = prev_node_stat_data
                         .clone()
-                        .or_else(|| node.stat_data.clone())
                         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                     deep_merge_json(&mut base, stat_data);
                     base
@@ -1367,6 +1369,11 @@ impl TheaterManager {
                 };
                 node.stat_data = Some(next_val.clone());
                 node.stage_turn.stat_data = Some(next_val);
+                let _ = super::universal_state::evaluate_offstage_agendas_on_turn_commit_with_prev_stat_data(
+                    target,
+                    &target_node_id,
+                    prev_node_stat_data.as_ref(),
+                );
                 target.rebuild_active_turns();
                 target.updated_at = Utc::now().to_rfc3339();
                 Ok(target.clone())
@@ -3336,6 +3343,12 @@ impl TheaterManager {
             if state.next_history_window_anchor_node_id != target.history_window_anchor_node_id {
                 target.set_branch_history_window_anchor(state.next_history_window_anchor_node_id);
             }
+            if !state.user_cancelled {
+                let _ = super::universal_state::evaluate_offstage_agendas_on_turn_commit(
+                    target,
+                    &state.turn_id,
+                );
+            }
             target.rebuild_active_turns();
             if target.current_background_path.is_none() {
                 target.current_background_path = state.next_bg_path;
@@ -4692,7 +4705,13 @@ impl TheaterManager {
                 } else {
                     None
                 };
+            let mut prev_node_stat_data: Option<Value> = None;
             if let Some(node) = target.story_nodes.iter_mut().find(|n| n.id == state.turn_id) {
+                prev_node_stat_data = node
+                    .stage_turn
+                    .stat_data
+                    .clone()
+                    .or_else(|| node.stat_data.clone());
                 node.stage_turn = updated_turn.clone();
                 node.stat_data = next_stat_data;
                 if let Some(ref updated) = next_memory_tables {
@@ -4721,6 +4740,11 @@ impl TheaterManager {
                     comparison_kind,
                 ));
                 target.last_prompt_trace = Some(state.final_trace.clone());
+                let _ = super::universal_state::evaluate_offstage_agendas_on_turn_commit_with_prev_stat_data(
+                    target,
+                    &state.turn_id,
+                    prev_node_stat_data.as_ref(),
+                );
             }
             target.rebuild_active_turns();
             target.updated_at = now;

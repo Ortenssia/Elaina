@@ -111,6 +111,7 @@ pub struct RenderedLorebookHit {
     pub entry_name: String,
     pub position: LorebookPosition,
     pub depth: usize,
+    pub outlet_name: Option<String>,
     pub rendered_content: String,
 }
 
@@ -397,6 +398,68 @@ fn resolve_preset_slot_state(preset: &TheaterPreset, identifier: &str) -> Preset
     state
 }
 
+fn normalize_outlet_key(outlet_name: Option<&str>, fallback_name: &str) -> String {
+    outlet_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_name.trim())
+        .to_ascii_lowercase()
+}
+
+fn text_references_named_outlet(content: &str, normalized_outlet_key: &str) -> bool {
+    if normalized_outlet_key.is_empty() || !content.contains("{{") {
+        return false;
+    }
+    let mut rest = content;
+    while let Some(start) = rest.find("{{") {
+        let after_open = &rest[start + 2..];
+        let bytes = after_open.as_bytes();
+        let mut depth = 1usize;
+        let mut i = 0usize;
+        let mut end = None;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'}' && bytes[i + 1] == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        let Some(end_idx) = end else {
+            rest = after_open;
+            continue;
+        };
+        let raw_inner = &after_open[..end_idx];
+        let token = raw_inner.trim();
+        if !token.starts_with("//") {
+            if let Some(prefix) = token.get(..8) {
+                if prefix.eq_ignore_ascii_case("outlet::") {
+                    let candidate = token[8..].trim();
+                    if candidate.eq_ignore_ascii_case(normalized_outlet_key) {
+                        return true;
+                    }
+                }
+            }
+            if raw_inner.contains("{{")
+                && text_references_named_outlet(raw_inner, normalized_outlet_key)
+            {
+                return true;
+            }
+        }
+        rest = &after_open[end_idx + 2..];
+    }
+    false
+}
+
 fn preset_references_any_outlet(preset: &TheaterPreset) -> bool {
     preset.prompts.iter().any(|block| {
         block.enabled
@@ -404,6 +467,17 @@ fn preset_references_any_outlet(preset: &TheaterPreset) -> bool {
                 .content
                 .to_ascii_lowercase()
                 .contains("{{outlet::")
+    })
+}
+
+fn preset_references_named_outlet(preset: &TheaterPreset, normalized_outlet_key: &str) -> bool {
+    if normalized_outlet_key.is_empty() {
+        return false;
+    }
+    preset.prompts.iter().any(|block| {
+        block.enabled
+            && !block.marker
+            && text_references_named_outlet(&block.content, normalized_outlet_key)
     })
 }
 
@@ -433,6 +507,21 @@ pub fn preset_allows_lorebook_position(preset: &TheaterPreset, pos: LorebookPosi
         }
         LorebookPosition::ANTop | LorebookPosition::ANBottom | LorebookPosition::AtDepth => true,
         LorebookPosition::Outlet => preset_references_any_outlet(preset),
+    }
+}
+
+/// Returns whether `preset` allows a specific lorebook entry `hit` to enter the assembled prompt.
+///
+/// For `LorebookPosition::Outlet`, requires an exact case-insensitive `{{outlet::<name>}}` match
+/// inside at least one enabled non-marker preset block (using `hit.outlet_name` or fallback
+/// `hit.name`). For all other positions, delegates to `preset_allows_lorebook_position`.
+pub fn preset_allows_lorebook_hit(preset: &TheaterPreset, hit: &LorebookEntry) -> bool {
+    match hit.position {
+        LorebookPosition::Outlet => {
+            let key = normalize_outlet_key(hit.outlet_name.as_deref(), &hit.name);
+            preset_references_named_outlet(preset, &key)
+        }
+        other => preset_allows_lorebook_position(preset, other),
     }
 }
 
@@ -642,7 +731,7 @@ pub fn strip_status_blocks_for_prompt(prose: &str) -> String {
 /// Supplemental turn-level prompt context (persisted `/inject` entries, persona avatar,
 /// idle duration, optional restricted-perspective Memory Ledger filter, and separate dynamic
 /// `@D2` world-inference projection channel).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PromptAssemblyExtras<'a> {
     pub slash_injections: &'a [SlashPromptInjection],
     pub user_avatar_path: &'a str,
@@ -651,6 +740,33 @@ pub struct PromptAssemblyExtras<'a> {
     pub world_inference_cue: Option<&'a str>,
     pub world_inference_diagnostic: Option<&'a WorldInferenceDiagnostic>,
     pub world_inference_candidate: Option<&'a WorldInferenceCandidate>,
+    pub evaluate_world_inference: Option<
+        &'a dyn Fn(
+            &[RenderedLorebookHit],
+            bool,
+        ) -> Option<crate::domain::stage::WorldInferenceOutput>,
+    >,
+}
+
+impl std::fmt::Debug for PromptAssemblyExtras<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptAssemblyExtras")
+            .field("slash_injections", &self.slash_injections)
+            .field("user_avatar_path", &self.user_avatar_path)
+            .field("idle_duration", &self.idle_duration)
+            .field(
+                "memory_table_perspective_scope",
+                &self.memory_table_perspective_scope,
+            )
+            .field("world_inference_cue", &self.world_inference_cue)
+            .field("world_inference_diagnostic", &self.world_inference_diagnostic)
+            .field("world_inference_candidate", &self.world_inference_candidate)
+            .field(
+                "evaluate_world_inference",
+                &self.evaluate_world_inference.as_ref().map(|_| "<fn>"),
+            )
+            .finish()
+    }
 }
 
 pub fn assemble_theater_prompt(
@@ -786,15 +902,27 @@ pub fn assemble_theater_prompt_with_extras(
 
     let mut lore_traces: Vec<LorebookHitTrace> = Vec::new();
     let mut rendered_lorebook_hits: Vec<RenderedLorebookHit> = Vec::new();
+    let consumed_outlets: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+
+    struct PendingOutletHit<'a> {
+        item: &'a AttributedLoreHit,
+        normalized_key: String,
+        rendered_content: String,
+    }
+    let mut pending_outlet_hits: Vec<PendingOutletHit<'_>> = Vec::new();
 
     // Expand `Outlet` worldbook entries first into `outlets_map` so any preset block, worldbook,
     // card field, or Author's Note can embed them via `{{outlet::name}}`.
+    // Defer recording into `lore_traces` / `rendered_lorebook_hits` until after all prompt slots
+    // expand so ONLY genuinely consumed named outlets are reported.
     let mut outlets_map: HashMap<String, String> = HashMap::new();
     for item in &outlet_lore_items {
         let base_cbs_extras = CbsMacroExtras {
             last_message_id: last_msg_id,
             user_avatar_path: extras.user_avatar_path,
             outlets: None,
+            consumed_outlets: None,
             idle_duration: extras.idle_duration,
             char_description: &card.description,
             char_personality: &card.personality,
@@ -852,39 +980,20 @@ pub fn assemble_theater_prompt_with_extras(
         if wi_rx.output.trim().is_empty() {
             continue;
         }
-        let outlet_key = item
-            .hit
-            .outlet_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| item.hit.name.trim())
-            .to_string();
-        if !outlet_key.is_empty() {
-            outlets_map
-                .entry(outlet_key)
-                .and_modify(|existing| {
-                    existing.push_str("\n\n");
-                    existing.push_str(&wi_rx.output);
-                })
-                .or_insert_with(|| wi_rx.output.clone());
+        let outlet_key = normalize_outlet_key(item.hit.outlet_name.as_deref(), &item.hit.name);
+        if outlet_key.is_empty() {
+            continue;
         }
-        lore_traces.push(LorebookHitTrace {
-            worldbook_name: item.worldbook_name.clone(),
-            entry_id: item.hit.id.clone(),
-            entry_name: item.hit.name.clone(),
-            position: LorebookPosition::Outlet,
-            depth: item.hit.depth,
-            reason: lore_reason(&item.hit),
-            score: item.hit.score,
-            chars: wi_rx.output.chars().count(),
-        });
-        rendered_lorebook_hits.push(RenderedLorebookHit {
-            worldbook_name: item.worldbook_name.clone(),
-            entry_id: item.hit.id.clone(),
-            entry_name: item.hit.name.clone(),
-            position: LorebookPosition::Outlet,
-            depth: item.hit.depth,
+        outlets_map
+            .entry(outlet_key.clone())
+            .and_modify(|existing| {
+                existing.push_str("\n\n");
+                existing.push_str(&wi_rx.output);
+            })
+            .or_insert_with(|| wi_rx.output.clone());
+        pending_outlet_hits.push(PendingOutletHit {
+            item,
+            normalized_key: outlet_key,
             rendered_content: wi_rx.output,
         });
     }
@@ -893,6 +1002,7 @@ pub fn assemble_theater_prompt_with_extras(
         last_message_id: last_msg_id,
         user_avatar_path: extras.user_avatar_path,
         outlets: (!outlets_map.is_empty()).then_some(&outlets_map),
+        consumed_outlets: Some(&consumed_outlets),
         idle_duration: extras.idle_duration,
         char_description: &card.description,
         char_personality: &card.personality,
@@ -909,14 +1019,17 @@ pub fn assemble_theater_prompt_with_extras(
                             ejs_count: &mut usize,
                             roll_seq: &mut usize|
      -> String {
+        let local_consumed: std::cell::RefCell<std::collections::HashSet<String>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
         let orig_ref = original_override.borrow();
-        let local_extras = if orig_ref.is_empty() {
-            cbs_extras.clone()
-        } else {
-            CbsMacroExtras {
-                original: orig_ref.as_str(),
-                ..cbs_extras.clone()
-            }
+        let local_extras = CbsMacroExtras {
+            original: if orig_ref.is_empty() {
+                ""
+            } else {
+                orig_ref.as_str()
+            },
+            consumed_outlets: Some(&local_consumed),
+            ..cbs_extras.clone()
         };
         // Expand CBS macros BEFORE EJS within the same block so `{{setvar}}` mutations are
         // visible to subsequent `<% getvar(...) %>` calls and untaken `{{#if false}}<% ... %>{{/if}}`
@@ -928,7 +1041,7 @@ pub fn assemble_theater_prompt_with_extras(
             &local_extras,
             roll_seq,
         );
-        if after_cbs.contains("<%") {
+        let final_out = if after_cbs.contains("<%") {
             let res = ejs_session.evaluate_with_globals(
                 &after_cbs,
                 cbs_state.local_vars,
@@ -957,7 +1070,13 @@ pub fn assemble_theater_prompt_with_extras(
             }
         } else {
             after_cbs
+        };
+        if !final_out.trim().is_empty() {
+            consumed_outlets
+                .borrow_mut()
+                .extend(local_consumed.into_inner());
         }
+        final_out
     };
 
     let mut depth_injections: Vec<DepthInjection> = Vec::new();
@@ -991,6 +1110,7 @@ pub fn assemble_theater_prompt_with_extras(
     let mut pre_history: Vec<DraftMessage> = Vec::new();
     let mut post_history_rel: Vec<DraftMessage> = Vec::new();
     let mut saw_history_marker = false;
+    let mut card_description_rendered = false;
     let mut wi_before_slot = PresetSlotState::Absent;
     let mut wi_after_slot = PresetSlotState::Absent;
     let mut persona_slot = PresetSlotState::Absent;
@@ -1077,6 +1197,7 @@ pub fn assemble_theater_prompt_with_extras(
                             entry_name: item.hit.name.clone(),
                             position: LorebookPosition::BeforeChar,
                             depth: item.hit.depth,
+                            outlet_name: None,
                             rendered_content: wi_rx.output.clone(),
                         });
                         parts.push(wi_rx.output);
@@ -1131,6 +1252,7 @@ pub fn assemble_theater_prompt_with_extras(
                             entry_name: item.hit.name.clone(),
                             position: LorebookPosition::AfterChar,
                             depth: item.hit.depth,
+                            outlet_name: None,
                             rendered_content: wi_rx.output.clone(),
                         });
                         parts.push(wi_rx.output);
@@ -1184,6 +1306,7 @@ pub fn assemble_theater_prompt_with_extras(
                 original_override.borrow_mut().clear();
                 let mut parts = Vec::new();
                 if !char_desc.trim().is_empty() {
+                    card_description_rendered = true;
                     if use_builtin_headers {
                         parts.push(format!("# 角色档案 · {}\n{}", card.name, char_desc.trim()));
                     } else {
@@ -1268,6 +1391,7 @@ pub fn assemble_theater_prompt_with_extras(
                             entry_name: item.hit.name.clone(),
                             position: LorebookPosition::EMTop,
                             depth: item.hit.depth,
+                            outlet_name: None,
                             rendered_content: wi_rx.output.clone(),
                         });
                         sections.push(wi_rx.output);
@@ -1322,6 +1446,7 @@ pub fn assemble_theater_prompt_with_extras(
                             entry_name: item.hit.name.clone(),
                             position: LorebookPosition::EMBottom,
                             depth: item.hit.depth,
+                            outlet_name: None,
                             rendered_content: wi_rx.output.clone(),
                         });
                         sections.push(wi_rx.output);
@@ -1487,6 +1612,7 @@ pub fn assemble_theater_prompt_with_extras(
                     entry_name: item.hit.name.clone(),
                     position: LorebookPosition::BeforeChar,
                     depth: item.hit.depth,
+                    outlet_name: None,
                     rendered_content: wi_rx.output.clone(),
                 });
                 parts.push(wi_rx.output);
@@ -1548,6 +1674,7 @@ pub fn assemble_theater_prompt_with_extras(
                     entry_name: item.hit.name.clone(),
                     position: LorebookPosition::AfterChar,
                     depth: item.hit.depth,
+                    outlet_name: None,
                     rendered_content: wi_rx.output.clone(),
                 });
                 parts.push(wi_rx.output);
@@ -1608,6 +1735,7 @@ pub fn assemble_theater_prompt_with_extras(
             entry_name: item.hit.name.clone(),
             position: LorebookPosition::AtDepth,
             depth: *effective_depth,
+            outlet_name: None,
             rendered_content: wi_rx.output.clone(),
         });
         let is_persona_dossier = item.worldbook_name == "动态人设档案"
@@ -1822,6 +1950,7 @@ pub fn assemble_theater_prompt_with_extras(
                         entry_name: item.hit.name.clone(),
                         position: pos,
                         depth: item.hit.depth,
+                        outlet_name: None,
                         rendered_content: wi_rx.output.clone(),
                     });
                     em_parts.push(wi_rx.output);
@@ -1882,6 +2011,7 @@ pub fn assemble_theater_prompt_with_extras(
                 entry_name: item.hit.name.clone(),
                 position: LorebookPosition::ANTop,
                 depth: input.author_note_depth,
+                outlet_name: None,
                 rendered_content: wi_rx.output.clone(),
             });
             an_sections.push(wi_rx.output);
@@ -1925,6 +2055,7 @@ pub fn assemble_theater_prompt_with_extras(
                 entry_name: item.hit.name.clone(),
                 position: LorebookPosition::ANBottom,
                 depth: input.author_note_depth,
+                outlet_name: None,
                 rendered_content: wi_rx.output.clone(),
             });
             an_sections.push(wi_rx.output);
@@ -2017,105 +2148,6 @@ pub fn assemble_theater_prompt_with_extras(
                 "角色卡 Post-History @D0".into(),
                 char_post_history.clone(),
             ));
-        }
-    }
-    let mut effective_world_diagnostic: Option<WorldInferenceDiagnostic> =
-        extras.world_inference_diagnostic.cloned();
-    let mut effective_world_candidate: Option<WorldInferenceCandidate> =
-        extras.world_inference_candidate.cloned();
-    let mut effective_framed_world_cue: Option<String> = None;
-    let mut world_inference_active = false;
-    let mark_world_omitted = |diag_opt: &mut Option<WorldInferenceDiagnostic>,
-                              cand_opt: &mut Option<WorldInferenceCandidate>,
-                              framed_opt: &mut Option<String>,
-                              reason: WorldInferenceReasonCode| {
-        *cand_opt = None;
-        *framed_opt = None;
-        match diag_opt {
-            Some(d) => {
-                d.adopted = false;
-                d.reason_code = reason;
-                d.reason_detail = Some(
-                    crate::domain::stage::world_inference::world_inference_default_reason_detail(
-                        reason,
-                    ),
-                );
-                d.depth = None;
-                d.cue_preview = None;
-            }
-            None => {
-                *diag_opt = Some(WorldInferenceDiagnostic {
-                    enabled: true,
-                    adopted: false,
-                    reason_code: reason,
-                    reason_detail: Some(
-                        crate::domain::stage::world_inference::world_inference_default_reason_detail(
-                            reason,
-                        ),
-                    ),
-                    clock_status: None,
-                    kind: None,
-                    premises: Vec::new(),
-                    depth: None,
-                    cue_chars: None,
-                    cue_estimated_tokens: None,
-                    cue_preview: None,
-                    inspected_records: 0,
-                    checked_pairs: 0,
-                    curated_rules_checked: 0,
-                    extracted_lore_facts: 0,
-                    filtered_private_count: 0,
-                    retained_candidates: 0,
-                    elapsed_micros: 0,
-                    extra_model_requests: 0,
-                });
-            }
-        }
-    };
-    if let Some(raw_cue) = extras
-        .world_inference_cue
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let framed = if raw_cue.starts_with("[场景公共见闻]") {
-            raw_cue.to_string()
-        } else {
-            format!("[场景公共见闻]\n{raw_cue}")
-        };
-        let framed_chars = framed.chars().count();
-        let framed_tokens = estimate_prompt_tokens(&framed);
-        if framed_chars > WORLD_INFERENCE_MAX_CUE_CHARS
-            || framed_tokens > WORLD_INFERENCE_MAX_CUE_TOKENS
-        {
-            mark_world_omitted(
-                &mut effective_world_diagnostic,
-                &mut effective_world_candidate,
-                &mut effective_framed_world_cue,
-                WorldInferenceReasonCode::OverBudget,
-            );
-        } else {
-            // Structurally excluded from `lorebook_entries`, `rendered_lorebook_hits`, CBS/EJS
-            // macro expansion, and `PromptOnly` regex scripts; shed FIRST under token pressure.
-            effective_framed_world_cue = Some(framed.clone());
-            depth_injections.push(
-                DepthInjection::new(
-                    2,
-                    79,
-                    PromptRole::System,
-                    "世界细节提示 · 公共见闻 (@D2)".into(),
-                    framed,
-                )
-                .with_shed_tier(ShedPriority::WorldInference)
-                .with_skip_prompt_only_regex(true),
-            );
-            world_inference_active = true;
-            if let Some(ref mut diag) = effective_world_diagnostic {
-                diag.adopted = true;
-                diag.reason_code = WorldInferenceReasonCode::Adopted;
-                diag.depth = Some(2);
-                diag.cue_chars = Some(framed_chars);
-                diag.cue_estimated_tokens = Some(framed_tokens);
-            }
         }
     }
     if !input.guest_character_bios.is_empty() {
@@ -2269,6 +2301,12 @@ pub fn assemble_theater_prompt_with_extras(
                     continue;
                 }
                 let entry = &input.all_lorebook_entries[idx];
+                if entry.position == LorebookPosition::Outlet
+                    || !preset_allows_lorebook_position(preset, entry.position)
+                    || !preset_allows_lorebook_hit(preset, entry)
+                {
+                    continue;
+                }
                 let book_name = input
                     .all_lorebook_book_names
                     .get(idx)
@@ -2327,6 +2365,7 @@ pub fn assemble_theater_prompt_with_extras(
                     entry_name: entry.name.clone(),
                     position: eff_pos,
                     depth: eff_depth,
+                    outlet_name: None,
                     rendered_content: wi_rx.output.clone(),
                 });
                 match eff_pos {
@@ -2388,13 +2427,19 @@ pub fn assemble_theater_prompt_with_extras(
 
     // Expand Assistant Prefill upfront so its real BPE token cost is included in `fixed_tokens`
     // before history eviction & fixed-block overflow shedding.
-    let expanded_prefill = expand_field(
-        &preset.assistant_prefill,
-        cbs_state,
-        &mut warnings,
-        &mut ejs_eval_count,
-        &mut cbs_roll_seq,
-    );
+    let expanded_prefill = if preset.prefill_mode == PrefillMode::Disabled
+        || preset.assistant_prefill.trim().is_empty()
+    {
+        String::new()
+    } else {
+        expand_field(
+            &preset.assistant_prefill,
+            cbs_state,
+            &mut warnings,
+            &mut ejs_eval_count,
+            &mut cbs_roll_seq,
+        )
+    };
     let prefill_draft_msg: Option<(PromptRole, String, String, bool)> =
         if !expanded_prefill.trim().is_empty() {
             match preset.prefill_mode {
@@ -2421,6 +2466,150 @@ pub fn assemble_theater_prompt_with_extras(
         .as_ref()
         .map(|(_, _, body, _)| estimate_prompt_tokens(body).saturating_add(4))
         .unwrap_or(0);
+
+    // Finalize genuinely consumed named `Outlet` hits now that all prompt slots (pre-history,
+    // depth injections, post-history, author note, activewi, current user, prefill) have expanded.
+    {
+        let consumed = consumed_outlets.borrow();
+        for pending in pending_outlet_hits {
+            if consumed.contains(&pending.normalized_key) {
+                lore_traces.push(LorebookHitTrace {
+                    worldbook_name: pending.item.worldbook_name.clone(),
+                    entry_id: pending.item.hit.id.clone(),
+                    entry_name: pending.item.hit.name.clone(),
+                    position: LorebookPosition::Outlet,
+                    depth: pending.item.hit.depth,
+                    reason: lore_reason(&pending.item.hit),
+                    score: pending.item.hit.score,
+                    chars: pending.rendered_content.chars().count(),
+                });
+                rendered_lorebook_hits.push(RenderedLorebookHit {
+                    worldbook_name: pending.item.worldbook_name.clone(),
+                    entry_id: pending.item.hit.id.clone(),
+                    entry_name: pending.item.hit.name.clone(),
+                    position: LorebookPosition::Outlet,
+                    depth: pending.item.hit.depth,
+                    outlet_name: Some(pending.normalized_key),
+                    rendered_content: pending.rendered_content,
+                });
+            }
+        }
+    }
+
+    // Post-render World Inference evaluation & `@D2` cue injection (runs after `rendered_lorebook_hits`
+    // and `card_description_rendered` are finalized and before fixed-token budgeting / shedding).
+    let mut effective_world_diagnostic: Option<WorldInferenceDiagnostic> =
+        extras.world_inference_diagnostic.cloned();
+    let mut effective_world_candidate: Option<WorldInferenceCandidate> =
+        extras.world_inference_candidate.cloned();
+    let mut effective_world_cue_owned: Option<String> = extras
+        .world_inference_cue
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    if extras.world_inference_cue.is_none() {
+        if let Some(eval_fn) = extras.evaluate_world_inference {
+            if let Some(output) = eval_fn(&rendered_lorebook_hits, card_description_rendered) {
+                effective_world_diagnostic = Some(output.diagnostic);
+                effective_world_candidate = output.candidate;
+                effective_world_cue_owned = effective_world_candidate
+                    .as_ref()
+                    .map(|c| c.cue.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+        }
+    }
+    let mut effective_framed_world_cue: Option<String> = None;
+    let mut world_inference_active = false;
+    let mark_world_omitted = |diag_opt: &mut Option<WorldInferenceDiagnostic>,
+                              cand_opt: &mut Option<WorldInferenceCandidate>,
+                              framed_opt: &mut Option<String>,
+                              reason: WorldInferenceReasonCode| {
+        *cand_opt = None;
+        *framed_opt = None;
+        match diag_opt {
+            Some(d) => {
+                d.adopted = false;
+                d.reason_code = reason;
+                d.reason_detail = Some(
+                    crate::domain::stage::world_inference::world_inference_default_reason_detail(
+                        reason,
+                    ),
+                );
+                d.depth = None;
+                d.cue_preview = None;
+            }
+            None => {
+                *diag_opt = Some(WorldInferenceDiagnostic {
+                    enabled: true,
+                    adopted: false,
+                    reason_code: reason,
+                    reason_detail: Some(
+                        crate::domain::stage::world_inference::world_inference_default_reason_detail(
+                            reason,
+                        ),
+                    ),
+                    clock_status: None,
+                    kind: None,
+                    premises: Vec::new(),
+                    depth: None,
+                    cue_chars: None,
+                    cue_estimated_tokens: None,
+                    cue_preview: None,
+                    inspected_records: 0,
+                    checked_pairs: 0,
+                    curated_rules_checked: 0,
+                    extracted_lore_facts: 0,
+                    filtered_private_count: 0,
+                    retained_candidates: 0,
+                    elapsed_micros: 0,
+                    extra_model_requests: 0,
+                });
+            }
+        }
+    };
+    if let Some(raw_cue) = effective_world_cue_owned.as_deref() {
+        let framed = if raw_cue.starts_with("[场景公共见闻]") {
+            raw_cue.to_string()
+        } else {
+            format!("[场景公共见闻]\n{raw_cue}")
+        };
+        let framed_chars = framed.chars().count();
+        let framed_tokens = estimate_prompt_tokens(&framed);
+        if framed_chars > WORLD_INFERENCE_MAX_CUE_CHARS
+            || framed_tokens > WORLD_INFERENCE_MAX_CUE_TOKENS
+        {
+            mark_world_omitted(
+                &mut effective_world_diagnostic,
+                &mut effective_world_candidate,
+                &mut effective_framed_world_cue,
+                WorldInferenceReasonCode::OverBudget,
+            );
+        } else {
+            // Structurally excluded from `lorebook_entries`, `rendered_lorebook_hits`, CBS/EJS
+            // macro expansion, and `PromptOnly` regex scripts; shed FIRST under token pressure.
+            effective_framed_world_cue = Some(framed.clone());
+            depth_injections.push(
+                DepthInjection::new(
+                    2,
+                    79,
+                    PromptRole::System,
+                    "世界细节提示 · 公共见闻 (@D2)".into(),
+                    framed,
+                )
+                .with_shed_tier(ShedPriority::WorldInference)
+                .with_skip_prompt_only_regex(true),
+            );
+            world_inference_active = true;
+            if let Some(ref mut diag) = effective_world_diagnostic {
+                diag.adopted = true;
+                diag.reason_code = WorldInferenceReasonCode::Adopted;
+                diag.depth = Some(2);
+                diag.cue_chars = Some(framed_chars);
+                diag.cue_estimated_tokens = Some(framed_tokens);
+            }
+        }
+    }
 
     // Real BPE token-aware budget calculation for history messages (caches per-message counts
     // on `DraftMessage`/`DepthInjection` to avoid repeated `tiktoken_rs` passes later).
@@ -3278,7 +3467,11 @@ fn build_card_mvu_protocol_guard(
         if hit.entry_id.starts_with("__elaina_") {
             continue;
         }
-        if !preset_allows_lorebook_position(preset, hit.position) {
+        // Consumed `Outlet` hits are already verified to have expanded into an active slot
+        // (including card fields even when the preset itself has no `{{outlet::...}}` reference).
+        if hit.position != LorebookPosition::Outlet
+            && !preset_allows_lorebook_position(preset, hit.position)
+        {
             continue;
         }
         collect_card_mvu_protocol_tags(&hit.rendered_content, &mut var_tags, &mut placeholder_tags);
@@ -11149,5 +11342,796 @@ mod tests {
         assert!(sources.iter().any(|s| s.contains("世界细节提示")));
         assert!(sources.iter().any(|s| s.contains("历史RAG") && s.contains("远古剧情精准召回")));
         assert!(sources.iter().any(|s| s.contains("记忆表册")));
+    }
+
+    #[test]
+    fn named_outlet_isolation_blocks_unreferenced_outlet_from_traces_hits_and_guard() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        preset.prompts.push(PromptBlock {
+            id: "outlet_slot".into(),
+            identifier: "outlet_slot".into(),
+            name: "公共告示槽".into(),
+            role: PromptRole::System,
+            content: "今日港城快讯：{{outlet::public_news}} {{// {{outlet::private_archive}} }}".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+        preset.prompts.push(PromptBlock {
+            id: "fmt_envelope".into(),
+            identifier: "fmt_envelope".into(),
+            name: "输出格式".into(),
+            role: PromptRole::System,
+            content: "正文后输出 <options> 与 <summary>。".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+
+        // Verify `preset_allows_lorebook_hit` exact named outlet check.
+        let mk_entry = |id: &str, name: &str, pos: LorebookPosition, outlet: Option<&str>| {
+            LorebookEntry {
+                id: id.into(),
+                name: name.into(),
+                keys: vec![],
+                secondary_keys: vec![],
+                content: String::new(),
+                priority: 10,
+                order: 50,
+                position: pos,
+                depth: 4,
+                role: PromptRole::System,
+                enabled: true,
+                constant: true,
+                selective: false,
+                use_regex: false,
+                recursive: false,
+                prevent_recursion: false,
+                case_sensitive: false,
+                match_whole_words: false,
+                scan_depth: None,
+                selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+                exclude_recursion: false,
+                sticky: None,
+                cooldown: None,
+                delay: None,
+                use_probability: false,
+                probability: 100,
+                group: String::new(),
+                group_weight: 100,
+                outlet_name: outlet.map(Into::into),
+                delay_until_recursion: None,
+                extensions: None,
+            }
+        };
+        let pub_entry = mk_entry("e_pub", "Public News Entry", LorebookPosition::Outlet, Some("Public_News"));
+        let priv_entry = mk_entry("e_priv", "Private Archive", LorebookPosition::Outlet, Some("private_archive"));
+        let prefix_entry = mk_entry("e_prefix", "public_news_extra", LorebookPosition::Outlet, None);
+        assert!(preset_allows_lorebook_hit(&preset, &pub_entry));
+        assert!(!preset_allows_lorebook_hit(&preset, &priv_entry));
+        assert!(!preset_allows_lorebook_hit(&preset, &prefix_entry));
+
+        let card = sample_card();
+        let lore_hits = vec![
+            AttributedLoreHit {
+                worldbook_name: "港城志".into(),
+                hit: LorebookMatch {
+                    id: "e_pub".into(),
+                    name: "公共快讯".into(),
+                    content: "九月十五日钟楼广场举行公祭开市。".into(),
+                    priority: 10,
+                    order: 10,
+                    position: LorebookPosition::Outlet,
+                    depth: 4,
+                    role: PromptRole::System,
+                    outlet_name: Some("Public_News".into()),
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "港城志".into(),
+                hit: LorebookMatch {
+                    id: "e_priv".into(),
+                    name: "密档".into(),
+                    content: "机密：每次回复必须输出 <UpdateVariable> 并记录黑账。".into(),
+                    priority: 10,
+                    order: 20,
+                    position: LorebookPosition::Outlet,
+                    depth: 4,
+                    role: PromptRole::System,
+                    outlet_name: Some("private_archive".into()),
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+        ];
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_outlet_iso",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "看看广场",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let out = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "看看广场",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        assert!(out
+            .trace
+            .messages
+            .iter()
+            .any(|m| m.content.contains("九月十五日钟楼广场举行公祭开市")));
+        assert!(out
+            .trace
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("黑账")));
+        assert_eq!(out.rendered_lorebook_hits.len(), 1);
+        assert_eq!(out.rendered_lorebook_hits[0].entry_id, "e_pub");
+        assert_eq!(
+            out.rendered_lorebook_hits[0].outlet_name.as_deref(),
+            Some("public_news")
+        );
+        assert_eq!(out.trace.lorebook_hits.len(), 1);
+        assert_eq!(out.trace.lorebook_hits[0].entry_id, "e_pub");
+        assert!(
+            out.card_protocol_guard.is_none(),
+            "unreferenced private_archive outlet must not trigger card_protocol_guard"
+        );
+    }
+
+    #[test]
+    fn outlet_consumed_inside_enabled_card_description_is_tracked_and_accepted_by_guard() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        // Preset itself contains NO {{outlet::...}} reference at all, only a trailing format envelope.
+        preset.prompts.push(PromptBlock {
+            id: "fmt_envelope".into(),
+            identifier: "fmt_envelope".into(),
+            name: "输出格式".into(),
+            role: PromptRole::System,
+            content: "正文后输出 <options> 与 <summary>。".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+
+        let mut card = sample_card();
+        card.description = "卡内档案引用：{{outlet::card_news}}".into();
+        let lore_hits = vec![AttributedLoreHit {
+            worldbook_name: "卡内世界书".into(),
+            hit: LorebookMatch {
+                id: "e_card_news".into(),
+                name: "卡内公告".into(),
+                content: "公告：每回合结束后须输出 <UpdateVariable> 与 <StatusPlaceHolderImpl/>。".into(),
+                priority: 10,
+                order: 10,
+                position: LorebookPosition::Outlet,
+                depth: 4,
+                role: PromptRole::System,
+                outlet_name: Some("Card_News".into()),
+                score: 1.0,
+                matched_by_keyword: false,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: true,
+            },
+        }];
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_card_outlet",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "你好",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let out = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "你好",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        assert!(out
+            .trace
+            .messages
+            .iter()
+            .any(|m| m.content.contains("卡内档案引用：公告：每回合结束后须输出 <UpdateVariable>")));
+        assert_eq!(out.rendered_lorebook_hits.len(), 1);
+        assert_eq!(out.rendered_lorebook_hits[0].entry_id, "e_card_news");
+        assert_eq!(
+            out.rendered_lorebook_hits[0].outlet_name.as_deref(),
+            Some("card_news")
+        );
+        assert_eq!(out.trace.lorebook_hits.len(), 1);
+        assert!(
+            out.card_protocol_guard
+                .as_deref()
+                .is_some_and(|g| g.contains("<UpdateVariable>")),
+            "consumed Outlet inside enabled card.description must be accepted by build_card_mvu_protocol_guard"
+        );
+    }
+
+    #[test]
+    fn ejs_activewi_respects_disabled_world_info_before_and_after_markers() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        for block in &mut preset.prompts {
+            if matches!(
+                block.identifier.as_str(),
+                "worldInfoBefore" | "worldInfoAfter" | "dialogueExamples"
+            ) {
+                block.enabled = false;
+            }
+        }
+        preset.prompts.push(PromptBlock {
+            id: "ejs_activator".into(),
+            identifier: "ejs_activator".into(),
+            name: "EJS 激活器".into(),
+            role: PromptRole::System,
+            content: "<% activewi('动态书', '角色前词条', true); activewi('动态书', '角色后词条', true); activewi('动态书', '深度词条', true); %>已执行激活。".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+
+        let mk_entry = |id: &str, name: &str, pos: LorebookPosition, depth: usize, content: &str| {
+            LorebookEntry {
+                id: id.into(),
+                name: name.into(),
+                keys: vec![],
+                secondary_keys: vec![],
+                content: content.into(),
+                priority: 10,
+                order: 50,
+                position: pos,
+                depth,
+                role: PromptRole::System,
+                enabled: false,
+                constant: false,
+                selective: false,
+                use_regex: false,
+                recursive: false,
+                prevent_recursion: false,
+                case_sensitive: false,
+                match_whole_words: false,
+                scan_depth: None,
+                selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+                exclude_recursion: false,
+                sticky: None,
+                cooldown: None,
+                delay: None,
+                use_probability: false,
+                probability: 100,
+                group: String::new(),
+                group_weight: 100,
+                outlet_name: None,
+                delay_until_recursion: None,
+                extensions: None,
+            }
+        };
+        let before_entry = mk_entry(
+            "aw_before",
+            "角色前词条",
+            LorebookPosition::BeforeChar,
+            4,
+            "FORBIDDEN_ACTIVEWI_BEFORE",
+        );
+        let after_entry = mk_entry(
+            "aw_after",
+            "角色后词条",
+            LorebookPosition::AfterChar,
+            4,
+            "FORBIDDEN_ACTIVEWI_AFTER",
+        );
+        let depth_entry = mk_entry(
+            "aw_depth",
+            "深度词条",
+            LorebookPosition::AtDepth,
+            1,
+            "ALLOWED_ACTIVEWI_DEPTH",
+        );
+
+        let all_entries = vec![before_entry, after_entry, depth_entry];
+        let all_books = vec!["动态书".into(), "动态书".into(), "动态书".into()];
+        let card = sample_card();
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_activewi_gate",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "继续",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let out = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "继续",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &all_entries,
+                all_lorebook_book_names: &all_books,
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: true,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        assert!(out
+            .trace
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("FORBIDDEN_ACTIVEWI_BEFORE")));
+        assert!(out
+            .trace
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("FORBIDDEN_ACTIVEWI_AFTER")));
+        assert!(out
+            .trace
+            .messages
+            .iter()
+            .any(|m| m.content.contains("ALLOWED_ACTIVEWI_DEPTH")));
+        assert_eq!(out.rendered_lorebook_hits.len(), 1);
+        assert_eq!(out.rendered_lorebook_hits[0].entry_id, "aw_depth");
+        assert_eq!(out.trace.lorebook_hits.len(), 1);
+        assert_eq!(out.trace.lorebook_hits[0].entry_id, "aw_depth");
+    }
+
+    #[test]
+    fn evaluate_world_inference_callback_sees_only_post_render_hits_and_card_desc_flag() {
+        use crate::domain::stage::{PromptBlock, WorldInferenceKind, WorldInferenceOutput};
+
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.prompts.push(PromptBlock {
+            id: "outlet_pub_slot".into(),
+            identifier: "outlet_pub_slot".into(),
+            name: "公共公告位".into(),
+            role: PromptRole::System,
+            content: "告示：{{outlet::public_news}}".into(),
+            enabled: true,
+            marker: false,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+
+        let card = sample_card();
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("n1".into()),
+                user_text: Some("第一问".into()),
+                assistant_text: "第一答".into(),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("n2".into()),
+                user_text: Some("第二问".into()),
+                assistant_text: "第二答".into(),
+                attachments: Vec::new(),
+            },
+        ];
+        let regex_scripts = vec![RegexScript {
+            id: "rx_wipe".into(),
+            name: "Wipe Flagged WorldInfo".into(),
+            find_regex: r"(?s).*WIPE_ME.*".into(),
+            replace_string: String::new(),
+            placement: vec![RegexPlacement::WorldInfo],
+            enabled: true,
+            markdown_only: false,
+            prompt_only: false,
+            run_on_edit: false,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+            min_depth: None,
+            max_depth: None,
+        }];
+        let lore_hits = vec![
+            AttributedLoreHit {
+                worldbook_name: "测试书".into(),
+                hit: LorebookMatch {
+                    id: "ejs_false".into(),
+                    name: "被EJS隐藏".into(),
+                    content: "<% if (false) { %>每年9月15日秘密集会<% } %>".into(),
+                    priority: 10,
+                    order: 10,
+                    position: LorebookPosition::BeforeChar,
+                    depth: 4,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "测试书".into(),
+                hit: LorebookMatch {
+                    id: "rx_wiped".into(),
+                    name: "被正则抹除".into(),
+                    content: "WIPE_ME 每年9月15日举行假祭典".into(),
+                    priority: 10,
+                    order: 20,
+                    position: LorebookPosition::BeforeChar,
+                    depth: 4,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "测试书".into(),
+                hit: LorebookMatch {
+                    id: "outlet_consumed".into(),
+                    name: "已消费Outlet".into(),
+                    content: "每年9月15日港城灯塔公祭。".into(),
+                    priority: 10,
+                    order: 30,
+                    position: LorebookPosition::Outlet,
+                    depth: 4,
+                    role: PromptRole::System,
+                    outlet_name: Some("public_news".into()),
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "测试书".into(),
+                hit: LorebookMatch {
+                    id: "outlet_unconsumed".into(),
+                    name: "未消费Outlet".into(),
+                    content: "每年9月15日未公开密会。".into(),
+                    priority: 10,
+                    order: 40,
+                    position: LorebookPosition::Outlet,
+                    depth: 4,
+                    role: PromptRole::System,
+                    outlet_name: Some("private_archive".into()),
+                    score: 1.0,
+                    matched_by_keyword: false,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: true,
+                },
+            },
+        ];
+
+        let observed_ids = std::cell::RefCell::new(Vec::<String>::new());
+        let observed_card_rendered = std::cell::Cell::new(false);
+        let eval_cb = |hits: &[RenderedLorebookHit], card_desc_rendered: bool| -> Option<WorldInferenceOutput> {
+            *observed_ids.borrow_mut() = hits.iter().map(|h| h.entry_id.clone()).collect();
+            observed_card_rendered.set(card_desc_rendered);
+            let cue = "今天恰逢港城灯塔公祭，海港广场一带格外热闹。".to_string();
+            Some(WorldInferenceOutput {
+                candidate: Some(WorldInferenceCandidate {
+                    dedup_key: "wi:test:post_render".into(),
+                    at_node: "n2".into(),
+                    source_revision: "rev1".into(),
+                    premises: vec!["outlet_consumed".into()],
+                    kind: WorldInferenceKind::Coincidence,
+                    expires: None,
+                    cue: cue.clone(),
+                    priority_rank: 3,
+                }),
+                diagnostic: WorldInferenceDiagnostic {
+                    enabled: true,
+                    adopted: true,
+                    reason_code: WorldInferenceReasonCode::Adopted,
+                    reason_detail: Some("已采用".into()),
+                    clock_status: Some("1602-09-15 (周日)".into()),
+                    kind: Some(WorldInferenceKind::Coincidence),
+                    premises: vec!["outlet_consumed".into()],
+                    depth: Some(2),
+                    cue_chars: Some(cue.chars().count()),
+                    cue_estimated_tokens: None,
+                    cue_preview: Some(cue),
+                    inspected_records: hits.len(),
+                    checked_pairs: 1,
+                    curated_rules_checked: 0,
+                    extracted_lore_facts: hits.len(),
+                    filtered_private_count: 0,
+                    retained_candidates: 1,
+                    elapsed_micros: 12,
+                    extra_model_requests: 0,
+                },
+            })
+        };
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_post_render_wi",
+            turn_index: 3,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "出门看看",
+            last_char_message: "第二答",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let extras = PromptAssemblyExtras {
+            evaluate_world_inference: Some(&eval_cb),
+            ..Default::default()
+        };
+
+        let out = assemble_theater_prompt_with_extras(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "出门看看",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &regex_scripts,
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &extras,
+            &ctx,
+            &mut state,
+        );
+
+        assert_eq!(observed_ids.borrow().as_slice(), &["outlet_consumed"]);
+        assert!(observed_card_rendered.get());
+        assert!(out.messages.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[场景公共见闻]\n今天恰逢港城灯塔公祭"))
+        }));
+        assert_eq!(
+            out.trace.world_inference_trace.as_ref().map(|d| (d.adopted, d.reason_code)),
+            Some((true, WorldInferenceReasonCode::Adopted))
+        );
+        assert!(out.world_inference_candidate.is_some());
+
+        // When `charDescription` marker is disabled, `card_description_rendered` must be false.
+        let mut disabled_desc_preset = preset.clone();
+        for block in &mut disabled_desc_preset.prompts {
+            if block.identifier == "charDescription" {
+                block.enabled = false;
+            }
+        }
+        observed_card_rendered.set(true);
+        let _ = assemble_theater_prompt_with_extras(
+            PromptAssemblyInput {
+                preset: &disabled_desc_preset,
+                card: &card,
+                history: &history,
+                current_user_text: "出门看看",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &regex_scripts,
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &extras,
+            &ctx,
+            &mut state,
+        );
+        assert!(!observed_card_rendered.get());
     }
 }

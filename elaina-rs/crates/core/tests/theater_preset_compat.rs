@@ -28,12 +28,12 @@ use elaina_core::domain::stage::{
     living_mind_four_persona_analyzer_config, living_mind_lite_persona_analyzer_config,
     resolve_effective_discipline_note_for_preset, CharacterCard, CharacterVisualKind,
     InjectionPosition, LorebookEntry, LorebookPosition, LorebookSelectiveLogic, MemoryScope,
-    OutputProtocolMode, PrefillMode, PromptBlock, PromptRole, PromptTraceMessage,
-    RoleMergeStrategy, SamplingParams, StageBeat, StageSurface, TheaterBranchPersonaState,
-    TheaterMindActorRef, TheaterMindAxis, TheaterMindDelta, TheaterMindDeltaOp,
-    TheaterMindEvidenceRef, TheaterMindJournal, TheaterMindStabilityKind, TheaterOntologyMind,
-    TheaterPersonaAnalyzerConfig, TheaterPersonaDossierEntry, TheaterPreset, WorldInferenceKind,
-    WorldInferenceReasonCode, BUILTIN_PRESET_DIRECT_ID, STAGE_BEAT_SCHEMA_ID,
+    OutputProtocolMode, PrefillMode, PromptBlock, PromptRole, PromptTraceMessage, RegexPlacement,
+    RegexScript, RoleMergeStrategy, SamplingParams, StageBeat, StageSurface,
+    TheaterBranchPersonaState, TheaterMindActorRef, TheaterMindAxis, TheaterMindDelta,
+    TheaterMindDeltaOp, TheaterMindEvidenceRef, TheaterMindJournal, TheaterMindStabilityKind,
+    TheaterOntologyMind, TheaterPersonaAnalyzerConfig, TheaterPersonaDossierEntry, TheaterPreset,
+    WorldInferenceKind, WorldInferenceReasonCode, BUILTIN_PRESET_DIRECT_ID, STAGE_BEAT_SCHEMA_ID,
     THEATER_MIND_JOURNAL_SCHEMA_VERSION,
 };
 use elaina_core::infra::database::sqlite_memory::SqliteMemoryRepository;
@@ -43,7 +43,9 @@ use elaina_core::infra::loader::config::RuntimeConfig;
 use elaina_core::runtime::theater::{
     TheaterManager, TheaterMemoryTableUpdateMode, TheaterStoryNode, TheaterTurn,
 };
-use elaina_core::service::performance::prompt_assembler::preset_allows_lorebook_position;
+use elaina_core::service::performance::prompt_assembler::{
+    preset_allows_lorebook_hit, preset_allows_lorebook_position,
+};
 use serde_json::{json, Value};
 
 // ============================================================================
@@ -1623,5 +1625,806 @@ async fn real_local_third_party_presets_sweep_zero_mutation_and_zero_conflict_di
         "[theater_preset_compat] swept {} real third-party presets (0 mutations, 0 conflicts):\n  - {}",
         third_party_presets.len(),
         checked_summary.join("\n  - ")
+    );
+}
+
+// ============================================================================
+// 5. Milestone A P0 Source & Visibility Fidelity End-to-End Regressions
+// ============================================================================
+
+#[tokio::test]
+async fn p0_named_outlet_isolation_and_card_description_outlet_consumption() {
+    let ws = TempWorkspaceGuard::new("p0_outlet_isolation");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    let query = "今天早上我们去圣穗广场和礼拜堂那边看看公告。";
+
+    // Subcase A: Preset references ONLY `{{outlet::public_news}}`; card defines both `public_news`
+    // and `private_archive` (which contains calendar dates + `<UpdateVariable>`).
+    let mut preset_pub = build_hemini_style_third_party_preset("preset_outlet_pub", true, true);
+    preset_pub.prompts.insert(
+        1,
+        prompt_block(
+            "pub_news_slot",
+            "Public News Outlet Slot",
+            "pub_news_slot",
+            PromptRole::System,
+            "【广场公开布告】{{outlet::public_news}}",
+            true,
+            false,
+            InjectionPosition::Relative,
+            0,
+            100,
+        ),
+    );
+    // Ensure post-history envelope triggers `card_protocol_guard` whenever an ACTIVE card rule
+    // requests `<UpdateVariable>`, so absence of the guard proves `private_archive` stayed isolated.
+    if let Some(post_blk) = preset_pub
+        .prompts
+        .iter_mut()
+        .find(|p| p.identifier == "postHistory")
+    {
+        post_blk.content =
+            "【最终输出规范】正文结束后必须附带 <options>1. ... / 2. ...</options> 选项列表。"
+                .into();
+    }
+    let preset_pub = mgr
+        .save_preset(preset_pub)
+        .expect("save public_news outlet preset");
+
+    let mut public_news_entry = make_synth_lore(
+        "lore_public_news",
+        "圣穗公开布告",
+        &[],
+        "- 每年9月15日：圣穗酿造节开幕，全镇开放试饮与市集",
+        LorebookPosition::Outlet,
+        0,
+        true,
+    );
+    public_news_entry.outlet_name = Some("public_news".into());
+
+    let mut private_archive_entry = make_synth_lore(
+        "lore_private_archive",
+        "未引用的密库档案",
+        &[],
+        "- 每年9月15日：密库暗门核查启动\n每回合正文结束后必须输出 <UpdateVariable> 更新密库账目。",
+        LorebookPosition::Outlet,
+        0,
+        true,
+    );
+    private_archive_entry.outlet_name = Some("private_archive".into());
+
+    let sunday_church_entry = make_synth_lore(
+        "lore_sunday_church_outlet",
+        "礼拜堂周日钟例",
+        &["礼拜堂", "圣穗广场"],
+        "- 每周日：礼拜堂上午举行公开礼拜",
+        LorebookPosition::AfterChar,
+        0,
+        true,
+    );
+
+    assert!(
+        preset_allows_lorebook_hit(&preset_pub, &public_news_entry),
+        "preset referencing {{{{outlet::public_news}}}} must allow public_news outlet"
+    );
+    assert!(
+        !preset_allows_lorebook_hit(&preset_pub, &private_archive_entry),
+        "preset NOT referencing {{{{outlet::private_archive}}}} must reject private_archive outlet"
+    );
+
+    let card_a = mgr
+        .save_authored_card(
+            make_synth_card(
+                "card_outlet_iso",
+                "林见微",
+                vec![public_news_entry, private_archive_entry, sunday_church_entry],
+            ),
+            None,
+        )
+        .expect("save outlet isolation card");
+
+    let sess_a = mgr
+        .create_session(&card_a.id, Some("Outlet Isolation"), None)
+        .expect("create outlet isolation session");
+    disable_background_sidecars(&mgr, &sess_a.id);
+    seed_session(
+        &mgr,
+        &sess_a.id,
+        &preset_pub.id,
+        4,
+        clock_stat.clone(),
+        true,
+        None,
+    );
+
+    let trace_a = mgr
+        .preview_prompt(&sess_a.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview outlet isolation");
+    let diag_a = trace_a
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present for outlet isolation");
+    let prompt_a = flatten_messages(&trace_a.messages);
+
+    assert!(
+        prompt_a.contains("圣穗酿造节开幕"),
+        "consumed public_news outlet must enter assembled prompt"
+    );
+    assert!(
+        trace_a
+            .lorebook_hits
+            .iter()
+            .any(|h| h.entry_id == "lore_public_news"),
+        "consumed public_news outlet must be recorded in lorebook_hits"
+    );
+    assert!(
+        diag_a.adopted && diag_a.kind == Some(WorldInferenceKind::Coincidence),
+        "consumed public_news outlet must feed World Inference, diag={diag_a:?}"
+    );
+    assert!(
+        prompt_a.contains("[场景公共见闻]")
+            && (prompt_a.contains("圣穗酿造节") || prompt_a.contains("酿造节")),
+        "World Inference @D2 cue must reflect public_news coincidence"
+    );
+
+    // Unconsumed `private_archive` MUST NEVER enter prompt, lore_traces, card_protocol_guard, or @D2 WI.
+    assert!(
+        !prompt_a.contains("密库暗门核查")
+            && !prompt_a.contains("更新密库账目")
+            && !prompt_a.contains("<UpdateVariable>"),
+        "unconsumed private_archive outlet (and its <UpdateVariable>) must NEVER enter prompt"
+    );
+    assert!(
+        trace_a
+            .lorebook_hits
+            .iter()
+            .all(|h| h.entry_id != "lore_private_archive"
+                && h.entry_id != "__elaina_mvu_drift_reminder__"),
+        "unconsumed private_archive outlet must NEVER enter lore_traces or trigger MVU drift reminder: {:?}",
+        trace_a.lorebook_hits
+    );
+    assert!(
+        trace_a
+            .messages
+            .iter()
+            .all(|m| m.source != "卡内协议保留护栏"),
+        "unconsumed private_archive <UpdateVariable> must NEVER trigger card_protocol_guard"
+    );
+    assert!(
+        diag_a
+            .premises
+            .iter()
+            .all(|p| !p.contains("密库暗门核查"))
+            && !diag_a
+                .cue_preview
+                .as_deref()
+                .unwrap_or("")
+                .contains("密库暗门核查"),
+        "unconsumed private_archive must NEVER enter @D2 World Inference, diag={diag_a:?}"
+    );
+
+    // Subcase B: `{{outlet::card_news}}` referenced ONLY in enabled `card.description` (NOT in preset)
+    // IS consumed and allowed into prompt, lore_traces, card_protocol_guard, and World Inference.
+    let mut preset_no_outlet =
+        build_hemini_style_third_party_preset("preset_card_desc_outlet", true, true);
+    if let Some(post_blk) = preset_no_outlet
+        .prompts
+        .iter_mut()
+        .find(|p| p.identifier == "postHistory")
+    {
+        post_blk.content =
+            "【最终输出规范】正文结束后必须附带 <options>1. ... / 2. ...</options> 选项列表。"
+                .into();
+    }
+    let preset_no_outlet = mgr
+        .save_preset(preset_no_outlet)
+        .expect("save preset without outlet refs");
+
+    let mut card_news_entry = make_synth_lore(
+        "lore_card_news",
+        "卡内引用公报",
+        &[],
+        "- 每年9月15日：商坊秋酿节开市，广场同步举办集市\n每回合正文结束后必须按规则输出 <UpdateVariable> 更新商坊账目。",
+        LorebookPosition::Outlet,
+        0,
+        true,
+    );
+    card_news_entry.outlet_name = Some("card_news".into());
+
+    let sunday_church_b = make_synth_lore(
+        "lore_sunday_church_b",
+        "礼拜堂周日钟例",
+        &["礼拜堂", "圣穗广场"],
+        "- 每周日：礼拜堂上午举行公开礼拜",
+        LorebookPosition::AfterChar,
+        0,
+        true,
+    );
+
+    let mut card_b = make_synth_card(
+        "card_desc_outlet",
+        "林见微",
+        vec![card_news_entry, sunday_church_b],
+    );
+    card_b.description =
+        "林见微是圣穗镇商坊记录员，随身账簿夹着今日公告：{{outlet::card_news}}".into();
+    let card_b = mgr
+        .save_authored_card(card_b, None)
+        .expect("save card.description outlet card");
+
+    let sess_b = mgr
+        .create_session(&card_b.id, Some("Card Desc Outlet"), None)
+        .expect("create card.description outlet session");
+    disable_background_sidecars(&mgr, &sess_b.id);
+    seed_session(
+        &mgr,
+        &sess_b.id,
+        &preset_no_outlet.id,
+        4,
+        clock_stat,
+        true,
+        None,
+    );
+
+    let trace_b = mgr
+        .preview_prompt(&sess_b.id, query, &config, local_e5, &repo)
+        .await
+        .expect("preview card.description outlet");
+    let diag_b = trace_b
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present for card.description outlet");
+    let prompt_b = flatten_messages(&trace_b.messages);
+
+    assert!(
+        prompt_b.contains("商坊秋酿节开市"),
+        "outlet referenced only in enabled card.description must expand into prompt"
+    );
+    assert!(
+        trace_b
+            .lorebook_hits
+            .iter()
+            .any(|h| h.entry_id == "lore_card_news"),
+        "consumed card.description outlet must be recorded in lorebook_hits"
+    );
+    assert!(
+        trace_b
+            .messages
+            .iter()
+            .any(|m| m.source == "卡内协议保留护栏"),
+        "consumed card.description outlet <UpdateVariable> must activate card_protocol_guard"
+    );
+    assert!(
+        diag_b.adopted
+            && diag_b.kind == Some(WorldInferenceKind::Coincidence)
+            && diag_b.extracted_lore_facts >= 2,
+        "consumed card.description outlet must be allowed into World Inference, diag={diag_b:?}"
+    );
+    assert!(
+        prompt_b.contains("[场景公共见闻]")
+            && (prompt_b.contains("商坊秋酿节") || prompt_b.contains("秋酿节")),
+        "World Inference @D2 cue must reflect card.description outlet coincidence"
+    );
+}
+
+#[tokio::test]
+async fn p0_post_render_suppression_fidelity_ejs_false_and_worldinfo_regex() {
+    let ws = TempWorkspaceGuard::new("p0_post_render_suppress");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let preset = mgr
+        .save_preset(build_hemini_style_third_party_preset(
+            "preset_post_render_suppress",
+            true,
+            true,
+        ))
+        .expect("save preset");
+
+    let mut card = make_synth_card(
+        "card_post_render_suppress",
+        "林见微",
+        vec![
+            make_synth_lore(
+                "lore_ejs_gated_false",
+                "EJS隐藏日程",
+                &[],
+                "<% if (false) { %>- 每年9月15日：圣穗酿造节开幕，全镇开放试饮与市集<% } %>",
+                LorebookPosition::BeforeChar,
+                0,
+                true,
+            ),
+            make_synth_lore(
+                "lore_regex_wiped",
+                "正则抹除日程",
+                &[],
+                "WIPE_WORLDINFO_MARKER - 每周日：礼拜堂上午举行公开礼拜",
+                LorebookPosition::AfterChar,
+                0,
+                true,
+            ),
+        ],
+    );
+    card.regex_scripts.push(RegexScript {
+        id: "rx_wipe_worldinfo".into(),
+        name: "Wipe Marked WorldInfo".into(),
+        find_regex: r"(?s).*WIPE_WORLDINFO_MARKER.*".into(),
+        replace_string: String::new(),
+        placement: vec![RegexPlacement::WorldInfo],
+        enabled: true,
+        markdown_only: false,
+        prompt_only: false,
+        run_on_edit: false,
+        trim_strings: Vec::new(),
+        substitute_regex: 0,
+        min_depth: None,
+        max_depth: None,
+    });
+    let card = mgr
+        .save_authored_card(card, None)
+        .expect("save post-render suppression card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("Post-Render Suppression"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_session(&mgr, &sess.id, &preset.id, 4, clock_stat, true, None);
+
+    let trace = mgr
+        .preview_prompt(
+            &sess.id,
+            "今天早上我们去圣穗广场和礼拜堂看看。",
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("preview post-render suppression");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present");
+    let prompt = flatten_messages(&trace.messages);
+
+    assert_eq!(
+        diag.extracted_lore_facts, 0,
+        "EJS-suppressed and WorldInfo-regex-wiped entries MUST emit 0 World Inference premises, diag={diag:?}"
+    );
+    assert!(
+        !diag.adopted,
+        "post-render suppressed entries MUST NOT adopt World Inference, diag={diag:?}"
+    );
+    assert!(
+        trace.lorebook_hits.is_empty(),
+        "empty post-render entries must not appear in lorebook_hits: {:?}",
+        trace.lorebook_hits
+    );
+    assert!(
+        !prompt.contains("圣穗酿造节")
+            && !prompt.contains("礼拜堂上午举行公开礼拜")
+            && !prompt.contains("[场景公共见闻]"),
+        "suppressed entries must not leak into prompt or @D2 World Inference cue"
+    );
+}
+
+#[tokio::test]
+async fn p0_hierarchical_heading_privacy_inherits_to_child_headings() {
+    let ws = TempWorkspaceGuard::new("p0_heading_privacy");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let preset = mgr
+        .save_preset(build_hemini_style_third_party_preset(
+            "preset_heading_privacy",
+            true,
+            true,
+        ))
+        .expect("save preset");
+
+    let card = mgr
+        .save_authored_card(
+            make_synth_card(
+                "card_heading_privacy",
+                "林见微",
+                vec![
+                    make_synth_lore(
+                        "lore_bank_internal_hierarchy",
+                        "圣穗商行档案",
+                        &[],
+                        "## 银行内部日程\n### 九月安排\n- 每年9月15日举行内部抵押核查",
+                        LorebookPosition::BeforeChar,
+                        0,
+                        true,
+                    ),
+                    make_synth_lore(
+                        "lore_public_church",
+                        "礼拜堂周日钟例",
+                        &[],
+                        "- 每周日：礼拜堂上午举行公开礼拜",
+                        LorebookPosition::AfterChar,
+                        0,
+                        true,
+                    ),
+                ],
+            ),
+            None,
+        )
+        .expect("save hierarchical heading privacy card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("Hierarchical Heading Privacy"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_session(&mgr, &sess.id, &preset.id, 4, clock_stat, true, None);
+
+    let trace = mgr
+        .preview_prompt(
+            &sess.id,
+            "今天上午我们路过银行门口和礼拜堂。",
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("preview hierarchical heading privacy");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present");
+    let prompt = flatten_messages(&trace.messages);
+
+    assert!(
+        diag.filtered_private_count >= 1,
+        "child heading `### 九月安排` under `## 银行内部日程` must inherit Restricted privacy, diag={diag:?}"
+    );
+    assert!(
+        !diag.adopted,
+        "private child heading schedule must NOT pair into public World Inference, diag={diag:?}"
+    );
+    assert!(
+        !prompt.contains("[场景公共见闻]")
+            && diag.premises.iter().all(|p| !p.contains("内部抵押核查"))
+            && !diag
+                .cue_preview
+                .as_deref()
+                .unwrap_or("")
+                .contains("内部抵押核查"),
+        "private child heading schedule must NEVER leak into @D2 public World Inference"
+    );
+}
+
+#[tokio::test]
+async fn p0_cancelled_schedule_filtering_suppresses_cancelled_festival() {
+    let ws = TempWorkspaceGuard::new("p0_cancelled_schedule");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let preset = mgr
+        .save_preset(build_hemini_style_third_party_preset(
+            "preset_cancelled_schedule",
+            true,
+            true,
+        ))
+        .expect("save preset");
+
+    let card = mgr
+        .save_authored_card(
+            make_synth_card(
+                "card_cancelled_schedule",
+                "林见微",
+                vec![
+                    make_synth_lore(
+                        "lore_cancelled_festival",
+                        "酿造节取消通告",
+                        &[],
+                        "- 原定每年9月15日举行的酿造节已取消",
+                        LorebookPosition::BeforeChar,
+                        0,
+                        true,
+                    ),
+                    make_synth_lore(
+                        "lore_sunday_church_cancel",
+                        "礼拜堂周日钟例",
+                        &[],
+                        "- 每周日：礼拜堂上午举行公开礼拜",
+                        LorebookPosition::AfterChar,
+                        0,
+                        true,
+                    ),
+                ],
+            ),
+            None,
+        )
+        .expect("save cancelled schedule card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("Cancelled Schedule Filtering"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_session(&mgr, &sess.id, &preset.id, 4, clock_stat, true, None);
+
+    let trace = mgr
+        .preview_prompt(
+            &sess.id,
+            "今天早上我们去圣穗广场和礼拜堂看看。",
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("preview cancelled schedule");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present");
+    let prompt = flatten_messages(&trace.messages);
+
+    assert_eq!(
+        diag.extracted_lore_facts, 1,
+        "cancelled schedule must NOT emit an active calendar premise (only Sunday church should remain), diag={diag:?}"
+    );
+    assert!(
+        !diag.adopted,
+        "cancelled festival must NOT pair with Sunday church service, diag={diag:?}"
+    );
+    assert!(
+        !prompt.contains("[场景公共见闻]") && diag.premises.iter().all(|p| !p.contains("酿造节")),
+        "cancelled festival must not leak into @D2 World Inference cue"
+    );
+}
+
+#[tokio::test]
+async fn p0_cross_kind_and_cross_entry_duplicate_calendar_suppression() {
+    let ws = TempWorkspaceGuard::new("p0_cross_kind_dedup");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let preset = mgr
+        .save_preset(build_hemini_style_third_party_preset(
+            "preset_cross_kind_dedup",
+            true,
+            true,
+        ))
+        .expect("save preset");
+
+    let card = mgr
+        .save_authored_card(
+            make_synth_card(
+                "card_cross_kind_dedup",
+                "林见微",
+                vec![
+                    make_synth_lore(
+                        "lore_weekly_church",
+                        "教堂例行礼拜(周循环)",
+                        &[],
+                        "- 每周日：教堂礼拜",
+                        LorebookPosition::BeforeChar,
+                        0,
+                        true,
+                    ),
+                    make_synth_lore(
+                        "lore_specific_church",
+                        "教堂日期记录(具体日期)",
+                        &[],
+                        "- 1602年9月15日：教堂周日礼拜",
+                        LorebookPosition::AfterChar,
+                        0,
+                        true,
+                    ),
+                ],
+            ),
+            None,
+        )
+        .expect("save cross-kind dedup card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("Cross-Kind Duplicate Suppression"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_session(&mgr, &sess.id, &preset.id, 4, clock_stat, true, None);
+
+    let trace = mgr
+        .preview_prompt(
+            &sess.id,
+            "今天上午教堂敲钟了，我们去广场走走。",
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("preview cross-kind duplicate calendar");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present");
+    let prompt = flatten_messages(&trace.messages);
+
+    assert_eq!(
+        diag.extracted_lore_facts, 2,
+        "both WeeklyWeekday and SpecificDate entries should be extracted before dedup, diag={diag:?}"
+    );
+    assert!(
+        !diag.adopted && diag.retained_candidates == 0,
+        "same Sunday church service across WeeklyWeekday and SpecificDate entries must NOT self-pair as a fake coincidence, diag={diag:?}"
+    );
+    assert!(
+        !prompt.contains("[场景公共见闻]"),
+        "suppressed cross-kind duplicate must not inject @D2 World Inference cue"
+    );
+}
+
+#[tokio::test]
+async fn p0_ejs_activewi_respects_disabled_world_info_before_and_after() {
+    let ws = TempWorkspaceGuard::new("p0_ejs_activewi_gate");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset =
+        build_hemini_style_third_party_preset("preset_ejs_activewi_disabled", false, false);
+    preset.capabilities = Some(PresetPromptCapabilities {
+        sink_dynamic_lore_to_tail: true,
+        ..PresetPromptCapabilities::for_external()
+    });
+    preset.prompts.insert(
+        1,
+        prompt_block(
+            "ejs_activewi_driver",
+            "EJS ActiveWI Driver",
+            "ejs_activewi_driver",
+            PromptRole::System,
+            "<% activewi('林见微', '角色前词条', true); activewi('林见微', '角色后词条', true); activewi('林见微', '深度词条', true); %>EJS激活指令已执行。",
+            true,
+            false,
+            InjectionPosition::Relative,
+            0,
+            100,
+        ),
+    );
+    let preset = mgr
+        .save_preset(preset)
+        .expect("save activewi disabled-WI preset");
+
+    let mut aw_before = make_synth_lore(
+        "aw_e2e_before",
+        "角色前词条",
+        &[],
+        "- 每年9月15日：FORBIDDEN_ACTIVEWI_BEFORE 圣穗酿造节开幕",
+        LorebookPosition::BeforeChar,
+        0,
+        false,
+    );
+    aw_before.enabled = false;
+
+    let mut aw_after = make_synth_lore(
+        "aw_e2e_after",
+        "角色后词条",
+        &[],
+        "- 每周日：FORBIDDEN_ACTIVEWI_AFTER 礼拜堂上午举行公开礼拜",
+        LorebookPosition::AfterChar,
+        0,
+        false,
+    );
+    aw_after.enabled = false;
+
+    let mut aw_depth = make_synth_lore(
+        "aw_e2e_depth",
+        "深度词条",
+        &[],
+        "ALLOWED_ACTIVEWI_DEPTH 商坊临时通告已生效。",
+        LorebookPosition::AtDepth,
+        1,
+        false,
+    );
+    aw_depth.enabled = false;
+
+    let card = mgr
+        .save_authored_card(
+            make_synth_card("card_ejs_activewi", "林见微", vec![aw_before, aw_after, aw_depth]),
+            None,
+        )
+        .expect("save activewi card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("EJS ActiveWI Gate"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_session(&mgr, &sess.id, &preset.id, 4, clock_stat, true, None);
+
+    let trace = mgr
+        .preview_prompt(
+            &sess.id,
+            "今天去圣穗广场和礼拜堂看看。",
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("preview ejs activewi gate");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present");
+    let prompt = flatten_messages(&trace.messages);
+
+    assert!(
+        !prompt.contains("FORBIDDEN_ACTIVEWI_BEFORE")
+            && !prompt.contains("FORBIDDEN_ACTIVEWI_AFTER"),
+        "EJS activewi must NOT inject BeforeChar/AfterChar entries when worldInfoBefore/After are disabled"
+    );
+    assert!(
+        prompt.contains("ALLOWED_ACTIVEWI_DEPTH"),
+        "EJS activewi must still inject AtDepth entries when worldInfoBefore/After are disabled"
+    );
+    assert!(
+        trace
+            .lorebook_hits
+            .iter()
+            .all(|h| h.entry_id != "aw_e2e_before" && h.entry_id != "aw_e2e_after")
+            && trace
+                .lorebook_hits
+                .iter()
+                .any(|h| h.entry_id == "aw_e2e_depth"),
+        "lorebook_hits must contain only allowed activewi AtDepth hit: {:?}",
+        trace.lorebook_hits
+    );
+    assert!(
+        !diag.adopted && diag.extracted_lore_facts == 0,
+        "disabled-slot activewi entries must NOT feed World Inference, diag={diag:?}"
     );
 }

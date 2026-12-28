@@ -4964,17 +4964,55 @@ export default function TheaterWindow() {
   );
 
   const consciousnessEnabled = Boolean(activeSession?.personaAnalyzerEnabled);
+  const worldInferenceEnabled = Boolean(activeSession?.worldInferenceEnabled);
+  const [worldInferenceSaving, setWorldInferenceSaving] = useState(false);
   const effectiveConsciousnessSaving = personaAnalyzerSaving || consciousnessSavingLocal;
   const consciousnessModeLabel = useMemo(() => {
     const cfg = activeSession?.personaAnalyzerConfig;
     const tid = (cfg as { templateId?: string | null } | null | undefined)?.templateId;
     const src = cfg?.sourceLabel?.toLowerCase() ?? "";
+    if (tid === "living_mind_four" || src.includes("living-mind-four")) return "四元意识";
     if (tid === "living_mind_lite" || src.includes("living-mind-lite")) return "日常松弛";
     if (tid === "living_mind_deep" || src.includes("living-mind-deep")) return "深度博弈";
     if (tid === "ruby" || src.includes("ruby")) return "RUBY";
     if (tid === "universal" || cfg) return "通用";
     return undefined;
   }, [activeSession?.personaAnalyzerConfig]);
+
+  const handleQuickToggleWorldInference = useCallback(async () => {
+    if (!activeSession || worldInferenceSaving) return;
+    const capturedSessionId = activeSession.id;
+    const nextEnabled = !activeSession.worldInferenceEnabled;
+    setWorldInferenceSaving(true);
+    try {
+      const res = await theaterApi.updateWorldInference({
+        sessionId: capturedSessionId,
+        enabled: nextEnabled,
+      });
+      if (activeSessionIdRef.current !== capturedSessionId) return;
+      const resolved = Boolean(res.worldInferenceEnabled);
+      if (res.session) {
+        setActiveSession(res.session);
+      } else {
+        setActiveSession((prev) =>
+          prev && prev.id === capturedSessionId
+            ? { ...prev, worldInferenceEnabled: resolved }
+            : prev,
+        );
+      }
+      showNotice(
+        resolved
+          ? "已开启「世界细节」（本地推演 · 0 额外调用）"
+          : "已关闭「世界细节」",
+      );
+    } catch (err) {
+      if (activeSessionIdRef.current === capturedSessionId) {
+        showNotice(`更新世界细节开关失败：${String(err)}`);
+      }
+    } finally {
+      setWorldInferenceSaving(false);
+    }
+  }, [activeSession, activeSessionIdRef, setActiveSession, showNotice, worldInferenceSaving]);
 
   const handleUpdateConsciousnessAnalyzer = useCallback(
     async (payload: {
@@ -5001,13 +5039,15 @@ export default function TheaterWindow() {
           setActiveSession(res.session);
         }
         const label =
-          payload.templateId === "living_mind_lite"
-            ? "日常松弛"
-            : payload.templateId === "living_mind_deep"
-              ? "深度博弈"
-              : payload.templateId === "universal"
-                ? "通用模板"
-                : payload.templateId;
+          payload.templateId === "living_mind_four"
+            ? "四元意识"
+            : payload.templateId === "living_mind_lite"
+              ? "日常松弛"
+              : payload.templateId === "living_mind_deep"
+                ? "深度博弈"
+                : payload.templateId === "universal"
+                  ? "通用模板"
+                  : payload.templateId;
         showNotice(
           payload.enabled === true && !activeSession.personaAnalyzerEnabled
             ? `已开启意识引擎（${label}）`
@@ -5468,6 +5508,9 @@ export default function TheaterWindow() {
         consciousnessModeLabel={consciousnessModeLabel}
         onToggleConsciousnessEnabled={handleQuickToggleConsciousness}
         onOpenConsciousnessDrawer={handleOpenConsciousnessFromToolbar}
+        worldInferenceEnabled={worldInferenceEnabled}
+        worldInferenceSaving={worldInferenceSaving}
+        onToggleWorldInference={handleQuickToggleWorldInference}
         universalStatusEnabled={effectiveUniversalStatusConfig.enabled}
         universalStatusRunning={universalStatusRunning}
         universalStatusThemeLabel={universalStatusThemeLabel}
@@ -5541,6 +5584,9 @@ export default function TheaterWindow() {
       consciousnessModeLabel,
       handleQuickToggleConsciousness,
       handleOpenConsciousnessFromToolbar,
+      worldInferenceEnabled,
+      worldInferenceSaving,
+      handleQuickToggleWorldInference,
       effectiveUniversalStatusConfig.enabled,
       universalStatusRunning,
       universalStatusThemeLabel,

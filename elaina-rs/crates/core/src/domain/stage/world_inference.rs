@@ -132,6 +132,8 @@ pub struct WorldPremiseRecord {
     pub source_id: String,
     #[serde(default)]
     pub source_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<String>,
     pub kind: WorldPremiseKind,
     #[serde(default)]
     pub audience: WorldAudienceScope,
@@ -1384,6 +1386,7 @@ fn canonical_source_id(source_id: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[allow(dead_code)]
 fn enclosing_source_entry(source_id: &str) -> String {
     let canon = canonical_source_id(source_id);
     canon
@@ -1698,27 +1701,144 @@ fn normalize_event_subject(text: &str) -> String {
         }
     }
 
-    let cleaned: String = cur
+    // Strip embedded temporal markers (e.g. `1602年9月15日教堂周日礼拜` -> `教堂礼拜`) so
+    // cross-kind (`WeeklyWeekday` vs `SpecificDate`) records for the same event normalize identically.
+    let mut stripped_body = String::with_capacity(cur.len());
+    let mut rest_scan = cur;
+    const EMBEDDED_CN_TEMPORALS: &[&str] = &[
+        "每星期日", "每星期天", "每星期一", "每星期二", "每星期三", "每星期四", "每星期五", "每星期六",
+        "每礼拜日", "每礼拜天", "每礼拜一", "每礼拜二", "每礼拜三", "每礼拜四", "每礼拜五", "每礼拜六",
+        "每周日", "每周天", "每周一", "每周二", "每周三", "每周四", "每周五", "每周六",
+        "星期日", "星期天", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六",
+        "礼拜日", "礼拜天", "礼拜一", "礼拜二", "礼拜三", "礼拜四", "礼拜五", "礼拜六",
+        "周日", "周天", "周一", "周二", "周三", "周四", "周五", "周六",
+        "主日",
+    ];
+    while !rest_scan.is_empty() {
+        if let Some(after_date) = strip_leading_date_or_range(rest_scan) {
+            rest_scan = after_date;
+            continue;
+        }
+        if let Some(after_wd) = EMBEDDED_CN_TEMPORALS
+            .iter()
+            .find_map(|p| rest_scan.strip_prefix(p))
+        {
+            rest_scan = after_wd;
+            continue;
+        }
+        let prev_is_ascii_alnum = stripped_body
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        if !prev_is_ascii_alnum {
+            if let Some(after_en) = EN_PREFIXES
+                .iter()
+                .find_map(|p| strip_ascii_word_prefix(rest_scan, p))
+            {
+                rest_scan = after_en;
+                continue;
+            }
+        }
+        if let Some(ch) = rest_scan.chars().next() {
+            stripped_body.push(ch);
+            rest_scan = &rest_scan[ch.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+
+    let cleaned: String = stripped_body
         .chars()
         .filter(|c| !is_schedule_separator(*c))
         .collect();
     if cleaned.is_empty() {
-        lower
+        let fallback: String = cur
             .chars()
             .filter(|c| !is_schedule_separator(*c))
-            .collect()
+            .collect();
+        if fallback.is_empty() {
+            lower
+                .chars()
+                .filter(|c| !is_schedule_separator(*c))
+                .collect()
+        } else {
+            fallback
+        }
     } else {
         cleaned
     }
 }
 
-fn subjects_are_paraphrases_same_entry(sa: &str, sb: &str) -> bool {
+fn distinct_numeric_discriminator(sa: &str, sb: &str) -> bool {
+    let nums_a: Vec<&str> = sa
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let nums_b: Vec<&str> = sb
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    !nums_a.is_empty() && !nums_b.is_empty() && nums_a != nums_b
+}
+
+fn extract_meaningful_ascii_subject_tokens(text: &str) -> Vec<String> {
+    const STOPWORDS: &[&str] = &[
+        "the", "and", "for", "with", "from", "into", "that", "this", "every", "each", "annual",
+        "annually", "monthly", "weekly", "sunday", "sundays", "monday", "mondays", "tuesday",
+        "tuesdays", "wednesday", "wednesdays", "thursday", "thursdays", "friday", "fridays",
+        "saturday", "saturdays", "sun", "mon", "tue", "tues", "wed", "thu", "thur", "thurs",
+        "fri", "sat", "january", "february", "march", "april", "may", "june", "july", "august",
+        "september", "october", "november", "december", "jan", "feb", "mar", "apr", "jun",
+        "jul", "aug", "sep", "sept", "oct", "nov", "dec", "day", "event", "public", "open",
+        "opens", "held", "hold", "takes", "place",
+    ];
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let tok = raw.to_ascii_lowercase();
+        if tok.len() < 3 || tok.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if STOPWORDS.contains(&tok.as_str()) {
+            continue;
+        }
+        if !tokens.contains(&tok) {
+            tokens.push(tok);
+        }
+    }
+    tokens
+}
+
+fn subjects_are_paraphrases(sa: &str, sb: &str, raw_a: &str, raw_b: &str) -> bool {
     if sa.is_empty() || sb.is_empty() {
         return true;
     }
     if sa == sb {
         return true;
     }
+    // Preserve explicitly numbered distinct items (e.g. `公开例行活动0` vs `公开例行活动1`).
+    if distinct_numeric_discriminator(sa, sb) {
+        return false;
+    }
+    // Pure ASCII/English subjects must compare word tokens rather than 26-letter character sets.
+    if sa.is_ascii() && sb.is_ascii() {
+        let toks_a = extract_meaningful_ascii_subject_tokens(raw_a);
+        let toks_b = extract_meaningful_ascii_subject_tokens(raw_b);
+        if toks_a.is_empty() || toks_b.is_empty() {
+            return sa.contains(sb) || sb.contains(sa);
+        }
+        let set_a: HashSet<&str> = toks_a.iter().map(String::as_str).collect();
+        let set_b: HashSet<&str> = toks_b.iter().map(String::as_str).collect();
+        let shared = set_a.intersection(&set_b).count();
+        let min_toks = set_a.len().min(set_b.len());
+        if shared == set_a.len() && shared == set_b.len() {
+            return true;
+        }
+        if shared >= 1 && min_toks == 1 && (sa.contains(sb) || sb.contains(sa)) {
+            return true;
+        }
+        return shared >= 2 && min_toks > 0 && shared * 2 >= min_toks;
+    }
+
     let chars_a: Vec<char> = sa.chars().collect();
     let chars_b: Vec<char> = sb.chars().collect();
     let min_len = chars_a.len().min(chars_b.len());
@@ -1726,7 +1846,7 @@ fn subjects_are_paraphrases_same_entry(sa: &str, sb: &str) -> bool {
         return true;
     }
     // Check shared bigram + strong unique-character overlap (>= 4 shared chars and >= 50% of shorter subject)
-    // to catch paraphrases like `圣穗酿造节开市` vs `圣穗节庆典开幕` in the same lorebook entry,
+    // to catch paraphrases like `圣穗酿造节开市` vs `圣穗节庆典开幕` across entries or calendar kinds,
     // while keeping genuinely distinct same-day events (`开学仪式` vs `全城交通管制`, or even
     // `王城开学仪式` vs `王城交通管制`) cleanly separable.
     let set_a: HashSet<char> = chars_a.iter().copied().collect();
@@ -1746,9 +1866,38 @@ fn subjects_are_paraphrases_same_entry(sa: &str, sb: &str) -> bool {
     false
 }
 
+fn calendar_subjects_equivalent(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
+    let mut subj_a = normalize_event_subject(&a.text);
+    let mut subj_b = normalize_event_subject(&b.text);
+    if subj_a.is_empty() || subj_b.is_empty() {
+        return true;
+    }
+    // Strip a shared explicit venue/place token if both records share the same `place` and
+    // non-empty event names remain, preventing two distinct events at the same venue from colliding.
+    if let (Some(pa), Some(pb)) = (
+        a.place.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        b.place.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        let pa_norm = pa.to_ascii_lowercase();
+        let pb_norm = pb.to_ascii_lowercase();
+        if pa_norm == pb_norm && pa_norm.chars().count() >= 2 {
+            let sa_stripped = subj_a.replace(&pa_norm, "");
+            let sb_stripped = subj_b.replace(&pa_norm, "");
+            if !sa_stripped.is_empty() && !sb_stripped.is_empty() {
+                subj_a = sa_stripped;
+                subj_b = sb_stripped;
+            }
+        }
+    }
+    subj_a == subj_b || subjects_are_paraphrases(&subj_a, &subj_b, &a.text, &b.text)
+}
+
 /// Checks whether a premise or curated-rule source ID is active given `active_sources`.
-/// Seamlessly matches exact IDs as well as lore entry / line-claim forms (`"lore_4"`,
-/// `"lore:lore_4"`, `"lore_4#L18"`, `"lore:lore_4#L18"`).
+/// Matches exact IDs and canonical `lore:` entry/line-claim forms (`"lore_4"`, `"lore:lore_4"`,
+/// `"lore_4#L18"`, `"lore:lore_4#L18"`).
+/// When `active_sources` tracks exact line-level IDs (`lore:{entry_id}#L...` or `{entry_id}#L...`)
+/// for an entry, a line-scoped query (`#L{n}`) requires an exact line match and will NOT fall back
+/// to a bare entry-level `lore:{entry_id}` ID.
 fn source_is_active(active_sources: &HashSet<String>, source_id: &str) -> bool {
     let trimmed = source_id.trim();
     if trimmed.is_empty() {
@@ -1757,39 +1906,56 @@ fn source_is_active(active_sources: &HashSet<String>, source_id: &str) -> bool {
     if active_sources.contains(trimmed) {
         return true;
     }
-    let without_frag = trimmed.split('#').next().unwrap_or(trimmed).trim();
-    if without_frag != trimmed && active_sources.contains(without_frag) {
-        return true;
+    let (base, frag_opt) = match trimmed.split_once('#') {
+        Some((b, f)) => (b.trim(), Some(f.trim())),
+        None => (trimmed, None),
+    };
+    let entry_key = base.strip_prefix("lore:").unwrap_or(base).trim();
+
+    if let Some(frag) = frag_opt {
+        if !entry_key.is_empty() && !frag.is_empty() {
+            let with_lore_frag = format!("lore:{entry_key}#{frag}");
+            let plain_frag = format!("{entry_key}#{frag}");
+            if active_sources.contains(&with_lore_frag) || active_sources.contains(&plain_frag) {
+                return true;
+            }
+            // If line-level tracking is active for this entry, missing/removed `#L{n}` must NOT
+            // be falsely satisfied by a bare entry-level `lore:{entry_key}` ID.
+            let prefix_with_lore = format!("lore:{entry_key}#");
+            let prefix_plain = format!("{entry_key}#");
+            let has_line_level_for_entry = active_sources
+                .iter()
+                .any(|s| s.starts_with(&prefix_with_lore) || s.starts_with(&prefix_plain));
+            if has_line_level_for_entry {
+                return false;
+            }
+        }
+        // Backward compatibility: prose-only entries or synthetic tests that only pass entry-level
+        // `active_source_ids` (no `#` entries for `entry_key`).
+        if !base.is_empty() && active_sources.contains(base) {
+            return true;
+        }
+        if !entry_key.is_empty() {
+            let with_lore = format!("lore:{entry_key}");
+            if active_sources.contains(entry_key) || active_sources.contains(&with_lore) {
+                return true;
+            }
+        }
+        return false;
     }
-    if let Some(rest) = without_frag.strip_prefix("lore:") {
-        let key = rest.trim();
-        if !key.is_empty() && active_sources.contains(key) {
+
+    if !entry_key.is_empty() {
+        let with_lore = format!("lore:{entry_key}");
+        if active_sources.contains(entry_key) || active_sources.contains(&with_lore) {
             return true;
         }
-        if !trimmed.contains('#') && !key.is_empty() {
-            let prefix_with_lore = format!("lore:{key}#");
-            let prefix_plain = format!("{key}#");
-            if active_sources
-                .iter()
-                .any(|s| s.starts_with(&prefix_with_lore) || s.starts_with(&prefix_plain))
-            {
-                return true;
-            }
-        }
-    } else {
-        let with_lore = format!("lore:{without_frag}");
-        if active_sources.contains(&with_lore) {
+        let prefix_with_lore = format!("lore:{entry_key}#");
+        let prefix_plain = format!("{entry_key}#");
+        if active_sources
+            .iter()
+            .any(|s| s.starts_with(&prefix_with_lore) || s.starts_with(&prefix_plain))
+        {
             return true;
-        }
-        if !trimmed.contains('#') {
-            let prefix_with_lore = format!("lore:{without_frag}#");
-            let prefix_plain = format!("{without_frag}#");
-            if active_sources
-                .iter()
-                .any(|s| s.starts_with(&prefix_with_lore) || s.starts_with(&prefix_plain))
-            {
-                return true;
-            }
         }
     }
     false
@@ -1798,9 +1964,13 @@ fn source_is_active(active_sources: &HashSet<String>, source_id: &str) -> bool {
 /// Strict anti-self-pairing check that allows genuinely distinct sub-claims extracted from
 /// different lines of one multi-line lorebook entry (including two distinct events on the same
 /// date, e.g. `每年9月15日举行开学仪式` + `每年9月15日实施全城交通管制`), while rejecting
-/// identical IDs/sources, exact text duplicates, or duplicate/paraphrased copies of the same
-/// event on the same date.
-fn are_distinct_premises(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
+/// identical IDs/sources, matching `subject_id`s, exact text duplicates, or duplicate/paraphrased
+/// copies of the same event across calendar kinds or lorebook entries.
+fn are_distinct_premises_for_clock(
+    a: &WorldPremiseRecord,
+    b: &WorldPremiseRecord,
+    clock: Option<&StructuredStoryClock>,
+) -> bool {
     let a_id = a.id.trim();
     let b_id = b.id.trim();
     if a_id.is_empty() || b_id.is_empty() || a_id == b_id {
@@ -1811,25 +1981,42 @@ fn are_distinct_premises(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool
     if a_src.is_empty() || b_src.is_empty() || a_src == b_src {
         return false;
     }
+    if let (Some(sa), Some(sb)) = (
+        a.subject_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        b.subject_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if sa.eq_ignore_ascii_case(sb) {
+            return false;
+        }
+    }
     if normalize_premise_text(&a.text) == normalize_premise_text(&b.text) {
         return false;
     }
 
     let same_date_slot = (a.kind, a.year, a.month, a.day, a.weekday)
         == (b.kind, b.year, b.month, b.day, b.weekday);
-    if same_date_slot {
-        let subj_a = normalize_event_subject(&a.text);
-        let subj_b = normalize_event_subject(&b.text);
-        if subj_a.is_empty() || subj_b.is_empty() || subj_a == subj_b {
-            return false;
-        }
-        if enclosing_source_entry(&a.source_id) == enclosing_source_entry(&b.source_id)
-            && subjects_are_paraphrases_same_entry(&subj_a, &subj_b)
-        {
+    let same_clock_calendar = a.kind.is_calendar()
+        && b.kind.is_calendar()
+        && clock.is_some_and(|clk| {
+            calendar_record_matches_clock(a, clk).0 && calendar_record_matches_clock(b, clk).0
+        });
+    if same_date_slot || same_clock_calendar {
+        if calendar_subjects_equivalent(a, b) {
             return false;
         }
     }
     true
+}
+
+#[allow(dead_code)]
+fn are_distinct_premises(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
+    are_distinct_premises_for_clock(a, b, None)
 }
 
 fn build_reason_detail(
@@ -2479,8 +2666,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             let b = eligible[j];
 
             // Strict anti-self-pairing + duplicate-claim guard (allows distinct sub-claims
-            // from different lines of one multi-line lorebook entry).
-            if !are_distinct_premises(a, b) {
+            // from different lines of one multi-line lorebook entry, while rejecting cross-kind
+            // and cross-entry duplicate/paraphrased calendar events matching the same clock date).
+            if !are_distinct_premises_for_clock(a, b, input.clock.as_ref()) {
                 continue;
             }
             checked_pairs += 1;
@@ -2494,6 +2682,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
                         saw_unsupported_clock = true;
                     }
                     if a_match && b_match {
+                        if calendar_subjects_equivalent(a, b) {
+                            continue;
+                        }
                         let mut premises = vec![a.id.trim().to_string(), b.id.trim().to_string()];
                         premises.sort();
                         // Deterministic ordering in cue (a is already sorted before b by id).
@@ -2970,6 +3161,7 @@ mod tests {
             id: "p_festival_sep15".into(),
             source_id: "lore_festival".into(),
             source_revision: "rev1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -2988,6 +3180,7 @@ mod tests {
             id: "p_sunday_service".into(),
             source_id: "lore_church".into(),
             source_revision: "rev1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::WeeklyWeekday,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3006,6 +3199,7 @@ mod tests {
             id: "p_private_review_15".into(),
             source_id: "secret_steward_ledger".into(),
             source_revision: "rev1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::MonthlyDay,
             audience: WorldAudienceScope::Restricted,
             disclosed_to: vec!["steward".into()],
@@ -3086,6 +3280,7 @@ mod tests {
             id: "p_grain_shortage".into(),
             source_id: "mvu_supplier_stock".into(),
             source_revision: "rev2".into(),
+            subject_id: None,
             kind: WorldPremiseKind::ResourceShortage,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3104,6 +3299,7 @@ mod tests {
             id: "p_supply_contract".into(),
             source_id: "univ_supply_contract".into(),
             source_revision: "rev2".into(),
+            subject_id: None,
             kind: WorldPremiseKind::PublicCommitment,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3122,6 +3318,7 @@ mod tests {
             id: "p_lender_debt".into(),
             source_id: "univ_lender_debt".into(),
             source_revision: "rev2".into(),
+            subject_id: None,
             kind: WorldPremiseKind::PublicCommitment,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3140,6 +3337,7 @@ mod tests {
             id: "p_report_delivered".into(),
             source_id: "news_courier_log".into(),
             source_revision: "rev2".into(),
+            subject_id: None,
             kind: WorldPremiseKind::DeliveredNews,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3351,6 +3549,7 @@ mod tests {
                     id: "p_a".into(),
                     source_id: "src_a".into(),
                     source_revision: "r1".into(),
+                    subject_id: None,
                     kind: WorldPremiseKind::AnnualDate,
                     audience: WorldAudienceScope::Public,
                     disclosed_to: Vec::new(),
@@ -3369,6 +3568,7 @@ mod tests {
                     id: "p_b".into(),
                     source_id: "src_b".into(),
                     source_revision: "r1".into(),
+                    subject_id: None,
                     kind: WorldPremiseKind::WeeklyWeekday,
                     audience: WorldAudienceScope::Public,
                     disclosed_to: Vec::new(),
@@ -3416,6 +3616,7 @@ mod tests {
                 id: format!("r_{i:02}"),
                 source_id: format!("s_{i:02}"),
                 source_revision: "r1".into(),
+                subject_id: None,
                 kind: WorldPremiseKind::AnnualDate,
                 audience: WorldAudienceScope::Public,
                 disclosed_to: Vec::new(),
@@ -3542,6 +3743,7 @@ mod tests {
                 id: format!("auto_rec_{i:02}"),
                 source_id: format!("auto_src_{i:02}"),
                 source_revision: "rev1".into(),
+                subject_id: None,
                 kind: WorldPremiseKind::AnnualDate,
                 audience: WorldAudienceScope::Public,
                 disclosed_to: Vec::new(),
@@ -3632,6 +3834,7 @@ mod tests {
             id: "lore:lore_4:L18".into(),
             source_id: "lore:lore_4#L18".into(),
             source_revision: "rev1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3650,6 +3853,7 @@ mod tests {
             id: "lore:lore_4:L36".into(),
             source_id: "lore:lore_4#L36".into(),
             source_revision: "rev1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::WeeklyWeekday,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3692,6 +3896,7 @@ mod tests {
             id: "lore:lore_4:L22".into(),
             source_id: "lore:lore_4#L22".into(),
             source_revision: "rev1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3773,6 +3978,7 @@ mod tests {
             id: "lore:lore_4:L18".into(),
             source_id: "lore:lore_4#L18".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3791,6 +3997,7 @@ mod tests {
             id: "lore:lore_4:L36".into(),
             source_id: "lore:lore_4#L36".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::WeeklyWeekday,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -3834,6 +4041,7 @@ mod tests {
             id: "lore:lore_4:L37".into(),
             source_id: "lore:lore_4#L37".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::MonthlyDay,
             audience: WorldAudienceScope::Restricted,
             disclosed_to: Vec::new(),
@@ -3961,6 +4169,7 @@ mod tests {
             id: "lore:e1:L1".into(),
             source_id: "lore:e1#L1".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::SpecificDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4020,6 +4229,7 @@ mod tests {
             id: "lore:chronicle:L1".into(),
             source_id: "lore:chronicle#L1".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::SpecificDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4038,6 +4248,7 @@ mod tests {
             id: "lore:chronicle:L2".into(),
             source_id: "lore:chronicle#L2".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4085,6 +4296,7 @@ mod tests {
             id: "lore:chronicle:L3".into(),
             source_id: "lore:chronicle#L3".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::SpecificDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4134,6 +4346,7 @@ mod tests {
             id: "lore:fest:L18".into(),
             source_id: "lore:fest#L18".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4167,6 +4380,7 @@ mod tests {
             id: "lore:autumn:L1".into(),
             source_id: "lore:autumn#L1".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4193,6 +4407,7 @@ mod tests {
             id: "lore:winter:L1".into(),
             source_id: "lore:winter#L1".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4217,6 +4432,7 @@ mod tests {
             id: "lore:port:L5".into(),
             source_id: "lore:port#L5".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::MonthlyDay,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4250,6 +4466,7 @@ mod tests {
             id: "lore:city_cal:L10".into(),
             source_id: "lore:city_cal#L10".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4268,6 +4485,7 @@ mod tests {
             id: "lore:city_cal:L11".into(),
             source_id: "lore:city_cal#L11".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4286,6 +4504,7 @@ mod tests {
             id: "lore:city_cal:L12".into(),
             source_id: "lore:city_cal#L12".into(),
             source_revision: "r1".into(),
+            subject_id: None,
             kind: WorldPremiseKind::AnnualDate,
             audience: WorldAudienceScope::Public,
             disclosed_to: Vec::new(),
@@ -4374,5 +4593,320 @@ mod tests {
         });
         assert!(!out_dup_variant.diagnostic.adopted);
         assert_eq!(out_dup_variant.diagnostic.checked_pairs, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. Phase 5 P0: Cross-Kind / Cross-Entry Calendar Dedup, subject_id, Line-Level source_is_active
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn p0_cross_kind_and_cross_entry_same_clock_calendar_duplicates_are_rejected() {
+        let clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15 Sunday");
+        assert_eq!(clock.weekday, Some(0));
+
+        // 1. Cross-kind & cross-entry duplicate ("重复礼拜"): WeeklyWeekday vs SpecificDate
+        let weekly_chapel = WorldPremiseRecord {
+            id: "lore:church_weekly:L1".into(),
+            source_id: "lore:church_weekly#L1".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::WeeklyWeekday,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: Some(0),
+            resolved: false,
+            text: "每周日教堂礼拜".into(),
+        };
+        let specific_chapel = WorldPremiseRecord {
+            id: "lore:town_bulletin:L4".into(),
+            source_id: "lore:town_bulletin#L4".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "1602年9月15日教堂周日礼拜".into(),
+        };
+        let out_dup_chapel = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_cross_kind_dup".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![weekly_chapel.clone(), specific_chapel],
+            ..Default::default()
+        });
+        assert!(
+            !out_dup_chapel.diagnostic.adopted && out_dup_chapel.candidate.is_none(),
+            "cross-kind duplicate Sunday service MUST NOT self-pair: {:?}",
+            out_dup_chapel.candidate
+        );
+        assert_eq!(out_dup_chapel.diagnostic.checked_pairs, 0);
+
+        // 2. Cross-entry paraphrase on same clock date: AnnualDate in entry A vs SpecificDate in entry B
+        let festival_a = WorldPremiseRecord {
+            id: "lore:guild_charter:L18".into(),
+            source_id: "lore:guild_charter#L18".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "每年9月15日圣穗酿造节开市".into(),
+        };
+        let festival_b = WorldPremiseRecord {
+            id: "lore:market_flyer:L2".into(),
+            source_id: "lore:market_flyer#L2".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "1602年9月15日圣穗节庆典开幕".into(),
+        };
+        let out_dup_fest = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_cross_entry_para".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![festival_a.clone(), festival_b],
+            ..Default::default()
+        });
+        assert!(
+            !out_dup_fest.diagnostic.adopted && out_dup_fest.candidate.is_none(),
+            "cross-entry festival paraphrase MUST NOT self-pair"
+        );
+
+        // 3. Genuinely distinct cross-kind events STILL pair cleanly!
+        let out_distinct = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_cross_kind_ok".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![weekly_chapel, festival_a],
+            ..Default::default()
+        });
+        assert!(out_distinct.diagnostic.adopted);
+        assert_eq!(out_distinct.diagnostic.kind, Some(WorldInferenceKind::Coincidence));
+
+        // 4. English distinct events pair cleanly (no 26-letter overlap false positive),
+        //    while English cross-kind paraphrases are rejected!
+        let en_fair = WorldPremiseRecord {
+            id: "lore:en_fair:L1".into(),
+            source_id: "lore:en_fair#L1".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "September 15: Autumn Harvest Fair opens in town square".into(),
+        };
+        let en_chapel_weekly = WorldPremiseRecord {
+            id: "lore:en_chapel:L1".into(),
+            source_id: "lore:en_chapel#L1".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::WeeklyWeekday,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: Some(0),
+            resolved: false,
+            text: "Every Sunday: Chapel morning service".into(),
+        };
+        let en_chapel_specific = WorldPremiseRecord {
+            id: "lore:en_notice:L2".into(),
+            source_id: "lore:en_notice#L2".into(),
+            source_revision: "r1".into(),
+            subject_id: None,
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "September 15, 1602: Sunday chapel morning worship service".into(),
+        };
+        let out_en_ok = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_en_ok".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![en_fair, en_chapel_weekly.clone()],
+            ..Default::default()
+        });
+        assert!(out_en_ok.diagnostic.adopted);
+        let out_en_dup = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_en_dup".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock),
+            records: vec![en_chapel_weekly, en_chapel_specific],
+            ..Default::default()
+        });
+        assert!(!out_en_dup.diagnostic.adopted && out_en_dup.candidate.is_none());
+    }
+
+    #[test]
+    fn p0_subject_id_dedup_and_serde_roundtrip() {
+        let clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15 Sunday");
+
+        let mut rec_a = WorldPremiseRecord {
+            id: "p_a".into(),
+            source_id: "lore:entry_a#L1".into(),
+            source_revision: "r1".into(),
+            subject_id: Some("Town_Chapel_Service".into()),
+            kind: WorldPremiseKind::WeeklyWeekday,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: None,
+            month: None,
+            day: None,
+            end_month: None,
+            end_day: None,
+            weekday: Some(0),
+            resolved: false,
+            text: "每周日晨间钟声祈祷".into(),
+        };
+        let rec_b = WorldPremiseRecord {
+            id: "p_b".into(),
+            source_id: "lore:entry_b#L2".into(),
+            source_revision: "r1".into(),
+            subject_id: Some("  town_chapel_service  ".into()),
+            kind: WorldPremiseKind::SpecificDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            year: Some(1602),
+            month: Some(9),
+            day: Some(15),
+            end_month: None,
+            end_day: None,
+            weekday: None,
+            resolved: false,
+            text: "1602年9月15日圣殿颂歌集会".into(),
+        };
+
+        // Matching subject_id (case-insensitive trimmed) MUST prevent pairing even when text differs!
+        assert!(!are_distinct_premises(&rec_a, &rec_b));
+        let out_same_subj = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_subj_dup".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock.clone()),
+            records: vec![rec_a.clone(), rec_b.clone()],
+            ..Default::default()
+        });
+        assert!(!out_same_subj.diagnostic.adopted);
+        assert_eq!(out_same_subj.diagnostic.checked_pairs, 0);
+
+        // Distinct subject_ids pair normally.
+        rec_a.subject_id = Some("harbor_bell_ringing".into());
+        assert!(are_distinct_premises(&rec_a, &rec_b));
+        let out_diff_subj = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_subj_diff".into(),
+            branch_origin: "root".into(),
+            clock: Some(clock),
+            records: vec![rec_a.clone(), rec_b],
+            ..Default::default()
+        });
+        assert!(out_diff_subj.diagnostic.adopted);
+
+        // Serde camelCase wire format (`subjectId`) + omitted when None.
+        let v_some = serde_json::to_value(&rec_a).unwrap();
+        assert_eq!(v_some["subjectId"], "harbor_bell_ringing");
+        rec_a.subject_id = None;
+        let v_none = serde_json::to_value(&rec_a).unwrap();
+        assert!(v_none.get("subjectId").is_none());
+    }
+
+    #[test]
+    fn p0_source_is_active_enforces_line_level_precision_when_tracked() {
+        // When line-level IDs (`lore:lore_4#L18`) exist for `lore_4`, bare `lore:lore_4`
+        // MUST NOT falsely satisfy a missing/removed line `lore:lore_4#L99`.
+        let tracked: HashSet<String> = [
+            "lore:lore_4".to_string(),
+            "lore:lore_4#L18".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        assert!(source_is_active(&tracked, "lore:lore_4#L18"));
+        assert!(source_is_active(&tracked, "lore_4#L18"));
+        assert!(source_is_active(&tracked, "lore:lore_4"));
+        assert!(!source_is_active(&tracked, "lore:lore_4#L99"));
+        assert!(!source_is_active(&tracked, "lore_4#L99"));
+
+        // Backward compat: when an entry has NO line-level `#` IDs in `active_sources`
+        // (e.g. prose-only lore entry or synthetic tests passing `["lore_4"]`), entry-level ID still works.
+        let entry_only: HashSet<String> = ["lore_4".to_string()].into_iter().collect();
+        assert!(source_is_active(&entry_only, "lore:lore_4#L18"));
+        assert!(source_is_active(&entry_only, "lore:lore_4"));
+        assert!(!source_is_active(&entry_only, "lore:lore_other#L1"));
     }
 }

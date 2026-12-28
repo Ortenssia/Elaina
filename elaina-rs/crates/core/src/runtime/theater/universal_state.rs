@@ -3410,10 +3410,175 @@ fn resolve_journal_actor_id_for_universal_char(
     }
 }
 
-/// Inspects previous vs current branch `TheaterUniversalWorldState` (story time, location,
-/// scene reunion, commitment/resource changes, manual-mode flag, and script-owned branch
-/// variables) and delegates to `domain::stage::evaluate_offstage_agendas` when
-/// `session.mind_journal` is present.
+fn extract_node_stat_data(node: &TheaterStoryNode) -> Option<&serde_json::Value> {
+    node.stage_turn.stat_data.as_ref().or(node.stat_data.as_ref())
+}
+
+fn resolve_stat_data_story_time_on_path(nodes: &[&TheaterStoryNode]) -> Option<String> {
+    nodes
+        .iter()
+        .rev()
+        .filter_map(|n| extract_node_stat_data(n))
+        .find_map(crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data)
+}
+
+fn extract_location_label_from_stat_data(stat_data: &serde_json::Value) -> Option<String> {
+    fn scalar_str(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::String(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            serde_json::Value::Array(arr) => arr.first().and_then(scalar_str),
+            _ => None,
+        }
+    }
+    fn from_map(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+        [
+            "当前地点",
+            "地点",
+            "当前位置",
+            "位置",
+            "所在地",
+            "场景",
+            "current_location",
+            "currentLocation",
+            "location",
+            "Location",
+            "place",
+            "Place",
+        ]
+        .iter()
+        .find_map(|k| map.get(*k).and_then(scalar_str))
+        .map(|s| s.chars().take(48).collect())
+    }
+    let obj = stat_data.as_object()?;
+    for container_key in [
+        "世界", "world", "World", "场景", "scene", "Scene", "位置", "地点", "location",
+        "Location", "系统", "system", "状态", "status", "环境",
+    ] {
+        if let Some(sub) = obj.get(container_key).and_then(serde_json::Value::as_object) {
+            if let Some(loc) = from_map(sub) {
+                return Some(loc);
+            }
+        }
+    }
+    from_map(obj)
+}
+
+fn resolve_stat_data_location_on_path(nodes: &[&TheaterStoryNode]) -> Option<String> {
+    nodes
+        .iter()
+        .rev()
+        .filter_map(|n| extract_node_stat_data(n))
+        .find_map(extract_location_label_from_stat_data)
+}
+
+fn extract_present_actor_ids_from_stat_data(
+    journal: &crate::domain::stage::TheaterMindJournal,
+    stat_data: &serde_json::Value,
+) -> Vec<String> {
+    fn collect_names_from_val(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => {
+                for part in s.split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；' | '/')) {
+                    let t = part.trim();
+                    if !t.is_empty() {
+                        out.push(t.to_string());
+                    }
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    collect_names_from_val(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn scan_map(map: &serde_json::Map<String, serde_json::Value>, out: &mut Vec<String>) {
+        for key in [
+            "在场角色",
+            "在场人物",
+            "同行角色",
+            "present_characters",
+            "presentCharacters",
+            "present_actors",
+            "presentActors",
+        ] {
+            if let Some(val) = map.get(key) {
+                collect_names_from_val(val, out);
+            }
+        }
+        for (k, v) in map {
+            if let Some(sub) = v.as_object() {
+                let is_present = sub
+                    .get("present")
+                    .or_else(|| sub.get("在场"))
+                    .and_then(serde_json::Value::as_bool);
+                if is_present == Some(true) {
+                    let display = sub
+                        .get("name")
+                        .or_else(|| sub.get("名称"))
+                        .or_else(|| sub.get("姓名"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(k.as_str());
+                    out.push(display.to_string());
+                }
+            }
+        }
+    }
+
+    let mut names = Vec::new();
+    if let Some(obj) = stat_data.as_object() {
+        scan_map(obj, &mut names);
+        for container_key in [
+            "世界", "world", "World", "场景", "scene", "Scene", "角色", "人物", "characters",
+            "Characters", "状态", "status",
+        ] {
+            if let Some(sub) = obj.get(container_key).and_then(serde_json::Value::as_object) {
+                scan_map(sub, &mut names);
+            }
+        }
+    }
+
+    let mut actor_ids = Vec::new();
+    for raw_name in names {
+        let key = normalize_ontology_npc_key(&raw_name);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(actor) = journal.actors.iter().find(|a| {
+            normalize_ontology_npc_key(&a.actor_id) == key
+                || normalize_ontology_npc_key(&a.canonical_name) == key
+                || a.aliases.iter().any(|al| normalize_ontology_npc_key(al) == key)
+        }) {
+            if !actor_ids.iter().any(|x| x == &actor.actor_id) {
+                actor_ids.push(actor.actor_id.clone());
+            }
+        }
+    }
+    actor_ids
+}
+
+fn resolve_stat_data_present_actors_on_path(
+    journal: &crate::domain::stage::TheaterMindJournal,
+    nodes: &[&TheaterStoryNode],
+) -> Vec<String> {
+    nodes
+        .iter()
+        .rev()
+        .filter_map(|n| extract_node_stat_data(n))
+        .map(|sd| extract_present_actor_ids_from_stat_data(journal, sd))
+        .find(|ids| !ids.is_empty())
+        .unwrap_or_default()
+}
+
+/// Inspects previous vs current branch world state (from `TheaterUniversalWorldState` or
+/// MVU / card-native `stat_data` when Universal Status is off) and delegates to
+/// `domain::stage::evaluate_offstage_agendas` when `session.mind_journal` is present.
 ///
 /// Strictly a no-op when `session.mind_journal` is `None` or when `universal_status_config`
 /// is in `TheaterUniversalStatusUpdateMode::Manual`.
@@ -3446,6 +3611,12 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
     if ancestor_node_ids.is_empty() && !node_id.trim().is_empty() {
         ancestor_node_ids.push(node_id.to_string());
     }
+
+    let ancestor_only_nodes: &[&TheaterStoryNode] = if path_nodes.len() >= 2 {
+        &path_nodes[..path_nodes.len() - 1]
+    } else {
+        &[]
+    };
 
     let parent_node_id = if path_nodes.len() >= 2 {
         Some(path_nodes[path_nodes.len() - 2].id.clone())
@@ -3481,9 +3652,20 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
 
     let mut triggers = Vec::new();
 
-    // 1. Reliable story-time crossing trigger (never fabricates minutes for vague labels).
-    let prev_time = previous_state.scene.time_label.trim();
-    let curr_time = current_state.scene.time_label.trim();
+    // 1. Reliable story-time crossing trigger (universal_state first, MVU stat_data fallback;
+    //    never fabricates minutes for vague labels).
+    let curr_time_owned = if !current_state.scene.time_label.trim().is_empty() {
+        current_state.scene.time_label.trim().to_string()
+    } else {
+        resolve_stat_data_story_time_on_path(&path_nodes).unwrap_or_default()
+    };
+    let prev_time_owned = if !previous_state.scene.time_label.trim().is_empty() {
+        previous_state.scene.time_label.trim().to_string()
+    } else {
+        resolve_stat_data_story_time_on_path(ancestor_only_nodes).unwrap_or_default()
+    };
+    let prev_time = prev_time_owned.trim();
+    let curr_time = curr_time_owned.trim();
     if !curr_time.is_empty() && curr_time != prev_time {
         let elapsed_story_minutes = if !prev_time.is_empty() {
             compare_story_time_labels(prev_time, curr_time).exact_minutes
@@ -3502,24 +3684,41 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
         let journal_ref = session.mind_journal.as_ref().unwrap();
         let mut present_ids = Vec::new();
         let mut newly_reunited = Vec::new();
-        for ch in &current_state.characters {
-            if !ch.present {
-                continue;
+        if !current_state.characters.is_empty() {
+            for ch in &current_state.characters {
+                if !ch.present {
+                    continue;
+                }
+                let actor_id = resolve_journal_actor_id_for_universal_char(journal_ref, ch);
+                if !actor_id.is_empty() && !present_ids.iter().any(|x| x == &actor_id) {
+                    present_ids.push(actor_id.clone());
+                }
+                let was_absent = previous_state.characters.iter().any(|prev_c| {
+                    !prev_c.present
+                        && ((!ch.id.trim().is_empty()
+                            && prev_c.id.eq_ignore_ascii_case(ch.id.trim()))
+                            || (!ch.name.trim().is_empty()
+                                && prev_c.name.eq_ignore_ascii_case(ch.name.trim())))
+                });
+                if was_absent
+                    && !actor_id.is_empty()
+                    && !newly_reunited.iter().any(|x| x == &actor_id)
+                {
+                    newly_reunited.push(actor_id);
+                }
             }
-            let actor_id = resolve_journal_actor_id_for_universal_char(journal_ref, ch);
-            if !actor_id.is_empty() && !present_ids.iter().any(|x| x == &actor_id) {
-                present_ids.push(actor_id.clone());
-            }
-            let was_absent = previous_state.characters.iter().any(|prev_c| {
-                !prev_c.present
-                    && ((!ch.id.trim().is_empty()
-                        && prev_c.id.eq_ignore_ascii_case(ch.id.trim()))
-                        || (!ch.name.trim().is_empty()
-                            && prev_c.name.eq_ignore_ascii_case(ch.name.trim())))
-            });
-            if was_absent && !actor_id.is_empty() && !newly_reunited.iter().any(|x| x == &actor_id)
-            {
-                newly_reunited.push(actor_id);
+        } else {
+            present_ids = resolve_stat_data_present_actors_on_path(journal_ref, &path_nodes);
+            if !present_ids.is_empty() {
+                let prev_present_ids =
+                    resolve_stat_data_present_actors_on_path(journal_ref, ancestor_only_nodes);
+                if !prev_present_ids.is_empty() {
+                    for pid in &present_ids {
+                        if !prev_present_ids.iter().any(|x| x == pid) {
+                            newly_reunited.push(pid.clone());
+                        }
+                    }
+                }
             }
         }
 
@@ -3543,9 +3742,21 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
         (present_ids, player_present, newly_reunited)
     };
 
-    let prev_loc = previous_state.scene.current_location_name.trim();
-    let curr_loc = current_state.scene.current_location_name.trim();
-    if !curr_loc.is_empty() && (!reunion_actors.is_empty() || (curr_loc != prev_loc && !present_actor_ids.is_empty())) {
+    let curr_loc_owned = if !current_state.scene.current_location_name.trim().is_empty() {
+        current_state.scene.current_location_name.trim().to_string()
+    } else {
+        resolve_stat_data_location_on_path(&path_nodes).unwrap_or_default()
+    };
+    let prev_loc_owned = if !previous_state.scene.current_location_name.trim().is_empty() {
+        previous_state.scene.current_location_name.trim().to_string()
+    } else {
+        resolve_stat_data_location_on_path(ancestor_only_nodes).unwrap_or_default()
+    };
+    let prev_loc = prev_loc_owned.trim();
+    let curr_loc = curr_loc_owned.trim();
+    if !curr_loc.is_empty()
+        && (!reunion_actors.is_empty() || (curr_loc != prev_loc && !present_actor_ids.is_empty()))
+    {
         let actor_ids = if !reunion_actors.is_empty() {
             reunion_actors
         } else {
@@ -3594,8 +3805,14 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
         evaluate_offstage_agendas(journal, &ancestor_node_ids, &ctx)
     };
 
-    // Apply ONLY observable physical consequences back to branch universal world state.
-    if !report.visible_consequences.is_empty() {
+    // Apply ONLY observable physical consequences back to branch universal world state
+    // when Universal Status is enabled or already tracked on this session.
+    let has_universal_world_state = session
+        .universal_status_config
+        .as_ref()
+        .is_some_and(|cfg| cfg.enabled)
+        || !session.branch_universal_states.is_empty();
+    if has_universal_world_state && !report.visible_consequences.is_empty() {
         let mut updated_state = current_state;
         let mut mutated_world = false;
         for vc in &report.visible_consequences {
@@ -3648,6 +3865,73 @@ pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
     report
 }
 
+/// Evaluate due offstage autonomous agendas on turn commit (normal, regenerate, continue, or
+/// MVU `stat_data` update), decoupled from Universal Status sidecar.
+///
+/// Short-circuits immediately with zero overhead when `session.mind_journal` is `None`.
+pub(super) fn evaluate_offstage_agendas_on_turn_commit(
+    session: &mut TheaterSession,
+    node_id: &str,
+) -> Option<crate::domain::stage::OffstageSettlementReport> {
+    evaluate_offstage_agendas_on_turn_commit_with_prev_stat_data(session, node_id, None)
+}
+
+/// Variant of `evaluate_offstage_agendas_on_turn_commit` for in-place node updates (`continue`
+/// or `update_node_stat_data`) that provides `previous_stat_data` as fallback previous story
+/// time / location when the node has no ancestor story time.
+pub(super) fn evaluate_offstage_agendas_on_turn_commit_with_prev_stat_data(
+    session: &mut TheaterSession,
+    node_id: &str,
+    previous_stat_data: Option<&serde_json::Value>,
+) -> Option<crate::domain::stage::OffstageSettlementReport> {
+    if session.mind_journal.is_none() {
+        return None;
+    }
+
+    let mut options = crate::domain::stage::OffstageNodeEvaluationOptions::default();
+    if let Some(prev_sd) = previous_stat_data {
+        let path_nodes = session.path_node_refs(Some(node_id));
+        let ancestor_only_nodes: &[&TheaterStoryNode] = if path_nodes.len() >= 2 {
+            &path_nodes[..path_nodes.len() - 1]
+        } else {
+            &[]
+        };
+        let has_ancestor_time = resolve_stat_data_story_time_on_path(ancestor_only_nodes).is_some();
+        let prev_time = (!has_ancestor_time)
+            .then(|| {
+                crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data(
+                    prev_sd,
+                )
+            })
+            .flatten();
+        let has_ancestor_loc = resolve_stat_data_location_on_path(ancestor_only_nodes).is_some();
+        let prev_loc = (!has_ancestor_loc)
+            .then(|| extract_location_label_from_stat_data(prev_sd))
+            .flatten();
+        if prev_time.is_some() || prev_loc.is_some() {
+            let mut prev_ws = ancestor_only_nodes
+                .last()
+                .map(|p| session.resolve_branch_universal_state(Some(&p.id)))
+                .unwrap_or_default();
+            if prev_ws.scene.time_label.trim().is_empty() {
+                if let Some(t) = prev_time {
+                    prev_ws.scene.time_label = t;
+                }
+            }
+            if prev_ws.scene.current_location_name.trim().is_empty() {
+                if let Some(l) = prev_loc {
+                    prev_ws.scene.current_location_name = l;
+                }
+            }
+            options.previous_state = Some(prev_ws);
+        }
+    }
+
+    Some(evaluate_story_time_offstage_agendas_for_node(
+        session, node_id, &options,
+    ))
+}
+
 impl TheaterSession {
     /// Evaluate offstage autonomous agendas on this session's branch at `node_id`.
     /// No-op when `self.mind_journal` is `None` or manual world-state mode is enabled.
@@ -3698,6 +3982,143 @@ mod runtime_tests {
         );
         assert_eq!(rep_manual.skipped_reason.as_deref(), Some("manual_mode"));
         assert!(rep_manual.settled.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mvu_turn_commit_evaluates_and_settles_offstage_agendas_without_universal_status() {
+        use crate::domain::stage::{
+            replay_mind_journal_for_path, TheaterMindActorRef, TheaterMindAgendaStatus,
+            TheaterMindDelta, TheaterMindDeltaOp, TheaterMindJournal,
+            THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_offstage_mvu_commit_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+        sess.ensure_story_tree();
+
+        // Confirm Universal Status sidecar is OFF.
+        assert!(sess.universal_status_config.is_none());
+        assert!(sess.branch_universal_states.is_empty());
+
+        // Short-circuit with zero overhead when `mind_journal` is `None`.
+        let root_id = sess.active_leaf_id.clone().expect("root leaf id");
+        assert!(evaluate_offstage_agendas_on_turn_commit(&mut sess, &root_id).is_none());
+
+        // Attach MVU stat_data with story time "18:00" on root node.
+        let stat_1800 = json!({
+            "世界": {
+                "时间": "18:00",
+                "地点": "老街面馆"
+            }
+        });
+        if let Some(root) = sess.story_nodes.iter_mut().find(|n| n.id == root_id) {
+            root.stat_data = Some(stat_1800.clone());
+            root.stage_turn.stat_data = Some(stat_1800);
+        }
+
+        // Seed four-element mind_journal with a due offstage agenda (2h deadline).
+        sess.mind_journal = Some(TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_shopkeeper".into(),
+                author_entity_id: None,
+                canonical_name: "面馆老板".into(),
+                aliases: vec!["老陈".into()],
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+            }],
+            deltas: vec![TheaterMindDelta {
+                id: "d_mvu_seed_close".into(),
+                node_id: root_id.clone(),
+                actor_id: "actor_shopkeeper".into(),
+                base_revision: 0,
+                revision: 1,
+                ops: vec![TheaterMindDeltaOp::SuggestAction {
+                    agenda_id: "agenda_mvu_shop_close".into(),
+                    target_ids: vec!["loc_noodle_shop".into()],
+                    intent: "两小时后准时打烊收摊".into(),
+                    preconditions: vec![
+                        "rule:story_time_deadline".into(),
+                        "rule:player_absent".into(),
+                        "observable:老街面馆卷帘门已经降下，门前挂着已打烊木牌".into(),
+                    ],
+                    authority: "world_rule".into(),
+                    time_window: Some("18:00-20:00".into()),
+                    story_deadline: Some("2小时".into()),
+                    status: TheaterMindAgendaStatus::Intent,
+                    evidence_ids: vec![],
+                    disclosed_to: vec![],
+                }],
+                request_id: "req_mvu_seed_close".into(),
+                origin: "director".into(),
+                source_fingerprint: None,
+                created_at: 100,
+            }],
+            revision: 1,
+            ..Default::default()
+        });
+
+        // Commit a child MVU turn advancing story time across the 2h deadline (18:00 -> 20:30).
+        let stat_2030 = json!({
+            "世界": {
+                "时间": "20:30",
+                "地点": "青石客栈"
+            }
+        });
+        let mut child_node = sess.story_nodes[0].clone();
+        child_node.id = "mvu_turn_1".into();
+        child_node.parent_id = Some(root_id.clone());
+        child_node.stage_turn.id = "mvu_turn_1".into();
+        child_node.stat_data = Some(stat_2030.clone());
+        child_node.stage_turn.stat_data = Some(stat_2030);
+        sess.story_nodes.push(child_node);
+        sess.active_leaf_id = Some("mvu_turn_1".into());
+
+        // First commit evaluation settles the due offstage agenda without Universal Status.
+        let report_1 = evaluate_offstage_agendas_on_turn_commit(&mut sess, "mvu_turn_1")
+            .expect("should evaluate when mind_journal is present");
+        assert_eq!(report_1.settled.len(), 1, "expected 1 settled agenda, got {:?}", report_1);
+        assert_eq!(report_1.settled[0].agenda_id, "agenda_mvu_shop_close");
+        assert_eq!(report_1.settled[0].status, TheaterMindAgendaStatus::Outcome);
+        assert!(
+            sess.branch_universal_states.is_empty(),
+            "Universal Status is OFF, should not synthesize branch_universal_states"
+        );
+
+        let journal_after_1 = sess.mind_journal.as_ref().expect("mind_journal present");
+        let settled_keys_count = journal_after_1.settled_agenda_keys.len();
+        let deltas_count = journal_after_1.deltas.len();
+        assert_eq!(settled_keys_count, 1);
+
+        let replayed = replay_mind_journal_for_path(
+            journal_after_1,
+            &[root_id.clone(), "mvu_turn_1".into()],
+            None,
+            true,
+        );
+        let settled_agenda = replayed
+            .iter()
+            .flat_map(|v| v.agendas.iter())
+            .find(|a| a.id == "agenda_mvu_shop_close")
+            .expect("agenda present on replayed path");
+        assert_eq!(settled_agenda.status, TheaterMindAgendaStatus::Outcome);
+
+        // Second evaluation on the same node is strictly idempotent (never double-settles).
+        let report_2 = evaluate_offstage_agendas_on_turn_commit(&mut sess, "mvu_turn_1")
+            .expect("should return idempotent report");
+        assert!(report_2.settled.is_empty());
+        let journal_after_2 = sess.mind_journal.as_ref().expect("mind_journal present");
+        assert_eq!(journal_after_2.settled_agenda_keys.len(), settled_keys_count);
+        assert_eq!(journal_after_2.deltas.len(), deltas_count);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -12,6 +12,7 @@ import {
   theaterPresetRuntimeHost,
   type SPresetPrepareResult,
 } from "../../../Service/theaterPresetRuntimeHost";
+import { theaterSessionStore } from "../stores";
 import type { CodexSharedTabProps } from "./codexTypes";
 
 export interface InspectorTabProps extends CodexSharedTabProps {
@@ -198,6 +199,7 @@ export default function InspectorTab({
   const [expandedDispatchedMsgIdx, setExpandedDispatchedMsgIdx] = useState<number | null>(null);
   const [expandedSpresetTools, setExpandedSpresetTools] = useState(false);
   const [worldDiagDetailsOpen, setWorldDiagDetailsOpen] = useState(true);
+  const [enablingWorldInference, setEnablingWorldInference] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingScrollTarget, setPendingScrollTarget] = useState<{
     key: string;
@@ -376,6 +378,37 @@ export default function InspectorTab({
       showFlash(`拼装预览失败：${String(err)}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleEnableWorldInferenceFromInspector = async () => {
+    if (enablingWorldInference || busy) return;
+    const capturedSessionId = activeSession.id;
+    setEnablingWorldInference(true);
+    try {
+      const res = await theaterApi.updateWorldInference({
+        sessionId: capturedSessionId,
+        enabled: true,
+      });
+      const resolved = Boolean(res.worldInferenceEnabled);
+      const handlers = theaterSessionStore.getHandlers();
+      if (res.session) {
+        handlers.onSessionUpdated(res.session);
+      } else {
+        handlers.setActiveSession((prev) =>
+          prev && prev.id === capturedSessionId
+            ? { ...prev, worldInferenceEnabled: resolved }
+            : prev,
+        );
+      }
+      if (resolved) {
+        showFlash("已开启「世界细节」（本地推演 · 0 额外调用）");
+        await handleRunPromptPreview();
+      }
+    } catch (err) {
+      showFlash(`开启世界细节失败：${String(err)}`);
+    } finally {
+      setEnablingWorldInference(false);
     }
   };
 
@@ -751,6 +784,22 @@ export default function InspectorTab({
                           ? "已采用"
                           : `跳过（${worldReasonLabel}）`}
                   </span>
+                  {!worldInferenceSessionEnabled && (
+                    <button
+                      type="button"
+                      data-testid="inspector-world-inference-enable-btn"
+                      disabled={enablingWorldInference || busy}
+                      onClick={() => void handleEnableWorldInferenceFromInspector()}
+                      title="立即开启世界细节（本地推演 · 0 额外调用）并刷新预览"
+                      className={`rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                        isDarkCodex
+                          ? "border-amber-400/50 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30"
+                          : "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
+                      }`}
+                    >
+                      {enablingWorldInference ? "开启中…" : "立即开启"}
+                    </button>
+                  )}
                   {worldTrace && (
                     <button
                       type="button"

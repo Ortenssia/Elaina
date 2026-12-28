@@ -3261,7 +3261,98 @@ pub(super) async fn build_turn_assembly_with_extras(
     .await
 }
 
-fn compact_world_premise_snippet(raw: &str, max_chars: usize) -> String {
+fn is_mostly_ascii(text: &str) -> bool {
+    let mut total = 0usize;
+    let mut ascii = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        total += 1;
+        if ch.is_ascii() {
+            ascii += 1;
+        }
+    }
+    total > 0 && ascii * 100 >= total * 85
+}
+
+fn contains_ascii_phrase(lower_text: &str, words: &[&str]) -> bool {
+    if words.is_empty() {
+        return false;
+    }
+    let tokens: Vec<&str> = lower_text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    tokens.windows(words.len()).any(|w| w == words)
+}
+
+fn has_negation_or_conditional_clause(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const ZH_MARKERS: &[&str] = &[
+        "不", "未", "无", "非", "别", "莫", "否", "仅", "只", "除非", "但是", "但", "然而",
+        "不过", "却", "否则", "如果", "若", "倘若", "假如", "前提", "例外", "禁止", "不得",
+        "取消", "暂停", "延期", "改期", "停办", "作废", "不再",
+    ];
+    if ZH_MARKERS.iter().any(|m| trimmed.contains(m)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_WORDS: &[&str] = &[
+        "not",
+        "no",
+        "never",
+        "neither",
+        "nor",
+        "none",
+        "without",
+        "unless",
+        "except",
+        "excepting",
+        "only",
+        "but",
+        "however",
+        "although",
+        "though",
+        "if",
+        "provided",
+        "cancelled",
+        "canceled",
+        "postponed",
+        "suspended",
+    ];
+    if EN_WORDS.iter().any(|w| contains_ascii_word(&lower, w)) {
+        return true;
+    }
+    contains_ascii_phrase(&lower, &["called", "off"])
+        || contains_ascii_phrase(&lower, &["no", "longer"])
+}
+
+fn starts_with_dangling_conditional(text: &str) -> bool {
+    let trimmed = text.trim();
+    const ZH_PREFIXES: &[&str] = &[
+        "如果", "若", "倘若", "假如", "只要", "除非", "虽然", "尽管", "即便", "即使",
+    ];
+    if ZH_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let first_word = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    matches!(
+        first_word,
+        "if" | "unless" | "although" | "though" | "while" | "provided"
+    )
+}
+
+/// Bounded scene window helper for `WorldInferenceInput::scene_text` (trigger & invalidation
+/// scanning only; never emitted as a premise snippet).
+fn compact_scene_text_window(raw: &str, max_chars: usize) -> String {
     let collapsed = raw
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -3272,6 +3363,147 @@ fn compact_world_premise_snippet(raw: &str, max_chars: usize) -> String {
     } else {
         trimmed.chars().take(max_chars).collect()
     }
+}
+
+/// Clause-safe premise snippet compaction.
+/// Never slices mid-clause or drops a trailing negation/conditional/exception clause;
+/// returns an empty string when no safe complete sentence or clause fits within `max_chars`
+/// so callers omit the premise whole rather than distorting its meaning.
+fn compact_world_premise_snippet(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+
+    // Scan depth-0 sentence and clause boundaries without breaking inside brackets/parentheses
+    // or inside English `Month Day, YYYY` dates.
+    let mut bracket_depth: usize = 0;
+    let mut best_sentence: Option<(usize, usize)> = None; // (end_byte, clause_count)
+    let mut best_clause: Option<(usize, usize)> = None; // (end_byte, clause_count)
+    let mut clause_count: usize = 0;
+    let mut prev_char: Option<char> = None;
+
+    let mut iter = trimmed.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        let next_char = iter.peek().map(|&(_, c)| c);
+        match ch {
+            '(' | '（' | '[' | '【' | '「' | '《' => {
+                bracket_depth += 1;
+                prev_char = Some(ch);
+                continue;
+            }
+            ')' | '）' | ']' | '】' | '」' | '》' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                prev_char = Some(ch);
+                continue;
+            }
+            _ => {}
+        }
+
+        if bracket_depth == 0 {
+            let after_byte = idx + ch.len_utf8();
+            let is_ascii_period_boundary = ch == '.'
+                && !(prev_char.is_some_and(|p| p.is_ascii_digit())
+                    && next_char.is_some_and(|n| n.is_ascii_digit()))
+                && next_char.is_none_or(|n| n.is_whitespace());
+            let is_sentence_delim =
+                matches!(ch, '。' | '！' | '？' | '!' | '?') || is_ascii_period_boundary;
+            let is_clause_delim = if matches!(ch, '；' | ';' | '，' | ',') {
+                if ch == ',' {
+                    let before = &trimmed[..idx];
+                    let after = &trimmed[after_byte..];
+                    !(ends_with_english_month_day(before) && starts_with_four_digit_year(after))
+                } else {
+                    true
+                }
+            } else {
+                false
+            };
+
+            if is_sentence_delim {
+                clause_count += 1;
+                let candidate = trimmed[..after_byte].trim();
+                if !candidate.is_empty() && candidate.chars().count() <= max_chars {
+                    best_sentence = Some((after_byte, clause_count));
+                }
+            } else if is_clause_delim {
+                clause_count += 1;
+                let candidate = trimmed[..idx]
+                    .trim()
+                    .trim_end_matches(['，', ',', '；', ';', '：', ':'])
+                    .trim();
+                if !candidate.is_empty() && candidate.chars().count() <= max_chars {
+                    best_clause = Some((after_byte, clause_count));
+                }
+            }
+        }
+        prev_char = Some(ch);
+    }
+
+    let (chosen_end, chosen_clauses, is_sentence) = match (best_sentence, best_clause) {
+        (Some((se, sc)), _) => (se, sc, true),
+        (None, Some((ce, cc))) => (ce, cc, false),
+        (None, None) => return String::new(),
+    };
+
+    let selected = if is_sentence {
+        trimmed[..chosen_end].trim()
+    } else {
+        trimmed[..chosen_end]
+            .trim()
+            .trim_end_matches(['，', ',', '；', ';', '：', ':'])
+            .trim()
+    };
+    if selected.is_empty() || selected.chars().count() > max_chars {
+        return String::new();
+    }
+
+    let remainder = trimmed[chosen_end..].trim();
+    if !remainder.is_empty() {
+        if has_negation_or_conditional_clause(remainder) {
+            return String::new();
+        }
+        if chosen_clauses == 1 && starts_with_dangling_conditional(selected) {
+            return String::new();
+        }
+    }
+
+    selected.to_string()
+}
+
+fn is_cancelled_or_suspended_schedule(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const ZH_CANCEL_MARKERS: &[&str] = &[
+        "已取消",
+        "取消",
+        "停办",
+        "暂停",
+        "作废",
+        "延期",
+        "改期",
+        "不再举行",
+        "不再举办",
+    ];
+    if ZH_CANCEL_MARKERS.iter().any(|m| trimmed.contains(m)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_CANCEL_WORDS: &[&str] = &["cancelled", "canceled", "postponed", "suspended"];
+    if EN_CANCEL_WORDS.iter().any(|w| contains_ascii_word(&lower, w)) {
+        return true;
+    }
+    contains_ascii_phrase(&lower, &["called", "off"])
+        || contains_ascii_phrase(&lower, &["no", "longer"])
 }
 
 const LORE_CALENDAR_MAX_LINES_PER_ENTRY: usize = 200;
@@ -4236,14 +4468,16 @@ fn strip_markdown_line_prefix(raw_trimmed: &str) -> String {
         .to_string()
 }
 
-fn detect_lore_section_heading(raw_trimmed: &str) -> Option<String> {
+fn detect_lore_section_heading(raw_trimmed: &str) -> Option<(u8, String)> {
     let trimmed = raw_trimmed.trim();
     if trimmed.is_empty() {
         return None;
     }
     if trimmed.starts_with('#') {
-        let heading = trimmed.trim_start_matches('#').trim();
-        return (!heading.is_empty()).then(|| heading.to_string());
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        let level = hashes.clamp(1, 6) as u8;
+        let heading = trimmed[hashes..].trim();
+        return (!heading.is_empty()).then(|| (level, heading.to_string()));
     }
     if trimmed.chars().count() <= 40 {
         if (trimmed.starts_with('【') && trimmed.ends_with('】'))
@@ -4254,14 +4488,14 @@ fn detect_lore_section_heading(raw_trimmed: &str) -> Option<String> {
                 .trim_start_matches(['【', '[', '「'])
                 .trim_end_matches(['】', ']', '」'])
                 .trim();
-            return (!inner.is_empty()).then(|| inner.to_string());
+            return (!inner.is_empty()).then(|| (7, inner.to_string()));
         }
         if (trimmed.starts_with("**") && trimmed.ends_with("**") && trimmed.len() > 4)
             || (trimmed.starts_with("__") && trimmed.ends_with("__") && trimmed.len() > 4)
         {
             let inner = trimmed[2..trimmed.len() - 2].trim();
             if !inner.is_empty() && !inner.contains('：') && !inner.contains(':') {
-                return Some(inner.to_string());
+                return Some((7, inner.to_string()));
             }
         }
         if (trimmed.ends_with('：') || trimmed.ends_with(':'))
@@ -4269,7 +4503,7 @@ fn detect_lore_section_heading(raw_trimmed: &str) -> Option<String> {
         {
             let inner = trimmed.trim_end_matches(['：', ':']).trim();
             if !inner.is_empty() && inner.chars().count() <= 24 {
-                return Some(inner.to_string());
+                return Some((7, inner.to_string()));
             }
         }
     }
@@ -5132,8 +5366,10 @@ fn parse_lore_line_calendar_fact(cleaned_line: &str) -> Option<ParsedLoreCalenda
     None
 }
 
-fn extract_activated_lore_calendar_records(
-    hit: &AttributedLoreHit,
+fn extract_lore_calendar_records_from_text(
+    entry_id: &str,
+    entry_name: &str,
+    content: &str,
     card_revision: &str,
     max_remaining: usize,
 ) -> Vec<crate::domain::stage::WorldPremiseRecord> {
@@ -5144,15 +5380,16 @@ fn extract_activated_lore_calendar_records(
         return Vec::new();
     }
     let entry_cap = max_remaining.min(LORE_CALENDAR_MAX_FACTS_PER_ENTRY);
-    let entry_key = if !hit.hit.id.trim().is_empty() {
-        hit.hit.id.trim()
-    } else if !hit.hit.name.trim().is_empty() {
-        hit.hit.name.trim()
+    let entry_key = if !entry_id.trim().is_empty() {
+        entry_id.trim()
+    } else if !entry_name.trim().is_empty() {
+        entry_name.trim()
     } else {
         "entry"
     };
 
-    let entry_title_private = is_private_lore_schedule_text(hit.hit.name.trim());
+    let entry_title_private = is_private_lore_schedule_text(entry_name.trim());
+    let mut heading_stack: Vec<(u8, bool)> = Vec::new();
     let mut current_section_private = entry_title_private;
     let mut out: Vec<WorldPremiseRecord> = Vec::new();
     let mut seen_keys: HashSet<(
@@ -5168,9 +5405,7 @@ fn extract_activated_lore_calendar_records(
     )> = HashSet::new();
     let mut _stripped_private_clauses_total: usize = 0;
 
-    for (line_idx, raw_line) in hit
-        .hit
-        .content
+    for (line_idx, raw_line) in content
         .lines()
         .take(LORE_CALENDAR_MAX_LINES_PER_ENTRY)
         .enumerate()
@@ -5183,10 +5418,15 @@ fn extract_activated_lore_calendar_records(
             continue;
         }
 
-        // Update enclosing section privacy context whenever a section heading is encountered.
-        if let Some(heading) = detect_lore_section_heading(trimmed) {
+        // Maintain hierarchical heading stack so child headings beneath a private parent
+        // (e.g. `### 九月安排` under `## 银行内部日程`) inherit `private = true`.
+        if let Some((level, heading)) = detect_lore_section_heading(trimmed) {
+            while heading_stack.last().is_some_and(|&(lvl, _)| lvl >= level) {
+                heading_stack.pop();
+            }
+            heading_stack.push((level, is_private_lore_schedule_text(&heading)));
             current_section_private =
-                entry_title_private || is_private_lore_schedule_text(&heading);
+                entry_title_private || heading_stack.iter().any(|&(_, is_priv)| is_priv);
             // If the heading itself doesn't carry a schedule fact, move on cleanly.
             if parse_lore_line_calendar_fact(&heading).is_none() {
                 continue;
@@ -5195,6 +5435,10 @@ fn extract_activated_lore_calendar_records(
 
         let cleaned = strip_markdown_line_prefix(trimmed);
         if cleaned.is_empty() {
+            continue;
+        }
+        // Skip cancelled/postponed/suspended schedules rather than emitting active unresolved events.
+        if is_cancelled_or_suspended_schedule(&cleaned) {
             continue;
         }
         let Some(initial_fact) = parse_lore_line_calendar_fact(&cleaned) else {
@@ -5211,6 +5455,9 @@ fn extract_activated_lore_calendar_records(
         let fact = if is_private {
             initial_fact
         } else {
+            if is_cancelled_or_suspended_schedule(&classification.sanitized_text) {
+                continue;
+            }
             match parse_lore_line_calendar_fact(&classification.sanitized_text) {
                 Some(public_fact) => public_fact,
                 None => continue,
@@ -5250,7 +5497,13 @@ fn extract_activated_lore_calendar_records(
                 "[restricted_lore_schedule]".to_string(),
             )
         } else {
-            let snippet = compact_world_premise_snippet(&classification.sanitized_text, 36);
+            let snippet_cap = if is_mostly_ascii(&classification.sanitized_text) {
+                56
+            } else {
+                36
+            };
+            let snippet =
+                compact_world_premise_snippet(&classification.sanitized_text, snippet_cap);
             if snippet.is_empty() {
                 continue;
             }
@@ -5261,6 +5514,7 @@ fn extract_activated_lore_calendar_records(
             id: format!("lore:{entry_key}:L{line_no}"),
             source_id: format!("lore:{entry_key}#L{line_no}"),
             source_revision: card_revision.to_string(),
+            subject_id: None,
             kind: fact.kind,
             audience,
             disclosed_to: Vec::new(),
@@ -5278,47 +5532,61 @@ fn extract_activated_lore_calendar_records(
     }
 
     // Fallback: if body lines contained no schedule facts, check the entry title once (`L0`).
-    if out.is_empty() && !hit.hit.name.trim().is_empty() {
-        let cleaned_title = strip_markdown_line_prefix(hit.hit.name.trim());
-        if let Some(initial_fact) = parse_lore_line_calendar_fact(&cleaned_title) {
-            let classification = classify_and_sanitize_lore_schedule_line(&cleaned_title, false);
-            let is_private = classification.audience == WorldAudienceScope::Restricted;
-            let fact_opt = if is_private {
-                Some(initial_fact)
-            } else {
-                parse_lore_line_calendar_fact(&classification.sanitized_text)
-            };
-            if let Some(fact) = fact_opt {
-                let (audience, text) = if is_private {
-                    (
-                        WorldAudienceScope::Restricted,
-                        "[restricted_lore_schedule]".to_string(),
-                    )
+    if out.is_empty() && !entry_name.trim().is_empty() {
+        let cleaned_title = strip_markdown_line_prefix(entry_name.trim());
+        if !is_cancelled_or_suspended_schedule(&cleaned_title) {
+            if let Some(initial_fact) = parse_lore_line_calendar_fact(&cleaned_title) {
+                let classification =
+                    classify_and_sanitize_lore_schedule_line(&cleaned_title, false);
+                let is_private = classification.audience == WorldAudienceScope::Restricted;
+                let fact_opt = if is_private {
+                    Some(initial_fact)
+                } else if is_cancelled_or_suspended_schedule(&classification.sanitized_text) {
+                    None
                 } else {
-                    (
-                        WorldAudienceScope::Public,
-                        compact_world_premise_snippet(&classification.sanitized_text, 36),
-                    )
+                    parse_lore_line_calendar_fact(&classification.sanitized_text)
                 };
-                if !text.is_empty() {
-                    out.push(WorldPremiseRecord {
-                        id: format!("lore:{entry_key}:L0"),
-                        source_id: format!("lore:{entry_key}#L0"),
-                        source_revision: card_revision.to_string(),
-                        kind: fact.kind,
-                        audience,
-                        disclosed_to: Vec::new(),
-                        place: None,
-                        entity_ids: Vec::new(),
-                        year: fact.year,
-                        month: fact.month,
-                        day: fact.day,
-                        end_month: fact.end_month,
-                        end_day: fact.end_day,
-                        weekday: fact.weekday,
-                        resolved: false,
-                        text,
-                    });
+                if let Some(fact) = fact_opt {
+                    let (audience, text) = if is_private {
+                        (
+                            WorldAudienceScope::Restricted,
+                            "[restricted_lore_schedule]".to_string(),
+                        )
+                    } else {
+                        let snippet_cap = if is_mostly_ascii(&classification.sanitized_text) {
+                            56
+                        } else {
+                            36
+                        };
+                        (
+                            WorldAudienceScope::Public,
+                            compact_world_premise_snippet(
+                                &classification.sanitized_text,
+                                snippet_cap,
+                            ),
+                        )
+                    };
+                    if !text.is_empty() {
+                        out.push(WorldPremiseRecord {
+                            id: format!("lore:{entry_key}:L0"),
+                            source_id: format!("lore:{entry_key}#L0"),
+                            source_revision: card_revision.to_string(),
+                            subject_id: None,
+                            kind: fact.kind,
+                            audience,
+                            disclosed_to: Vec::new(),
+                            place: None,
+                            entity_ids: Vec::new(),
+                            year: fact.year,
+                            month: fact.month,
+                            day: fact.day,
+                            end_month: fact.end_month,
+                            end_day: fact.end_day,
+                            weekday: fact.weekday,
+                            resolved: false,
+                            text,
+                        });
+                    }
                 }
             }
         }
@@ -5327,14 +5595,116 @@ fn extract_activated_lore_calendar_records(
     out
 }
 
-/// Bounded read-only adapter for W2a/W2b world-inference evaluation.
-///
-/// - Returns `None` immediately when `session.world_inference_enabled == false` (zero overhead).
-/// - Inspects strictly `<= WORLD_INFERENCE_MAX_RECORDS` (24) read-only records without scanning
-///   full card lorebooks or reading `ImplicitHypothesis`/`director_only` mind interpretations.
-/// - Never mutates or settles `mind_journal` agendas.
+#[allow(dead_code)]
+fn extract_activated_lore_calendar_records(
+    hit: &AttributedLoreHit,
+    card_revision: &str,
+    max_remaining: usize,
+) -> Vec<crate::domain::stage::WorldPremiseRecord> {
+    extract_lore_calendar_records_from_text(
+        &hit.hit.id,
+        &hit.hit.name,
+        &hit.hit.content,
+        card_revision,
+        max_remaining,
+    )
+}
+
+struct WorldInferencePostRenderContext {
+    node_id: String,
+    branch_origin: String,
+    source_revision: String,
+    active_card_revision: String,
+    card_id: String,
+    clock: Option<crate::domain::stage::StructuredStoryClock>,
+    scene_place: Option<String>,
+    scene_text: String,
+    audience_actor_keys: Vec<String>,
+    restricted_perspective: bool,
+    base_records: Vec<crate::domain::stage::WorldPremiseRecord>,
+    base_active_source_ids: Vec<String>,
+    curated_rules: Vec<crate::domain::stage::WorldCuratedRule>,
+    recent_suppression_keys: Vec<String>,
+}
+
+impl WorldInferencePostRenderContext {
+    fn evaluate(
+        &self,
+        rendered_lorebook_hits: &[crate::service::performance::prompt_assembler::RenderedLorebookHit],
+        card_description_rendered: bool,
+    ) -> crate::domain::stage::WorldInferenceOutput {
+        use crate::domain::stage::{
+            evaluate_world_inference, WorldInferenceInput, WORLD_INFERENCE_MAX_CUE_TOKENS,
+            WORLD_INFERENCE_MAX_RECORDS,
+        };
+
+        let mut active_source_ids = self.base_active_source_ids.clone();
+        let mut push_active_source = |src: String| {
+            let t = src.trim();
+            if !t.is_empty() && !active_source_ids.iter().any(|existing| existing == t) {
+                active_source_ids.push(t.to_string());
+            }
+        };
+        if card_description_rendered && !self.card_id.trim().is_empty() {
+            push_active_source(format!("card:{}", self.card_id.trim()));
+        }
+
+        let mut records = self.base_records.clone();
+
+        // Multi-line / multi-fact calendar premises from ACTUALLY rendered, post-CBS/EJS/regex,
+        // consumed-outlet lorebook hits only (skipping synthetic Theater `__elaina_*` hits;
+        // strictly bounded by `WORLD_INFERENCE_MAX_RECORDS`, zero full-book scan).
+        for hit in rendered_lorebook_hits {
+            let eid = hit.entry_id.trim();
+            if eid.starts_with("__elaina_") || hit.rendered_content.trim().is_empty() {
+                continue;
+            }
+            if !eid.is_empty() {
+                push_active_source(format!("lore:{eid}"));
+            }
+            let remaining = WORLD_INFERENCE_MAX_RECORDS.saturating_sub(records.len());
+            if remaining == 0 {
+                continue;
+            }
+            let extracted = extract_lore_calendar_records_from_text(
+                &hit.entry_id,
+                &hit.entry_name,
+                &hit.rendered_content,
+                &self.active_card_revision,
+                remaining,
+            );
+            for rec in extracted {
+                push_active_source(rec.source_id.clone());
+                records.push(rec);
+            }
+        }
+
+        let world_input = WorldInferenceInput {
+            enabled: true,
+            node_id: self.node_id.clone(),
+            branch_origin: self.branch_origin.clone(),
+            source_revision: self.source_revision.clone(),
+            clock: self.clock.clone(),
+            scene_place: self.scene_place.clone(),
+            scene_text: self.scene_text.clone(),
+            audience_actor_keys: self.audience_actor_keys.clone(),
+            restricted_perspective: self.restricted_perspective,
+            records,
+            curated_rules: self.curated_rules.clone(),
+            active_card_revision: self.active_card_revision.clone(),
+            active_source_ids,
+            recent_suppression_keys: self.recent_suppression_keys.clone(),
+            strict_token_budget: Some(WORLD_INFERENCE_MAX_CUE_TOKENS),
+        };
+
+        evaluate_world_inference(&world_input)
+    }
+}
+
+/// Prepares the bounded read-only non-lore context for post-render world-inference evaluation.
+/// Returns `None` immediately when `session.world_inference_enabled == false` (zero overhead).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_world_inference_for_turn(
+fn prepare_world_inference_context(
     session: &TheaterSession,
     card: &CharacterCard,
     persona: &UserPersona,
@@ -5347,14 +5717,12 @@ pub(super) fn build_world_inference_for_turn(
     visibility_scope: &TheaterSceneVisibilityScope,
     restricted_concealed_tokens: &[String],
     restricted_unaware_tokens: &[String],
-    activated_lore_hits: &[AttributedLoreHit],
     card_curated_rules: &[crate::domain::stage::WorldCuratedRule],
     recent_suppression_keys: &[String],
-) -> Option<crate::domain::stage::WorldInferenceOutput> {
+) -> Option<WorldInferencePostRenderContext> {
     use crate::domain::stage::{
-        evaluate_world_inference, extract_structured_story_clock, replay_mind_journal_for_path,
-        TheaterMindAgendaStatus, WorldAudienceScope, WorldInferenceInput, WorldPremiseKind,
-        WorldPremiseRecord, WORLD_INFERENCE_MAX_CUE_TOKENS,
+        extract_structured_story_clock, replay_mind_journal_for_path, TheaterMindAgendaStatus,
+        WorldAudienceScope, WorldPremiseKind, WorldPremiseRecord,
         WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD, WORLD_INFERENCE_MAX_RECORDS,
     };
 
@@ -5377,7 +5745,7 @@ pub(super) fn build_world_inference_for_turn(
     let mut scene_parts: Vec<String> = Vec::new();
     for turn in visible_context_turns.iter().rev().take(2).rev() {
         if let Some(u) = turn.user_input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            scene_parts.push(compact_world_premise_snippet(u, 220));
+            scene_parts.push(compact_scene_text_window(u, 220));
         }
         let prose: String = turn
             .beats
@@ -5387,11 +5755,11 @@ pub(super) fn build_world_inference_for_turn(
             .collect::<Vec<_>>()
             .join(" ");
         if !prose.is_empty() {
-            scene_parts.push(compact_world_premise_snippet(&prose, 280));
+            scene_parts.push(compact_scene_text_window(&prose, 280));
         }
     }
     if !user_text.trim().is_empty() {
-        scene_parts.push(compact_world_premise_snippet(user_text, 240));
+        scene_parts.push(compact_scene_text_window(user_text, 240));
     }
     let scene_text = scene_parts.join("\n");
 
@@ -5417,18 +5785,8 @@ pub(super) fn build_world_inference_for_turn(
         }
     };
     push_active_source(card.id.clone());
-    if !card.description.trim().is_empty() {
-        push_active_source(format!("card:{}", card.id));
-    }
     if branch_universal_state.is_some() {
         push_active_source("universal_state".to_string());
-    }
-    for hit in activated_lore_hits {
-        push_active_source(hit.hit.id.clone());
-        push_active_source(format!("lore:{}", hit.hit.id));
-        if !hit.hit.name.trim().is_empty() {
-            push_active_source(hit.hit.name.trim().to_string());
-        }
     }
 
     let mut records: Vec<WorldPremiseRecord> = Vec::new();
@@ -5450,15 +5808,28 @@ pub(super) fn build_world_inference_for_turn(
             if title.is_empty() && detail.is_empty() {
                 continue;
             }
-            let combined_text = if !title.is_empty() && !detail.is_empty() {
-                compact_world_premise_snippet(&format!("{title}（{detail}）"), 44)
+            let raw_combined = if !title.is_empty() && !detail.is_empty() {
+                format!("{title}（{detail}）")
             } else if !title.is_empty() {
-                compact_world_premise_snippet(title, 44)
+                title.to_string()
             } else {
-                compact_world_premise_snippet(detail, 44)
+                detail.to_string()
             };
+            let comm_cap = if is_mostly_ascii(&raw_combined) { 64 } else { 44 };
+            let combined_text = compact_world_premise_snippet(&raw_combined, comm_cap);
+            if combined_text.is_empty() {
+                continue;
+            }
             let restricted_blocked = visibility_scope.restricted
-                && (text_matches_any_blocked_token_ci(&combined_text, restricted_concealed_tokens)
+                && (text_matches_any_blocked_token_ci(&raw_combined, restricted_concealed_tokens)
+                    || text_matches_any_blocked_token_ci(
+                        &raw_combined,
+                        restricted_unaware_tokens,
+                    )
+                    || text_matches_any_blocked_token_ci(
+                        &combined_text,
+                        restricted_concealed_tokens,
+                    )
                     || text_matches_any_blocked_token_ci(
                         &combined_text,
                         restricted_unaware_tokens,
@@ -5468,7 +5839,7 @@ pub(super) fn build_world_inference_for_turn(
                 &audience_actor_keys,
                 visibility_scope,
                 Some(&persona.name),
-                &combined_text,
+                &raw_combined,
                 restricted_blocked,
             );
             let comm_id = commitment.id.trim();
@@ -5485,6 +5856,7 @@ pub(super) fn build_world_inference_for_turn(
                 id: format!("univ_comm:{comm_id}"),
                 source_id: src_id,
                 source_revision: source_revision.clone(),
+                subject_id: None,
                 kind: WorldPremiseKind::PublicCommitment,
                 audience,
                 disclosed_to,
@@ -5545,7 +5917,8 @@ pub(super) fn build_world_inference_for_turn(
                 if partial_disclosed.is_empty() || actor_slug.is_empty() {
                     continue;
                 }
-                let partial_text = compact_world_premise_snippet(believed, 44);
+                let partial_cap = if is_mostly_ascii(believed) { 64 } else { 44 };
+                let partial_text = compact_world_premise_snippet(believed, partial_cap);
                 if partial_text.is_empty() {
                     continue;
                 }
@@ -5556,6 +5929,7 @@ pub(super) fn build_world_inference_for_turn(
                     id: format!("univ_comm:{comm_id}:partial:{actor_slug}"),
                     source_id: partial_src_id,
                     source_revision: source_revision.clone(),
+                    subject_id: None,
                     kind: WorldPremiseKind::PublicCommitment,
                     audience: WorldAudienceScope::Restricted,
                     disclosed_to: partial_disclosed,
@@ -5599,30 +5973,61 @@ pub(super) fn build_world_inference_for_turn(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| agenda.intent.trim());
-                let text = compact_world_premise_snippet(raw_text, 44);
+                let outcome_cap = if is_mostly_ascii(raw_text) { 64 } else { 44 };
+                let text = compact_world_premise_snippet(raw_text, outcome_cap);
                 if text.is_empty() {
                     continue;
                 }
-                let is_public_disclosure = agenda.disclosed_to.iter().any(|d| {
-                    let norm = d.trim().to_ascii_lowercase();
-                    matches!(norm.as_str(), "public" | "all" | "everyone" | "公开")
-                });
-                let audience = if is_public_disclosure {
-                    WorldAudienceScope::Public
+                let restricted_blocked = visibility_scope.restricted
+                    && (text_matches_any_blocked_token_ci(raw_text, restricted_concealed_tokens)
+                        || text_matches_any_blocked_token_ci(raw_text, restricted_unaware_tokens)
+                        || text_matches_any_blocked_token_ci(&text, restricted_concealed_tokens)
+                        || text_matches_any_blocked_token_ci(&text, restricted_unaware_tokens));
+                let has_private_marker =
+                    has_private_epistemic_marker(raw_text) || has_private_epistemic_marker(&text);
+
+                let mut is_public_disclosure = false;
+                let mut normalized_disclosed: Vec<String> = Vec::new();
+                for target in &agenda.disclosed_to {
+                    if is_explicit_public_actor(target) {
+                        is_public_disclosure = true;
+                    } else {
+                        push_normalized_actor_keys(
+                            &mut normalized_disclosed,
+                            target,
+                            Some(&persona.name),
+                        );
+                    }
+                }
+
+                let (audience, disclosed_to, redacted_private) =
+                    if restricted_blocked || has_private_marker {
+                        (WorldAudienceScope::Restricted, Vec::new(), true)
+                    } else if is_public_disclosure {
+                        (WorldAudienceScope::Public, Vec::new(), false)
+                    } else if !visibility_scope.presence_known || normalized_disclosed.is_empty() {
+                        (WorldAudienceScope::Restricted, Vec::new(), true)
+                    } else {
+                        (WorldAudienceScope::Restricted, normalized_disclosed, false)
+                    };
+
+                let entities = if redacted_private {
+                    Vec::new()
                 } else {
-                    WorldAudienceScope::Restricted
+                    let mut e = vec![agenda.owner_id.clone()];
+                    e.extend(agenda.target_ids.clone());
+                    e
                 };
-                let mut entities = vec![agenda.owner_id.clone()];
-                entities.extend(agenda.target_ids.clone());
                 let src_id = format!("mind_journal:outcome:{}", agenda.id.trim());
                 push_active_source(src_id.clone());
                 records.push(WorldPremiseRecord {
                     id: format!("mind_outcome:{}", agenda.id.trim()),
                     source_id: src_id,
                     source_revision: source_revision.clone(),
+                    subject_id: None,
                     kind: WorldPremiseKind::DisclosedOutcome,
                     audience,
-                    disclosed_to: agenda.disclosed_to.clone(),
+                    disclosed_to,
                     place: None,
                     entity_ids: entities,
                     year: None,
@@ -5632,7 +6037,11 @@ pub(super) fn build_world_inference_for_turn(
                     end_day: None,
                     weekday: None,
                     resolved: false,
-                    text,
+                    text: if redacted_private {
+                        "[restricted_outcome]".to_string()
+                    } else {
+                        text
+                    },
                 });
             }
         }
@@ -5644,12 +6053,15 @@ pub(super) fn build_world_inference_for_turn(
             if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
                 break;
             }
-            let summary = compact_world_premise_snippet(&evt.summary, 44);
+            let evt_cap = if is_mostly_ascii(&evt.summary) { 64 } else { 44 };
+            let summary = compact_world_premise_snippet(&evt.summary, evt_cap);
             if summary.is_empty() {
                 continue;
             }
             let restricted_blocked = visibility_scope.restricted
-                && (text_matches_any_blocked_token_ci(&summary, restricted_concealed_tokens)
+                && (text_matches_any_blocked_token_ci(&evt.summary, restricted_concealed_tokens)
+                    || text_matches_any_blocked_token_ci(&evt.summary, restricted_unaware_tokens)
+                    || text_matches_any_blocked_token_ci(&summary, restricted_concealed_tokens)
                     || text_matches_any_blocked_token_ci(&summary, restricted_unaware_tokens));
             let (audience, disclosed_to) = recent_event_world_audience(
                 evt,
@@ -5671,6 +6083,7 @@ pub(super) fn build_world_inference_for_turn(
                 id: format!("univ_evt:{evt_id}"),
                 source_id: src_id,
                 source_revision: source_revision.clone(),
+                subject_id: None,
                 kind: WorldPremiseKind::DeliveredNews,
                 audience,
                 disclosed_to,
@@ -5701,49 +6114,73 @@ pub(super) fn build_world_inference_for_turn(
         }
     }
 
-    // 4. Multi-line / multi-fact calendar premises from already-activated lorebook hits only
-    //    (strictly bounded by `WORLD_INFERENCE_MAX_RECORDS`, zero full-book scan).
-    for hit in activated_lore_hits {
-        let remaining = WORLD_INFERENCE_MAX_RECORDS.saturating_sub(records.len());
-        if remaining == 0 {
-            break;
-        }
-        let extracted = extract_activated_lore_calendar_records(
-            hit,
-            card.character_version.trim(),
-            remaining,
-        );
-        for rec in extracted {
-            push_active_source(rec.source_id.clone());
-            records.push(rec);
-        }
-    }
-
     let curated_rules: Vec<_> = card_curated_rules
         .iter()
         .take(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD)
         .cloned()
         .collect();
 
-    let world_input = WorldInferenceInput {
-        enabled: true,
+    Some(WorldInferencePostRenderContext {
         node_id: branch_leaf_id.unwrap_or("root").to_string(),
         branch_origin: ordered_stage_ids.first().copied().unwrap_or("root").to_string(),
         source_revision,
+        active_card_revision: card.character_version.trim().to_string(),
+        card_id: card.id.clone(),
         clock,
         scene_place,
         scene_text,
         audience_actor_keys,
         restricted_perspective: visibility_scope.restricted,
-        records,
+        base_records: records,
+        base_active_source_ids: active_source_ids,
         curated_rules,
-        active_card_revision: card.character_version.trim().to_string(),
-        active_source_ids,
         recent_suppression_keys: recent_suppression_keys.to_vec(),
-        strict_token_budget: Some(WORLD_INFERENCE_MAX_CUE_TOKENS),
-    };
+    })
+}
 
-    Some(evaluate_world_inference(&world_input))
+/// Bounded read-only adapter for W2a/W2b world-inference evaluation against post-render
+/// `RenderedLorebookHit`s and `card_description_rendered`.
+///
+/// - Returns `None` immediately when `session.world_inference_enabled == false` (zero overhead).
+/// - Inspects strictly `<= WORLD_INFERENCE_MAX_RECORDS` (24) read-only records without scanning
+///   full card lorebooks or reading `ImplicitHypothesis`/`director_only` mind interpretations.
+/// - Never mutates or settles `mind_journal` agendas.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(super) fn build_world_inference_for_turn(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    persona: &UserPersona,
+    ordered_stage_ids: &[&str],
+    visible_context_turns: &[TheaterTurn],
+    user_text: &str,
+    branch_leaf_id: Option<&str>,
+    active_stat_data: Option<&Value>,
+    branch_universal_state: Option<&crate::domain::stage::universal_state::TheaterUniversalWorldState>,
+    visibility_scope: &TheaterSceneVisibilityScope,
+    restricted_concealed_tokens: &[String],
+    restricted_unaware_tokens: &[String],
+    rendered_lorebook_hits: &[crate::service::performance::prompt_assembler::RenderedLorebookHit],
+    card_description_rendered: bool,
+    card_curated_rules: &[crate::domain::stage::WorldCuratedRule],
+    recent_suppression_keys: &[String],
+) -> Option<crate::domain::stage::WorldInferenceOutput> {
+    let ctx = prepare_world_inference_context(
+        session,
+        card,
+        persona,
+        ordered_stage_ids,
+        visible_context_turns,
+        user_text,
+        branch_leaf_id,
+        active_stat_data,
+        branch_universal_state,
+        visibility_scope,
+        restricted_concealed_tokens,
+        restricted_unaware_tokens,
+        card_curated_rules,
+        recent_suppression_keys,
+    )?;
+    Some(ctx.evaluate(rendered_lorebook_hits, card_description_rendered))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6085,19 +6522,10 @@ pub(super) async fn build_turn_assembly_with_world_context(
         )
     };
 
-    let activated_lore_hit_count = final_lore_hits.len();
-    let world_eligible_lore_hits: Vec<AttributedLoreHit> = final_lore_hits
-        [..activated_lore_hit_count]
-        .iter()
-        .filter(|h| {
-            crate::service::performance::prompt_assembler::preset_allows_lorebook_position(
-                preset,
-                h.hit.position,
-            )
-        })
-        .cloned()
-        .collect();
-    let world_inference_output = build_world_inference_for_turn(
+    // Prepare bounded non-lore World Inference context (returns `None` with zero overhead
+    // when disabled); actual evaluation runs post-render via `PromptAssemblyExtras::evaluate_world_inference`
+    // against post-CBS/EJS/regex/consumed-outlet `RenderedLorebookHit`s & `card_description_rendered`.
+    let world_inference_ctx = prepare_world_inference_context(
         session,
         card,
         persona,
@@ -6110,7 +6538,6 @@ pub(super) async fn build_turn_assembly_with_world_context(
         &visibility_scope,
         &restricted_concealed_tokens,
         &restricted_unaware_tokens,
-        &world_eligible_lore_hits,
         world_curated_rules,
         world_suppression_keys,
     );
@@ -6369,22 +6796,28 @@ pub(super) async fn build_turn_assembly_with_world_context(
             generation_type: &generation_type_owned,
             model_name: &model_name_owned,
         };
-        let world_inference_cue = world_inference_output
-            .as_ref()
-            .and_then(|o| o.candidate.as_ref())
-            .map(|c| c.cue.as_str());
-        let world_inference_diagnostic = world_inference_output.as_ref().map(|o| &o.diagnostic);
-        let world_inference_candidate = world_inference_output
-            .as_ref()
-            .and_then(|o| o.candidate.as_ref());
+        let world_inference_eval = |rendered_hits: &[crate::service::performance::prompt_assembler::RenderedLorebookHit],
+                                    card_description_rendered: bool|
+         -> Option<crate::domain::stage::WorldInferenceOutput> {
+            world_inference_ctx
+                .as_ref()
+                .map(|ctx| ctx.evaluate(rendered_hits, card_description_rendered))
+        };
         let prompt_extras = crate::service::performance::PromptAssemblyExtras {
             slash_injections: &session_prompt_injections_owned,
             user_avatar_path: &persona_avatar_owned,
             idle_duration: &idle_duration_owned,
             memory_table_perspective_scope: memory_table_perspective_scope_owned.as_ref(),
-            world_inference_cue,
-            world_inference_diagnostic,
-            world_inference_candidate,
+            world_inference_cue: None,
+            world_inference_diagnostic: None,
+            world_inference_candidate: None,
+            evaluate_world_inference: world_inference_ctx.is_some().then_some(
+                &world_inference_eval
+                    as &dyn Fn(
+                        &[crate::service::performance::prompt_assembler::RenderedLorebookHit],
+                        bool,
+                    ) -> Option<crate::domain::stage::WorldInferenceOutput>,
+            ),
         };
         let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {
@@ -9063,6 +9496,399 @@ mod tests {
             ),
             (Some(9), Some(15), Some(9), Some(18))
         );
+    }
+
+    #[test]
+    fn p0_hierarchical_heading_privacy_stack_and_cancelled_schedule_filter() {
+        use crate::domain::stage::{LorebookMatch, WorldAudienceScope, WorldPremiseKind};
+
+        assert_eq!(
+            detect_lore_section_heading("## 银行内部日程"),
+            Some((2, "银行内部日程".to_string()))
+        );
+        assert_eq!(
+            detect_lore_section_heading("### 九月安排"),
+            Some((3, "九月安排".to_string()))
+        );
+        assert_eq!(
+            detect_lore_section_heading("【子日程】"),
+            Some((7, "子日程".to_string()))
+        );
+
+        let content = [
+            "## 银行内部日程",
+            "### 九月安排",
+            "- 每年9月15日举行抵押核查",
+            "【补充备注】",
+            "- 每周日盘点票据清单",
+            "## 公开节庆日程",
+            "- 每年9月15日圣穗酿造节开幕",
+            "- 原定每年9月15日举行的酿造节已取消",
+            "- 1602年9月15日：河畔灯会因暴雨延期",
+            "- September 15: Autumn Harvest Fair cancelled due to storm",
+            "- Every Sunday: Harbor market called off until winter",
+            "- 每周日：礼拜堂上午公开礼拜",
+        ]
+        .join("\n");
+
+        let hit = AttributedLoreHit {
+            worldbook_name: "P0Stack".into(),
+            hit: LorebookMatch {
+                id: "lore_p0_stack".into(),
+                name: "圣穗镇综合日程".into(),
+                content,
+                priority: 100,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                order: 100,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        };
+
+        let recs = extract_activated_lore_calendar_records(&hit, "rev_p0", 24);
+        assert_eq!(
+            recs.len(),
+            4,
+            "must extract 2 inherited-private + 2 active-public, skipping 4 cancelled lines: {recs:#?}"
+        );
+
+        // L3 under `## 银行内部日程` -> `### 九月安排` MUST inherit Restricted!
+        assert_eq!(recs[0].id, "lore:lore_p0_stack:L3");
+        assert_eq!(recs[0].audience, WorldAudienceScope::Restricted);
+        assert_eq!(recs[0].text, "[restricted_lore_schedule]");
+
+        // L5 under `【补充备注】` (level 7) beneath `## 银行内部日程` (level 2) MUST inherit Restricted!
+        assert_eq!(recs[1].id, "lore:lore_p0_stack:L5");
+        assert_eq!(recs[1].audience, WorldAudienceScope::Restricted);
+        assert_eq!(recs[1].text, "[restricted_lore_schedule]");
+
+        // L7 under sibling `## 公开节庆日程` (level 2 pops private parent) MUST be Public!
+        assert_eq!(recs[2].id, "lore:lore_p0_stack:L7");
+        assert_eq!(recs[2].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!(recs[2].audience, WorldAudienceScope::Public);
+        assert!(recs[2].text.contains("圣穗酿造节开幕"));
+
+        // L12 active Sunday service MUST be Public; L8-L11 cancelled/postponed/called-off MUST be skipped!
+        assert_eq!(recs[3].id, "lore:lore_p0_stack:L12");
+        assert_eq!(recs[3].kind, WorldPremiseKind::WeeklyWeekday);
+        assert_eq!(recs[3].audience, WorldAudienceScope::Public);
+        assert!(recs[3].text.contains("礼拜堂"));
+    }
+
+    #[test]
+    fn p0_compact_world_premise_snippet_is_clause_safe_and_preserves_negations() {
+        // 1. Short premise fits untouched.
+        assert_eq!(
+            compact_world_premise_snippet("每年9月15日：圣穗酿造节开幕", 36),
+            "每年9月15日：圣穗酿造节开幕"
+        );
+
+        // 2. Additive multi-clause selects complete clauses within budget without mid-clause slicing.
+        let additive = "每年9月15日：圣穗酿造节开幕，全镇开放试饮与市集，沿街彩旗飘扬并设有手工陶艺摊位";
+        let picked = compact_world_premise_snippet(additive, 28);
+        assert_eq!(picked, "每年9月15日：圣穗酿造节开幕，全镇开放试饮与市集");
+
+        // 3. Dropped trailing negation/conditional clause MUST omit whole premise (empty).
+        let with_condition = "每年9月15日：圣穗酿造节开幕，全镇开放试饮与市集，但若遇暴雨则改期且不对城外商队开放";
+        assert_eq!(compact_world_premise_snippet(with_condition, 28), "");
+
+        let en_with_unless =
+            "September 15: Autumn Harvest Fair opens in town square, unless storm delays market";
+        assert_eq!(compact_world_premise_snippet(en_with_unless, 56), "");
+
+        // 4. Single unbreakable clause exceeding max_chars MUST omit whole premise rather than slice mid-word.
+        let unbreakable = "每年9月15日在港城中心大广场举办持续一整天的传统圣穗秋酿开桶庆典与全城巡游仪典";
+        assert_eq!(compact_world_premise_snippet(unbreakable, 24), "");
+
+        // 5. Dangling leading conditional whose main clause was dropped MUST omit whole premise.
+        let dangling_cond = "若天气晴朗，每年9月15日在港城中心大广场举办持续一整天的秋酿庆典与巡游仪典";
+        assert_eq!(compact_world_premise_snippet(dangling_cond, 12), "");
+    }
+
+    #[test]
+    fn p0_disclosed_outcome_hardening_and_post_render_source_gating() {
+        use crate::domain::stage::{
+            TheaterMindActorRef, TheaterMindAgendaStatus, TheaterMindDelta, TheaterMindDeltaOp,
+            TheaterMindJournal, WorldAudienceScope, WorldCuratedPremise, WorldCuratedRule,
+            WorldCuratedRuleScope, WorldInferenceReasonCode, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        };
+        use crate::service::performance::prompt_assembler::RenderedLorebookHit;
+
+        let mut session: TheaterSession = serde_json::from_value(serde_json::json!({
+            "id": "sess_p0",
+            "title": "P0",
+            "cardId": "card_p0",
+            "memoryScope": "isolated",
+            "updatedAt": ""
+        }))
+        .expect("construct test session");
+        session.world_inference_enabled = true;
+        session.mind_journal = Some(TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_steward".into(),
+                author_entity_id: None,
+                canonical_name: "管家".into(),
+                aliases: vec![],
+                source: "test".into(),
+                first_seen_node_id: Some("n1".into()),
+            }],
+            deltas: vec![
+                TheaterMindDelta {
+                    id: "d_private_outcome".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_steward".into(),
+                    base_revision: 0,
+                    revision: 1,
+                    ops: vec![TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "ag_secret_leak".into(),
+                        target_ids: vec![],
+                        intent: "暗中转移账簿并密谈".into(),
+                        preconditions: vec![],
+                        authority: "npc_transaction".into(),
+                        time_window: None,
+                        story_deadline: None,
+                        status: TheaterMindAgendaStatus::Outcome,
+                        evidence_ids: vec![],
+                        disclosed_to: vec!["public".into()],
+                    }],
+                    request_id: "r1".into(),
+                    origin: "test".into(),
+                    source_fingerprint: None,
+                    created_at: 1,
+                },
+                TheaterMindDelta {
+                    id: "d_restricted_token".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_steward".into(),
+                    base_revision: 1,
+                    revision: 2,
+                    ops: vec![TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "ag_concealed_tok".into(),
+                        target_ids: vec![],
+                        intent: "地窖银箱已送往北门".into(),
+                        preconditions: vec![],
+                        authority: "npc_transaction".into(),
+                        time_window: None,
+                        story_deadline: None,
+                        status: TheaterMindAgendaStatus::Outcome,
+                        evidence_ids: vec![],
+                        disclosed_to: vec!["旅人".into()],
+                    }],
+                    request_id: "r2".into(),
+                    origin: "test".into(),
+                    source_fingerprint: None,
+                    created_at: 2,
+                },
+                TheaterMindDelta {
+                    id: "d_clean_disclosed".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_steward".into(),
+                    base_revision: 2,
+                    revision: 3,
+                    ops: vec![TheaterMindDeltaOp::SuggestAction {
+                        agenda_id: "ag_clean_player".into(),
+                        target_ids: vec![],
+                        intent: "商行已通知旅人港城码头开放领货".into(),
+                        preconditions: vec![],
+                        authority: "npc_transaction".into(),
+                        time_window: None,
+                        story_deadline: None,
+                        status: TheaterMindAgendaStatus::Outcome,
+                        evidence_ids: vec![],
+                        // Chinese persona name `"旅人"` must normalize via `push_normalized_actor_keys`
+                        // to cover both `"旅人"` and `"player"` in `audience_actor_keys`.
+                        disclosed_to: vec!["旅人".into()],
+                    }],
+                    request_id: "r3".into(),
+                    origin: "test".into(),
+                    source_fingerprint: None,
+                    created_at: 3,
+                },
+            ],
+            revision: 3,
+            ..Default::default()
+        });
+
+        let mut card = CharacterCard::default();
+        card.id = "card_p0".into();
+        card.character_version = "v1".into();
+        card.description = "卡内公开世界背景".into();
+
+        let persona = UserPersona {
+            id: "p1".into(),
+            name: "旅人".into(),
+            description: String::new(),
+            avatar_path: None,
+            updated_at: String::new(),
+        };
+
+        let scope = TheaterSceneVisibilityScope {
+            restricted: true,
+            presence_known: true,
+            present_actor_names: vec!["旅人".into()],
+            present_actor_keys: vec!["旅人".into(), "player".into()],
+        };
+        let concealed = vec!["地窖银箱".to_string()];
+
+        // Curated rule requiring `card:card_p0` + `lore:real_entry`
+        let card_rule = WorldCuratedRule {
+            id: "rule_card_gate".into(),
+            card_revision: "v1".into(),
+            title: "卡描述联动".into(),
+            premise_a: WorldCuratedPremise {
+                id: "pa".into(),
+                source_id: "card:card_p0".into(),
+                text: "卡内背景".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "pb".into(),
+                source_id: "lore:real_entry".into(),
+                text: "公开条目".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: None,
+                era: None,
+            },
+            triggers: vec!["港城".into()],
+            weakest_consequence: "港城商路近期略有延误。".into(),
+            invalidating_evidence: vec![],
+            enabled: true,
+            approved_by_director: true,
+        };
+
+        let synthetic_and_real_hits = vec![
+            RenderedLorebookHit {
+                worldbook_name: "System".into(),
+                entry_id: "__elaina_persona_dossier__".into(),
+                entry_name: "Synthetic".into(),
+                position: LorebookPosition::AtDepth,
+                depth: 2,
+                rendered_content: "- 每年9月15日：合成条目不应被提取\n- 每周日：合成礼拜".into(),
+                outlet_name: None,
+            },
+            RenderedLorebookHit {
+                worldbook_name: "Main".into(),
+                entry_id: "real_entry".into(),
+                entry_name: "NonUniqueTitle".into(),
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                rendered_content: "港城商路介绍".into(),
+                outlet_name: None,
+            },
+        ];
+
+        // 1. With `card_description_rendered == false`: `card:card_p0` is NOT active,
+        //    synthetic `__elaina_*` hit emits 0 lore facts, and BOTH private/concealed outcomes are filtered!
+        let out_no_card = build_world_inference_for_turn(
+            &session,
+            &card,
+            &persona,
+            &["n1"],
+            &[],
+            "我们在港城码头散步",
+            Some("n1"),
+            None,
+            None,
+            &scope,
+            &concealed,
+            &[],
+            &synthetic_and_real_hits,
+            false,
+            &[card_rule.clone()],
+            &[],
+        )
+        .expect("enabled output");
+        assert!(!out_no_card.diagnostic.adopted);
+        assert_eq!(out_no_card.diagnostic.extracted_lore_facts, 0);
+        assert_eq!(out_no_card.diagnostic.inspected_records, 3);
+        assert_eq!(
+            out_no_card.diagnostic.filtered_private_count, 2,
+            "2 private/concealed outcomes filtered while 3rd normalized-actor outcome stays visible"
+        );
+        assert_eq!(
+            out_no_card.diagnostic.reason_code,
+            WorldInferenceReasonCode::NotRelevant
+        );
+
+        // 2. With `card_description_rendered == true`: `card:card_p0` IS active and rule adopts!
+        let out_with_card = build_world_inference_for_turn(
+            &session,
+            &card,
+            &persona,
+            &["n1"],
+            &[],
+            "我们在港城码头散步",
+            Some("n1"),
+            None,
+            None,
+            &scope,
+            &concealed,
+            &[],
+            &synthetic_and_real_hits,
+            true,
+            &[card_rule],
+            &[],
+        )
+        .expect("enabled output");
+        assert!(out_with_card.diagnostic.adopted);
+        assert_eq!(out_with_card.diagnostic.extracted_lore_facts, 0);
+        assert_eq!(out_with_card.diagnostic.filtered_private_count, 2);
+
+        // 3. Non-unique `entry_name` ("NonUniqueTitle") MUST NOT satisfy `source_is_active`!
+        let name_only_rule = WorldCuratedRule {
+            id: "rule_name_only".into(),
+            card_revision: "v1".into(),
+            title: "非唯一名称测试".into(),
+            premise_a: WorldCuratedPremise {
+                id: "pa".into(),
+                source_id: "card:card_p0".into(),
+                text: "A".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "pb".into(),
+                source_id: "NonUniqueTitle".into(),
+                text: "B".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: None,
+                era: None,
+            },
+            triggers: vec!["港城".into()],
+            weakest_consequence: "不应通过非唯一名称匹配。".into(),
+            invalidating_evidence: vec![],
+            enabled: true,
+            approved_by_director: true,
+        };
+        let out_name_only = build_world_inference_for_turn(
+            &session,
+            &card,
+            &persona,
+            &["n1"],
+            &[],
+            "我们在港城码头散步",
+            Some("n1"),
+            None,
+            None,
+            &scope,
+            &concealed,
+            &[],
+            &synthetic_and_real_hits,
+            true,
+            &[name_only_rule],
+            &[],
+        )
+        .expect("enabled output");
+        assert!(!out_name_only.diagnostic.adopted);
     }
 }
 

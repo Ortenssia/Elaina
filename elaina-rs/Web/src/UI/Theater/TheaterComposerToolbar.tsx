@@ -133,6 +133,9 @@ export interface TheaterComposerToolbarProps {
   consciousnessModeLabel?: string;
   onToggleConsciousnessEnabled?: () => void;
   onOpenConsciousnessDrawer?: () => void;
+  worldInferenceEnabled?: boolean;
+  worldInferenceSaving?: boolean;
+  onToggleWorldInference?: () => void;
   universalStatusEnabled?: boolean;
   universalStatusRunning?: boolean;
   universalStatusThemeLabel?: string;
@@ -220,6 +223,9 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   consciousnessModeLabel,
   onToggleConsciousnessEnabled,
   onOpenConsciousnessDrawer,
+  worldInferenceEnabled = false,
+  worldInferenceSaving = false,
+  onToggleWorldInference,
   universalStatusEnabled = false,
   universalStatusRunning = false,
   universalStatusThemeLabel,
@@ -813,6 +819,54 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         配置
                       </button>
                     )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* World Inference (0 extra LLM calls) Quick Toggle */}
+            {activeSession && onToggleWorldInference && (
+              <div className="mt-2 border-t border-[#E2D1B2] pt-2">
+                <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+                      世界细节
+                    </span>
+                    <span className="truncate text-[11.5px] text-[#7D6A50]">
+                      本地推演 · 0 额外调用
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={worldInferenceEnabled}
+                      aria-label="快捷开关世界细节"
+                      data-testid="composer-world-inference-toggle"
+                      disabled={worldInferenceSaving}
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        onToggleWorldInference();
+                      }}
+                      title={
+                        worldInferenceEnabled
+                          ? "点击关闭世界细节（纯本地规则推演，0 额外模型调用）"
+                          : "点击开启世界细节（纯本地推演，0 额外模型调用，自动检查公开前提与故事时钟）"
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                        worldInferenceEnabled
+                          ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
+                          : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                      }`}
+                    >
+                      <span>
+                        {worldInferenceSaving
+                          ? "保存中…"
+                          : worldInferenceEnabled
+                            ? "已开"
+                            : "已关"}
+                      </span>
+                    </button>
                   </div>
                 </div>
               </div>
