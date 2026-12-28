@@ -185,3 +185,106 @@ Compare baseline, local and curated variants across three settings with positive
   - Verified: Full Rust 413/413 PASS (`domain::stage` 64, `runtime::theater` 193, `prompt_assembler` 50, `theater_world_inference` 24, `theater_long_rp_regression` 18, `theater_offstage_agenda` 5, `theater_perf_baseline` 5, `elaina-tauri --lib` 54); Web `npm run build` + all 7 Theater scripts PASS.
   - Startup sync result: User-authorized Formal Release deployed to `Startup/elaina-tauri.exe` (`41,692,672 B`, SHA-256 `591FA15ED3A1AE3B506CE5CF2F60225C4F28BBC46AE86B0AE0A73D879C3E37DD`, `SRC == DST`) and Debug deployed to `Startup/elaina-tauri-debug.exe` (`77,596,672 B`, SHA-256 `DB50EE310372A6C1C745CFC71CF5682CF220D2DEFC462F0541AAA677253B7C5B`, `SRC == DST`).
   - Commit: `fix(theater): complete W2d world fact fidelity and context menu typography`.
+
+## World rules, resources, agreements and information flow
+
+### Design record
+
+- Scope — Specify a small branch-aware accounting component and how it changes offstage decisions and public consequences. Documentation only. No runtime edits, migrations, paid inference or private fixture commits.
+- Affected surfaces — Rust domain, turn and script finalization, branch storage and sync, observation permissions, preset assembly, optional inspector and regression suites.
+- Path and OS compatibility — Use portable repository paths, a shared Rust reducer and exact integer wire values. No new platform dependency.
+- Implementation steps — Inspect current ownership and write paths. Define the ledger, conditions, acceptance cases, cost gates, rollout and rollback. Use original fictional test data in the repository.
+- Verification — Independently exercise synthetic arithmetic, ownership, deduplication and branch cases. Validate both reading copies and run `npm --prefix Web run check:docs` and a staged whitespace check.
+- Real-run plan and Startup sync plan — Not applicable to this documentation-only update.
+- Rollback and risks — Remove this proposal independently. Unverified ownership, unstructured dates, duplicate effects and accidental disclosure block automatic use.
+
+### Proposed slice and boundaries
+
+Baseline `93ec14f0`. This is a design for Phase 5. All new types, persistence rules, performance targets and gameplay outcomes below are proposals. No new feature is enabled by this document.
+
+- **5A, local laws.** Start from two independent, active premises that bound an action. Keep source, scope, applicable period, disconfirming evidence and permitted observers. Removing a premise must remove the derived possibility. Reuse the eight director rule slots and W2d selection limits. A recurring review is evidence of a calendar rule only. Its applicability depends on a specific open obligation. No default economy, universal conservation law or automatic price simulation.
+- **5B, resource and agreement settlement.** Prioritize one currency, one countable good, one loan and one delivery template. An authoritative receipt changes the set of feasible actions on the selected branch. Demonstrate that discharge can end a repeated demand. Defer exchange, compounding, complex priority waterfalls, production chains and property trading.
+- **5C, independent action.** A confirmed change can satisfy or invalidate a prerequisite of an existing agenda while the player is away. Require separate permission for every disposition of player assets. No automatic replacement crisis after discharge.
+- **5D, information flow.** Project only what each party could observe or receive. A possible consequence, a statement, a delivered report and an actual settlement have distinct provenance. Keep one chain through all four steps before adding more domains.
+
+### Ownership and evidence
+
+- Default off, per session. Opening a card or an old save creates no ledger. Disabling stops new deductions and prompt use while retaining established history. No implicit changes to status mode, mind analysis, recall, visuals or author scripts.
+- Read `resolve_branch_stat_data` after the card's final committed updates. Never apply `extract_and_apply_mvu_updates` twice. Bind a writer per quantity, unit and scope. Card fields are observed, Theater fields require explicit delegation and unbound text remains unverified. If ownership or final script state is unclear, pause the affected action.
+- Snapshot changes alone cannot prove a creditor, purpose or allocation. For an externally owned account, match a confirmed delta and its available amount once. Record the observation without a cash write. A separately managed obligation may consume the verified receipt. When the card owns both fields, reconcile both read-only. An inconsistent external result triggers review, never a compensating script mutation.
+- Statements, promises, expired deadlines, old summaries, previews and model drafts cannot create entries. Bind existing universal commitments by stable ID. Their text inventory, epistemic metadata and bounded recent events serve as context, never as the quantitative store.
+- Record opening scope, as-of time, source and exactness separately. Unknown is distinct from zero. A historical aggregate may include interest or multiple creditors. Replace an aggregate with verified same-scope detail only after checking the sum. Preserve the original evidence. Hold incomplete or contradictory breakdowns for review. Do not imply today's payoff from historical amounts.
+
+### Proposed reducer and invariants
+
+Place a pure reducer in `crates/core/src/domain/stage/resource_ledger.rs`. Keep the session adapter in `crates/core/src/runtime/theater/ledger_ops.rs`. No extra database, scheduler or JavaScript calculator in the product.
+
+| Record | Minimum contract |
+| --- | --- |
+| Account | Stable ID, owner, asset and unit, scale, writer, evidence and visibility. Separate physical possession, reservations, available amount, receivables and liabilities. |
+| Agreement | Parties, versions, item IDs, unit, actual terms, due period, acceptance criterion, allocation and rounding rules if known, linked commitment and release conditions. |
+| Effect | Stable receipt or authorized confirmation ID, business source, source node and revision, previous head, operation ID, payload identity, evidence, effective time, recipients and typed transfers. |
+| Allocation | Receipt ID, item, amount, use, remaining eligible amount and any reversal reference. Cash and its applications are different dimensions. |
+| Projection | Only reachable, authorized quantities, as-of dates, open items, pending reconciliation and references. Derive summaries on demand and page the detail. |
+
+- Use positive minimum-unit transfers between explicit accounts of the same dimension. Encode integer amounts as decimal strings on the wire. Use checked signed 64-bit storage and wide checked intermediates for rate arithmetic. Reject overflow, unit mismatch, unsupported precision, unauthorized creation, uncovered spend or over-allocation atomically.
+- Cash paid equals explicit applications plus unapplied funds. Principal, interest, fees, waivers, collateral, deposits and noncash consideration stay separate. An accepted payment on account has a remaining allocation limit. Display the last verified outstanding amount and a pending flag until resolved. Do not collect the pending portion again. Allocation later moves no cash.
+- A promise or extension has no cash leg. Amend the original period with a new version. A deadline alone permits a review. Require a defined rate, base, calendar, rounding, boundaries and first unapplied period before accruing anything. A repeated crossing of the same period is inert. Defer automated interest until terms can be validated.
+- A pledged share, exclusive supply and a loan are separate rights. Do not substitute turnover for profit or assume the payout, seizure or release rule. Full settlement invalidates only the explicitly linked claim and dependent review. Preserve unrelated restrictions, general calendar events, contested obligations and memories.
+- Retain reservations until release or dispatch. Track transit, acceptance, rejection and loss independently. Fulfillment uses the agreed acceptance criterion. A dispatched item may still be owed. Recheck stock on every commit.
+
+### Synthetic acceptance examples
+
+| Case | Expected projection |
+| --- | --- |
+| Opening | Historical total 1,000 units. Verified detail at the same instant is 600 loan principal, 350 supplier principal and 50 interest. Open amount remains 1,000. |
+| Confirmed payment | Cash 240, receipt 120 allocating 50 interest and 70 principal. Cash 120, loan 530, supplier 350, interest 0, open 880. The card-owned variant observes 240 to 120 and issues zero Theater cash writes. |
+| Unallocated payment | Cash 120, unapplied 120, last verified open 1,000. Matching later yields open 880 with cash still 120. A repeated receipt or retry cannot spend again. A distinct receipt for the same amount remains eligible. |
+| Sibling alternatives | Extension preserves cash 240 and open 1,000. Attempting to pay 241 without credit fails without changes. A sibling payment cannot alter either result. |
+| Closure | After the allocated payment, receipt of 760 and separate confirmed payoffs of 530 and 350 leave cash and debt at zero. No demand for either closed item at the next review, including after restart, preset switch and recall of the old contract. |
+| Delivery | Start with 100, reserve 60, dispatch 40, accept 35 and confirm loss of 5 with no fulfillment credit. Warehouse 60 including 20 reserved, 40 free, outstanding delivery 25. Test competing orders against the same free stock. |
+
+### Command boundary and recovery
+
+1. Expose only scoped projection, side-effect-free preview and explicit confirmation. Treat the client payload as intent. Confirm against a stable, saved story node after any deferred script finalization. Both append and same-node continuation in `turn_engine.rs` require source revision checks. Cancelled prose, retries and background analyzers have no posting authority.
+2. Under the session lock check permission and reachability, then return a previous result for an identical operation and payload. Reject an ID reused with a different intent. Check expected node, content revision, ledger head, writer and agreement version. Recompute all entries, residuals and conditions in Rust. Reject stale input with a fresh preview.
+3. Deduplicate by business receipt independently of operation retry. Key recurring effects by agreement, obligation, period and effect kind across revisions. Do not deduplicate by date and amount. A manual confirmation lacking a stable receipt needs explicit duplicate review.
+4. Stage the entire candidate in one versioned, optional `TheaterSession` disk field. Validate and replace the session file before publishing the new state. Coordinate the dirty tracker and delayed flush in `mod.rs`. If an existing save helper mutates memory first, require rollback on error and prevent stale writes. A lost response is recoverable by operation ID. Notification loss cannot roll back a saved settlement. No distributed transaction with SPreset, card storage or global variables.
+5. Replay by `path_node_refs` and predecessor links with pinned inherited heads. Keep a shared journal and slim IPC summary in `models.rs`. Avoid per-node ledger copies. Edited evidence marks affected records for review. Fork historical changes with descendants. Append linked reversals once and revalidate dependent balances before correction.
+6. For `archive_io.rs`, copy reachable receipts and consumed amounts only, remap nodes and omit private data from ordinary JSONL. For `sync.rs`, deduplicate identical chains and preserve divergent heads as conflicts or independent branches. Never select balances by timestamp. Until two-sided compatibility and recovery are proven, isolate the trial in a single-device copy excluded from automatic merging and legacy writes.
+
+### Character, preset and UI integration
+
+- `offstage_agenda.rs` and `universal_state.rs` can consume verified resource changes, reunions and delivered news. Check at most eight affected active items per turn, carry the rest forward and avoid idle polling. Without a mind journal, accounting still works. Deduplicate deliveries by evidence and recipient. A character's agenda settlement key cannot authorize a payment.
+- In `living_mind.rs`, distinguish material possibility, the meaning of the object, the recipient's knowledge and their own ends. Preserve the gap between occurrence, recognition and a potential later change in identity. Repayment neither settles affection nor forces an Event. Test substituting an equally wealthy stranger and retaining the original personal attachment.
+- Default to explicit recipients, even with omniscient status settings. An observer of a shipment need not know the price. Sending a report grants no knowledge before delivery. A recipient may receive a partial or false account. Never expose privileged actor information in shared scenes. Project each channel separately.
+- Before emitting a world cue, verify source identity, nested permissions, actual enabled slot, exact named outlet, rendered content and final script visibility. A mismatch, cancelled schedule, unresolved source or removed item must not re-enter via another channel. Collapse duplicate recurring subjects, preserve qualifiers and drop incomplete statements.
+- Preserve preset role order, prefill, native update and output protocols, player control, explicit user instructions, regex and script events. No new forced tags, macros, raw ledger payload, prompt-prefix changes or hidden disclosure through recall. Inspect the Rust preview and final web dispatch separately. Raw private content already provided by an author requires separate review.
+- Reuse the existing detail surface for an optional compact balance, pending amount, due item and provenance. Open a preview only for meaningful actions. Show the delta, writer, authority and unresolved evidence before confirmation. Keep routine scenes clear. If an author already displays a value, link to its source instead of duplicating the widget.
+
+### Cost and rollout gates
+
+- Ordinary play, accounting, inspection, branch replay and delivery add zero model requests. Do not activate sidecars or change their frequency. Disabled and empty paths must be byte-identical to baseline. Reuse one shared world cue at D2 with up to 120 Unicode scalars and, when measurable, 160 incremental input tokens including framing. Omit a whole item on overflow, uncertainty in strict mode, any history eviction or unavailable placement.
+- At 12 new cues per 100 actual sends the measured upper bound is 1,920 additional input tokens with reliable counting. All 100 would allow 16,000. Track retries, first prefix divergence, cache reads and writes, displaced history, output and actual fees separately. Missing usage is unknown.
+- W3 remains deferred and user initiated only. Share one budget across domains per billing profile, at most four attempts including bootstrap per rolling 100 new commits, separated by at least 20 commits. Cap each at 2,048 total input and 384 generated tokens including reasoning. No automatic retry or branch reset. Disable when unenforceable.
+- Include scoped head, evidence revision, audience and agreement version in the enabled prepared-turn fingerprint without exposing internal versions to the model. Measure Debug overhead after 30 warmups over 200 requests. Proposed incremental p95 targets are 2 ms desktop and 5 ms mobile. Test 1,000 effects, three branches, cold replay, save failure and time skips separately. Add indexing only if measured replay warrants it.
+
+| Gate | Incremental estimate | Required evidence before expansion |
+| --- | --- | --- |
+| P0, source fidelity | 1–2 developer days | Named outlet mismatch, removed lore, private descendants, duplicate calendar items, cancelled schedules, missing premise and intact conditions. |
+| P1, pure domain | 2–3 days | Synthetic matrix above, checked arithmetic, denial without writes, conflicts, reversals and branch replay. Stop here for initial review. |
+| P2, isolated playable trial | 3–5 days | Three commands, explicit authority, recovery after failure, reboot, continuation, late callback, concurrent writers and one branch correction in a separate copy. |
+| P3, observable consequences | 2–4 days | Compare discharge, extension, unresolved payment and absence without delivery. No stale collection, unearned knowledge or extra requests. |
+| P4, portability | 2–4 days | Restore, sync conflicts, legacy protection, Android device checks, seven third-party and two built-in preset fixtures, plus final script-modified requests. Keep trial isolated if a gate fails. |
+
+Estimates include local unit tests and exclude formal release, device wait time, unknown script adapters and paid evaluation. A later authorized blind trial would compare four situations with feature off and on and two repetitions each, for 16 separately budgeted narrative generations. Require correct numbers, no duplicate effects, no disclosure and no revival of a closed claim. Reduce cue frequency if ordinary dialogue turns into financial reports.
+
+### Settlement design result
+
+- Changed — Documented scope, authority, reducer invariants, branch recovery, delivery permissions, preset integration, performance budgets and staged release gates. Only this plan belongs in the repository. The companion reading copies and fictional interactive calculator are local.
+- Verified — `npm --prefix Web run check:docs` passed, 211 links in 56 files. The scoped whitespace check passed. Local document validation covered 14 sections, 16 tables, 32 anchors and the JSON sample. An independent illustrative calculation passed 18 checks including equivalent amounts with distinct receipts, branch isolation, observed cash, allocations, inventory and budget limits.
+- Real-run result — The offline calculator passed headless browser checks at 1440 × 900 and 390 × 844 for five choices, two owners, duplicate replay, allocation, final payoff and reset. No external page requests, page errors or horizontal viewport overflow. No Theater runtime changes, app launch, live card execution, model requests or migration.
+- Startup sync result — Not applicable. No build, deployment or release.
+- Problems encountered — The sandbox browser exited on launch. The same local checks passed with host browser access. Existing named outlet eligibility needs exact source checks before private financial facts can participate.
+- Remaining risks and follow-up — Prototype arithmetic gives no guarantee of production persistence, script order, latency or model behavior. Resolve P0 and verify P1 independently before introducing any ledger write path.
+- Commit name — `docs(theater): plan branch-aware resource and contract settlement`.
