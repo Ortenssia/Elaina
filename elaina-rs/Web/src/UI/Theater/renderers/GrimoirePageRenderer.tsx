@@ -6,6 +6,12 @@ import type {
 import type { TheaterStageSurfaceTheme } from "../../../Sandbox/themeTokens";
 import { matchInlineIllustrationsToParagraphs } from "./TheaterInlineIllustrationCard";
 import {
+  resolveIllustrationFrameStyle,
+  resolveIllustrationLayout,
+  useIllustrationLayoutOverrides,
+} from "./illustratedNovelStyle";
+import { useTheaterSessionStore } from "../stores/theaterSessionStore";
+import {
   TheaterEmptyOpeningGuard,
   TheaterParagraphInlineMedia,
   TheaterStatusDossierFooter,
@@ -476,6 +482,26 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
       (extracted.inlineFoldBlocks?.length ?? 0) > 0 ||
       (extracted.inlineBannerBlocks?.length ?? 0) > 0,
   );
+  const activeCard = useTheaterSessionStore((s) => s.activeCard);
+  const layoutOverrides = useIllustrationLayoutOverrides();
+  const illustrationLayoutMode =
+    effectiveTypography.illustrationLayoutMode ?? "illustrated_novel";
+  const illustrationFrameStyle = useMemo(
+    () =>
+      resolveIllustrationFrameStyle(
+        effectiveTypography.illustrationFrameStyle,
+        activeCard,
+        isNocturneDark,
+      ),
+    [effectiveTypography.illustrationFrameStyle, activeCard, isNocturneDark],
+  );
+  const figureIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    (inlineIllustrations ?? []).forEach((ill, idx) => {
+      map.set(ill.id, idx);
+    });
+    return map;
+  }, [inlineIllustrations]);
   return (
     <>
       {((!hasVisibleProseContent && !isLiveStreamingTurn) ||
@@ -487,6 +513,7 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
             isDarkSurface={isNocturneDark}
           />
         )}
+      <div className="theater-novel-prose-flow">
       {parsedRevealedBeats.map(({ beat, extracted }, idx) => {
         const isActive = !isViewingHistory && idx === clampedBeatIndex;
         const proseText = extracted.prose;
@@ -665,15 +692,44 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
               const globalParaIdx = renderedGrimoireParaCounter++;
               const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
               const attachedIllustrations = inlineIllustrationMatch.byParagraph.get(globalParaIdx);
+              const hasLeadingFloat =
+                illustrationLayoutMode === "illustrated_novel" &&
+                Boolean(
+                  attachedIllustrations?.some((ill, iIdx) => {
+                    const figIdx = figureIndexById.get(ill.id) ?? iIdx;
+                    const resolved = resolveIllustrationLayout(
+                      ill,
+                      figIdx,
+                      illustrationLayoutMode,
+                      layoutOverrides[ill.id],
+                    );
+                    return resolved === "float-left" || resolved === "float-right";
+                  }),
+                );
               const plainLead = seg.text.replace(
                 /^(?:\*\*|__|\*|~~|<(?:b|strong|i|em|u|s|del|strike|span|font|ruby)(?:\s[^>]*)?>)+/i,
                 "",
               );
-              const useDropCap = idx === 0 && isFirstChunk && canUseDropCap(plainLead);
+              const useDropCap =
+                idx === 0 && isFirstChunk && !hasLeadingFloat && canUseDropCap(plainLead);
               const isLastChunk = sIdx === segments.length - 1;
               const hasReadableSegText = seg.text.replace(/\[cg:[^\]\r\n]+\]/gi, "").trim().length > 0;
               return (
                 <React.Fragment key={`beat-txt-${beat.sequence}-${sIdx}`}>
+                  <TheaterParagraphInlineMedia
+                    illustrations={attachedIllustrations}
+                    isModernSurface={false}
+                    isDarkSurface={isNocturneDark}
+                    layoutMode={illustrationLayoutMode}
+                    frameStyle={illustrationFrameStyle}
+                    layoutOverrides={layoutOverrides}
+                    figureIndexById={figureIndexById}
+                    filterMode="floats"
+                    busyId={inlineCgBusyId}
+                    onOpenOverlay={onOpenCgOverlay}
+                    onRender={onRenderInlineIllustration}
+                    onDelete={onDeleteInlineIllustration}
+                  />
                   <div
                     data-reader-para={globalParaIdx}
                     className={`group/para theater-reader-para ${
@@ -742,6 +798,11 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
                     illustrations={attachedIllustrations}
                     isModernSurface={false}
                     isDarkSurface={isNocturneDark}
+                    layoutMode={illustrationLayoutMode}
+                    frameStyle={illustrationFrameStyle}
+                    layoutOverrides={layoutOverrides}
+                    figureIndexById={figureIndexById}
+                    filterMode="blocks"
                     busyId={inlineCgBusyId}
                     onOpenOverlay={onOpenCgOverlay}
                     onRender={onRenderInlineIllustration}
@@ -753,16 +814,21 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
           </React.Fragment>
         );
       })}
+      </div>
 
       <TheaterParagraphInlineMedia
         illustrations={inlineIllustrationMatch.unmatched}
         isModernSurface={false}
         isDarkSurface={isNocturneDark}
+        layoutMode={illustrationLayoutMode}
+        frameStyle={illustrationFrameStyle}
+        layoutOverrides={layoutOverrides}
+        figureIndexById={figureIndexById}
         busyId={inlineCgBusyId}
         onOpenOverlay={onOpenCgOverlay}
         onRender={onRenderInlineIllustration}
         onDelete={onDeleteInlineIllustration}
-        wrapperClassName="space-y-2"
+        wrapperClassName="theater-novel-prose-flow space-y-2"
       />
 
       {/* Tasteful Parchment Choice List for Native Preset Options (`<options>` / `<ta_choices>` / `<action_options>` / `<small>`) */}

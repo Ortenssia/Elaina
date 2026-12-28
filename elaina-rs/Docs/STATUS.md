@@ -36,7 +36,9 @@ This table is the authoritative list. A plan not listed here is historical.
 
 | Program | Purpose |
 |---|---|
-| [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) | Active Waves 1–3 full-stack Theater audit remediation across Docs, Rust core/runtime/infra, Web frontend/sandbox, and CI/hygiene/Android packaging. |
+| [THEATER_ILLUSTRATED_NOVEL_MODE_PLAN.md](./programs/THEATER_ILLUSTRATED_NOVEL_MODE_PLAN.md) | Pure-frontend Illustrated Novel Reading Mode v1: alternating desktop float-wrapped illustrations, wide banner/spread layouts, 7 theme-adaptive frame styles + auto genre matching, CLS-safe aspect reservation, and 1-click pure-text toggle. |
+| [THEATER_EPISODIC_CONTINUITY_PLAN.md](./programs/THEATER_EPISODIC_CONTINUITY_PLAN.md) | Phase 5.2: character subject/perspective binding & contamination firewall, zero-LLM branch-local episodic event tracking, `@D1` continuity cues, dossier staleness/monotonicity guards, and Inspector provenance. |
+| [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) | Waves 1–3 audit remediation plus Tracks 5–7 (Docs, Rust, Web, CI/Android, sidecar cancel/breaker, Phase 5.1 closure, bubble chime, and image zoom centering). |
 | [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Main product route (Phases 0–6.32 completed & history archived): pure desktop companion + unified StageBeat/voice/visual core + Multimodal VN RP Theater. |
 | [THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md) | Theater performance baseline, IPC lightweighting, story-tree indexing, cross-platform sandbox consolidation, and Codex/Window architecture governance (Steps 1–9 completed; history archived). |
 | [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS macros, regex scripts, branch memory/RAG, Codex UI, and Updates Center (Phases 1–47 history archived). |

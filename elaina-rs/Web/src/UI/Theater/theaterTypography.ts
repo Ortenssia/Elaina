@@ -10,6 +10,10 @@ import type {
   TheaterStatusDisplayPlacement,
   TheaterStatusExtractMode,
 } from "./theaterRichText";
+import type {
+  TheaterIllustrationFrameStyle,
+  TheaterIllustrationLayoutMode,
+} from "./renderers/illustratedNovelStyle";
 
 export type TheaterSemanticRole =
   | "narration"
@@ -76,6 +80,10 @@ export interface TheaterTypographyConfig {
   statusDisplayPlacement: TheaterStatusDisplayPlacement;
   statusExtractMode: TheaterStatusExtractMode;
   showThinkingPanel: boolean;
+  /** Illustrated Novel reading layout mode (`illustrated_novel` | `classic` | `text_only`) */
+  illustrationLayoutMode: TheaterIllustrationLayoutMode;
+  /** Illustrated Novel frame style (`auto` or one of 7 tactile theme frames) */
+  illustrationFrameStyle: TheaterIllustrationFrameStyle;
   /** Render card-provided markdownOnly HTML/CSS/JS widgets inside a strict sandboxed iframe */
   enableCardHtmlWidgets: boolean;
   /** Allow bare mouse-wheel edge overscroll to flip pages (Alt+Wheel always works) */
@@ -212,6 +220,8 @@ export function createDefaultTypographyConfig(): TheaterTypographyConfig {
     statusDisplayPlacement: "smart",
     statusExtractMode: "auto",
     showThinkingPanel: true,
+    illustrationLayoutMode: "illustrated_novel",
+    illustrationFrameStyle: "auto",
     enableCardHtmlWidgets: true,
     wheelPageFlip: false,
     currencyUnit: "CNY",
@@ -318,6 +328,23 @@ export function loadTheaterTypographyConfig(): TheaterTypographyConfig {
         typeof parsed.showThinkingPanel === "boolean"
           ? parsed.showThinkingPanel
           : fallback.showThinkingPanel,
+      illustrationLayoutMode:
+        parsed.illustrationLayoutMode === "illustrated_novel" ||
+        parsed.illustrationLayoutMode === "classic" ||
+        parsed.illustrationLayoutMode === "text_only"
+          ? parsed.illustrationLayoutMode
+          : fallback.illustrationLayoutMode,
+      illustrationFrameStyle:
+        parsed.illustrationFrameStyle === "auto" ||
+        parsed.illustrationFrameStyle === "polaroid" ||
+        parsed.illustrationFrameStyle === "editorial" ||
+        parsed.illustrationFrameStyle === "parchment" ||
+        parsed.illustrationFrameStyle === "ink" ||
+        parsed.illustrationFrameStyle === "dossier" ||
+        parsed.illustrationFrameStyle === "holo" ||
+        parsed.illustrationFrameStyle === "minimal"
+          ? parsed.illustrationFrameStyle
+          : fallback.illustrationFrameStyle,
       enableCardHtmlWidgets:
         typeof parsed.enableCardHtmlWidgets === "boolean"
           ? parsed.enableCardHtmlWidgets

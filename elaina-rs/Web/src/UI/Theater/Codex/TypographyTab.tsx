@@ -24,6 +24,12 @@ import {
 } from "../theaterTypography";
 import { TYPOGRAPHY_PREVIEW_SAMPLE, TYPOGRAPHY_PREVIEW_TERMS } from "./codexHelpers";
 import type { CodexSharedTabProps } from "./codexTypes";
+import {
+  ILLUSTRATION_FRAME_STYLE_OPTIONS,
+  ILLUSTRATION_LAYOUT_MODE_OPTIONS,
+  resolveIllustrationFrameStyle,
+} from "../renderers/illustratedNovelStyle";
+import { useTheaterSessionStore } from "../stores/theaterSessionStore";
 
 export interface TypographyTabProps extends CodexSharedTabProps {
   snapshotInjectTypographyGuide?: boolean;
@@ -75,6 +81,16 @@ export default function TypographyTab({
     ? previewSurfaceOverride === "dark"
     : isDarkCodex;
   const previewTypography = previewIsDark ? darkAdaptedTypography : typography;
+  const activeCard = useTheaterSessionStore((s) => s.activeCard);
+  const resolvedPreviewFrameStyle = useMemo(
+    () =>
+      resolveIllustrationFrameStyle(
+        typography.illustrationFrameStyle,
+        activeCard,
+        previewIsDark,
+      ),
+    [typography.illustrationFrameStyle, activeCard, previewIsDark],
+  );
 
   const darkPresetPreviewDots = useMemo(() => {
     const base = createDefaultTypographyConfig();
@@ -503,6 +519,185 @@ export default function TypographyTab({
                       { value: "USD", label: "$ 美元" },
                     ]}
                   />
+                </div>
+              </div>
+
+              {/* Illustrated Novel Layout & Frame Style Controls */}
+              <div
+                data-testid="typography-illustrated-novel-section"
+                className="space-y-2.5 border-t border-[#E8DAC0] pt-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[#3A2C1D]">
+                    插画小说排版
+                  </span>
+                  <span className="text-[11.5px] text-[#8A7557]">
+                    图文环绕、画框质感与移动端自适应（点击插画底部可单独切换单图排版）
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[12px] text-[#6E5A42]">插画布局</span>
+                  <div className="inline-flex flex-wrap items-center gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]">
+                    {ILLUSTRATION_LAYOUT_MODE_OPTIONS.map((opt) => {
+                      const active = typography.illustrationLayoutMode === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          title={opt.hint}
+                          aria-pressed={active}
+                          data-testid={`illus-layout-mode-${opt.value}`}
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            updateTypography({
+                              ...typography,
+                              illustrationLayoutMode: opt.value,
+                            });
+                          }}
+                          className={`rounded-[6px] px-2.5 py-0.5 transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[#3B2E24] font-medium text-[#FBF5E8]"
+                              : "text-[#6D5B47] hover:text-[#2B231E]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6E5A42]">
+                    <span>画框风格</span>
+                    {typography.illustrationFrameStyle === "auto" && (
+                      <span className="text-[11px] text-[#8E7858]">
+                        当前题材匹配：
+                        {ILLUSTRATION_FRAME_STYLE_OPTIONS.find(
+                          (o) => o.value === resolvedPreviewFrameStyle,
+                        )?.label ?? resolvedPreviewFrameStyle}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ILLUSTRATION_FRAME_STYLE_OPTIONS.map((opt) => {
+                      const active = typography.illustrationFrameStyle === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          title={opt.hint}
+                          aria-pressed={active}
+                          data-testid={`illus-frame-style-${opt.value}`}
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            updateTypography({
+                              ...typography,
+                              illustrationFrameStyle: opt.value,
+                            });
+                          }}
+                          className={`rounded-[7px] border px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer ${
+                            active
+                              ? "border-[#8E3535] bg-[#3B2E24] font-medium text-[#FBF5E8]"
+                              : "border-[#DECBA6] bg-[#FFFDF8] text-[#5B452E] hover:border-[#B8965E]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Mini Preview of Selected Illustration Layout & Frame */}
+                <div
+                  data-testid="illus-style-live-preview"
+                  className="theater-novel-prose-flow rounded-[9px] border p-3 text-[12px] leading-[1.72]"
+                  style={{
+                    backgroundColor: previewIsDark ? "#1B1D22" : "#FBF7EE",
+                    borderColor: previewIsDark ? "rgba(148, 163, 184, 0.26)" : "#E2D2B2",
+                    color: previewTypography.roles.narration.color,
+                  }}
+                >
+                  {typography.illustrationLayoutMode === "text_only" ? (
+                    <div
+                      className={`mb-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                        previewIsDark
+                          ? "border-white/15 bg-white/5 text-[#9CA3AF]"
+                          : "border-[#D9C6A3] bg-[#F5ECD9] text-[#7D6950]"
+                      }`}
+                    >
+                      <span>纯文字阅读已开启 · 舞台正文中所有行内插画将自动隐藏</span>
+                    </div>
+                  ) : (
+                    <figure
+                      className={`theater-novel-illus theater-novel-frame--${resolvedPreviewFrameStyle} ${
+                        previewIsDark ? "is-dark" : ""
+                      }`}
+                      style={{
+                        float:
+                          typography.illustrationLayoutMode === "illustrated_novel"
+                            ? "right"
+                            : "none",
+                        width:
+                          typography.illustrationLayoutMode === "illustrated_novel"
+                            ? "128px"
+                            : "210px",
+                        margin:
+                          typography.illustrationLayoutMode === "illustrated_novel"
+                            ? "0.1rem 0 0.45rem 0.9rem"
+                            : "0 auto 0.65rem",
+                        clear:
+                          typography.illustrationLayoutMode === "classic" ? "both" : undefined,
+                      }}
+                    >
+                      {resolvedPreviewFrameStyle === "dossier" && (
+                        <div className="theater-novel-illus-dossier-bar">
+                          <span>FIG.01</span>
+                          <span>ARCHIVE</span>
+                        </div>
+                      )}
+                      {resolvedPreviewFrameStyle === "holo" && (
+                        <div className="theater-novel-illus-holo-bar">
+                          <span>OPTIC // 01</span>
+                          <span>SYNC</span>
+                        </div>
+                      )}
+                      <div className="theater-novel-illus-frame">
+                        <div
+                          className="theater-novel-illus-media"
+                          style={{
+                            aspectRatio: "4 / 3",
+                            background: previewIsDark
+                              ? "linear-gradient(135deg, #273248 0%, #3F2C43 52%, #1E2430 100%)"
+                              : "linear-gradient(135deg, #E8D5B7 0%, #C9A97E 48%, #7E6249 100%)",
+                          }}
+                        >
+                          <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-[10px] tracking-[0.14em] uppercase opacity-80">
+                            <span
+                              style={{
+                                color: previewIsDark ? "#E5D0A8" : "#FFFDF8",
+                              }}
+                            >
+                              ✦ SCENE 01
+                            </span>
+                          </div>
+                        </div>
+                        {resolvedPreviewFrameStyle === "ink" && (
+                          <span className="theater-novel-illus-ink-seal" aria-hidden="true">
+                            绘
+                          </span>
+                        )}
+                      </div>
+                      <figcaption className="theater-novel-illus-caption">
+                        <span>暮色钟楼下的重逢</span>
+                      </figcaption>
+                    </figure>
+                  )}
+                  <p className="m-0">
+                    黄昏的钟声从石阶尽头缓缓荡开，微风拂过敞开的羊皮书页。插画环绕排版会让行内插图自然嵌入段落侧翼，正文如轻小说插页般流淌其旁；切换至窄屏时将自动平滑退回全宽居中，不产生横向溢出。
+                  </p>
                 </div>
               </div>
             </div>

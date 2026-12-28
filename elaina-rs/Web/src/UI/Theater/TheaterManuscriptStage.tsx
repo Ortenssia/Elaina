@@ -18,7 +18,11 @@ import type { SandboxSessionHydrationCapability } from "../../Sandbox/types";
 import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import { theaterFoley } from "./theaterFoley";
-import type { TheaterTypographyConfig } from "./theaterTypography";
+import {
+  saveTheaterTypographyConfig,
+  type TheaterTypographyConfig,
+} from "./theaterTypography";
+import { theaterReaderStore } from "./stores/theaterReaderStore";
 import {
   extractTheaterNativeSparks,
   type TheaterStatusBlock,
@@ -786,8 +790,18 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                 (p.effectiveRenderPipeline !== "tavern_compat" ||
                   !p.hasPresetManagedThinkingUi);
               const isThinkingOpen = p.thinkingExpanded ?? false;
+              const hasInlineIllustrations =
+                (p.displayedStageTurn?.inlineIllustrations?.length ?? 0) > 0;
+              const isIllustrationTextOnly =
+                p.typography.illustrationLayoutMode === "text_only";
 
-              if (!p.displayedUserPrompt && !showCompactThinkingHeader) return null;
+              if (
+                !p.displayedUserPrompt &&
+                !showCompactThinkingHeader &&
+                !hasInlineIllustrations
+              ) {
+                return null;
+              }
 
               return (
                 <div
@@ -815,6 +829,49 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                       </div>
                     ) : (
                       <span />
+                    )}
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {hasInlineIllustrations && (
+                      <button
+                        type="button"
+                        data-testid="toggle-illustrated-text-only-btn"
+                        aria-pressed={isIllustrationTextOnly}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          theaterFoley.playClick("soft");
+                          const next: TheaterTypographyConfig = {
+                            ...p.typography,
+                            illustrationLayoutMode: isIllustrationTextOnly
+                              ? "illustrated_novel"
+                              : "text_only",
+                          };
+                          saveTheaterTypographyConfig(next);
+                          theaterReaderStore.setTypography(next);
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                          p.isModernTavernSurface
+                            ? p.isDarkResolvedSurface
+                              ? "text-[#D1D5DB] hover:bg-white/10"
+                              : "text-[#374151] hover:bg-black/5"
+                            : "border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[#7A5E36] hover:bg-[#EFE4CE]/75"
+                        }`}
+                        style={
+                          p.isModernTavernSurface
+                            ? {
+                                borderColor: "var(--card-border, rgba(148, 163, 184, 0.30))",
+                                backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.06))",
+                                color: "var(--card-accent-ink, #374151)",
+                              }
+                            : undefined
+                        }
+                        title={
+                          isIllustrationTextOnly
+                            ? "恢复插画小说图文环绕"
+                            : "一键隐藏本页行内插画，切换为纯文字阅读"
+                        }
+                      >
+                        <span>{isIllustrationTextOnly ? "图文" : "纯文字"}</span>
+                      </button>
                     )}
                     {showCompactThinkingHeader && (
                       <button
@@ -849,6 +906,7 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                         </span>
                       </button>
                     )}
+                    </div>
                   </div>
                   {showCompactThinkingHeader && (
                     <div

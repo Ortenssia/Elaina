@@ -16,6 +16,12 @@ import {
   type TheaterStatusBlock,
 } from "../theaterRichText";
 import { TheaterInlineIllustrationCard } from "./TheaterInlineIllustrationCard";
+import {
+  resolveIllustrationLayout,
+  type TheaterConcreteIllustrationFrameStyle,
+  type TheaterIllustrationLayoutMode,
+  type TheaterIllustrationLayoutOverride,
+} from "./illustratedNovelStyle";
 import { TheaterStatusCard } from "./theaterRenderPrimitives";
 
 // ── 1. TheaterEmptyOpeningGuard ─────────────────────────────────────────────────────────────
@@ -494,39 +500,81 @@ export interface TheaterParagraphInlineMediaProps {
   illustrations?: TheaterInlineIllustration[] | null;
   isModernSurface: boolean;
   isDarkSurface: boolean;
+  layoutMode?: TheaterIllustrationLayoutMode;
+  frameStyle?: TheaterConcreteIllustrationFrameStyle;
+  layoutOverrides?: Record<string, TheaterIllustrationLayoutOverride>;
+  figureIndexById?: ReadonlyMap<string, number>;
+  /**
+   * Filter which resolved layouts this invocation emits so renderers can place
+   * floated illustrations before their anchor paragraph and banner/spread blocks after it.
+   */
+  filterMode?: "all" | "floats" | "blocks";
   busyId?: string | null;
   onOpenOverlay?: (path: string) => void;
   onRender?: (illustrationId: string, force?: boolean) => void;
   onDelete?: (illustrationId: string) => void;
+  onChangeLayout?: (illustrationId: string, next: TheaterIllustrationLayoutOverride) => void;
   /** Optional wrapper container className (e.g. `"space-y-2"` or `"tavern-prose-column space-y-2"`). */
   wrapperClassName?: string;
 }
 
 /**
- * Shared inline-CG illustration renderer used after individual paragraphs and for
+ * Shared inline-CG illustration renderer used around individual paragraphs and for
  * unmatched trailing illustrations in both Grimoire and TavernCompat renderers.
  */
 export const TheaterParagraphInlineMedia: React.FC<TheaterParagraphInlineMediaProps> = ({
   illustrations,
   isModernSurface,
   isDarkSurface,
+  layoutMode = "illustrated_novel",
+  frameStyle = "parchment",
+  layoutOverrides,
+  figureIndexById,
+  filterMode = "all",
   busyId = null,
   onOpenOverlay,
   onRender,
   onDelete,
+  onChangeLayout,
   wrapperClassName,
 }) => {
-  if (!illustrations || illustrations.length === 0) return null;
-  const items = illustrations.map((ill) => (
+  if (!illustrations || illustrations.length === 0 || layoutMode === "text_only") return null;
+
+  const entries = illustrations
+    .map((ill, idx) => {
+      const figureIndex = figureIndexById?.get(ill.id) ?? idx;
+      const layout = resolveIllustrationLayout(
+        ill,
+        figureIndex,
+        layoutMode,
+        layoutOverrides?.[ill.id],
+      );
+      return { ill, figureIndex, layout };
+    })
+    .filter(({ layout }) => {
+      if (layout === "hidden") return false;
+      if (filterMode === "floats") return layout === "float-left" || layout === "float-right";
+      if (filterMode === "blocks") return layout === "banner" || layout === "spread";
+      return true;
+    });
+
+  if (entries.length === 0) return null;
+
+  const items = entries.map(({ ill, figureIndex, layout }) => (
     <TheaterInlineIllustrationCard
       key={ill.id}
       item={ill}
       isModernSurface={isModernSurface}
       isDarkSurface={isDarkSurface}
+      layout={layout}
+      frameStyle={frameStyle}
+      figureIndex={figureIndex}
+      allowLayoutControls={layoutMode === "illustrated_novel"}
       busy={busyId === ill.id || busyId === "*"}
       onOpenOverlay={onOpenOverlay}
       onRender={onRender}
       onDelete={onDelete}
+      onChangeLayout={onChangeLayout ? (next) => onChangeLayout(ill.id, next) : undefined}
     />
   ));
   if (wrapperClassName) {

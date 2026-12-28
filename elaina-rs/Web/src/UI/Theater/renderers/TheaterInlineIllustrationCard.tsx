@@ -1,7 +1,16 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { TheaterInlineIllustration } from "../../../Service/theaterApi";
+import { dispatchOpenTheaterLightbox } from "../cardGallery";
 import { theaterFoley } from "../theaterFoley";
+import {
+  ILLUSTRATION_LAYOUT_OVERRIDE_OPTIONS,
+  parseIllustrationAspectRatio,
+  setIllustrationLayoutOverride,
+  type TheaterConcreteIllustrationFrameStyle,
+  type TheaterIllustrationLayoutOverride,
+  type TheaterResolvedIllustrationLayout,
+} from "./illustratedNovelStyle";
 
 function normalizeForAnchorMatch(text: string): string {
   return text
@@ -121,6 +130,11 @@ export interface TheaterInlineIllustrationCardProps {
   isModernSurface?: boolean;
   isDarkSurface?: boolean;
   busy?: boolean;
+  layout?: TheaterResolvedIllustrationLayout;
+  frameStyle?: TheaterConcreteIllustrationFrameStyle;
+  figureIndex?: number;
+  allowLayoutControls?: boolean;
+  onChangeLayout?: (next: TheaterIllustrationLayoutOverride) => void;
   onOpenOverlay?: (path: string) => void;
   onRender?: (illustrationId: string, force?: boolean) => void;
   onDelete?: (illustrationId: string) => void;
@@ -131,11 +145,23 @@ export const TheaterInlineIllustrationCard: React.FC<TheaterInlineIllustrationCa
   isModernSurface = false,
   isDarkSurface = false,
   busy = false,
+  layout = "banner",
+  frameStyle = "parchment",
+  figureIndex = 0,
+  allowLayoutControls = true,
+  onChangeLayout,
   onOpenOverlay,
   onRender,
   onDelete,
 }) => {
   const [promptExpanded, setPromptExpanded] = useState(false);
+  const [imageLoaded, setImageLoaded] = useState(false);
+
+  useEffect(() => {
+    setImageLoaded(false);
+  }, [item.imagePath]);
+
+  if (layout === "hidden") return null;
 
   const shellCls = isModernSurface
     ? isDarkSurface
@@ -148,48 +174,142 @@ export const TheaterInlineIllustrationCard: React.FC<TheaterInlineIllustrationCa
       : "text-[#6B7280]"
     : "text-[#826C4F]";
 
+  const figCode = `FIG.${String(figureIndex + 1).padStart(2, "0")}`;
+  const aspectSpec = parseIllustrationAspectRatio(item.size);
+  const isFloat = layout === "float-left" || layout === "float-right";
+
   if (item.imagePath && item.status === "ready") {
+    const resolvedSrc = convertFileSrc(item.imagePath);
+    const handleOpenLightbox = () => {
+      theaterFoley.playClick("brass");
+      if (item.imagePath) {
+        if (onOpenOverlay) {
+          onOpenOverlay(item.imagePath);
+        } else {
+          dispatchOpenTheaterLightbox({
+            src: resolvedSrc,
+            rawUrl: item.imagePath,
+            title: item.title || "段落剧情插画",
+          });
+        }
+      }
+    };
+
+    const handlePickLayout = (next: TheaterIllustrationLayoutOverride) => {
+      theaterFoley.playClick("soft");
+      if (onChangeLayout) {
+        onChangeLayout(next);
+      } else {
+        setIllustrationLayoutOverride(item.id, next);
+      }
+    };
+
     return (
       <figure
+        data-testid="theater-inline-illustration-card"
+        data-illus-layout={layout}
+        data-illus-frame={frameStyle}
         onClick={(e) => e.stopPropagation()}
-        className={`my-3 rounded-[11px] border p-2 shadow-[0_4px_14px_rgba(0,0,0,0.08)] ${shellCls}`}
+        className={`theater-novel-illus theater-novel-illus--${layout} theater-novel-frame--${frameStyle} ${
+          isDarkSurface ? "is-dark" : ""
+        } ${isModernSurface ? "is-modern" : ""}`}
       >
+        {frameStyle === "dossier" && (
+          <div className="theater-novel-dossier-bar" aria-hidden="true">
+            <span className="font-mono tracking-[0.08em]">{figCode}</span>
+            <span>ARCHIVE · PLATE</span>
+          </div>
+        )}
+        {frameStyle === "holo" && (
+          <div className="theater-novel-holo-bar" aria-hidden="true">
+            <span>VISUAL // {figCode}</span>
+            <span>{item.size || "FRAME"}</span>
+          </div>
+        )}
         <button
           type="button"
-          onClick={() => {
-            theaterFoley.playClick("brass");
-            if (item.imagePath) onOpenOverlay?.(item.imagePath);
-          }}
+          onClick={handleOpenLightbox}
           title="点击全屏赏阅内嵌插画"
-          className="group relative block w-full overflow-hidden rounded-[7px] bg-black/5 cursor-zoom-in"
+          className="theater-novel-illus-media group relative block w-full overflow-hidden cursor-zoom-in"
+          style={{
+            aspectRatio: isFloat ? aspectSpec.ratio : undefined,
+            ...(layout === "banner" || layout === "spread"
+              ? { aspectRatio: aspectSpec.ratio }
+              : {}),
+          }}
         >
+          {!imageLoaded && (
+            <span
+              aria-hidden="true"
+              className="theater-novel-illus-skeleton absolute inset-0 block"
+            />
+          )}
           <img
-            src={convertFileSrc(item.imagePath)}
+            src={resolvedSrc}
             alt={item.title || "段落剧情插画"}
-            className="mx-auto max-h-[420px] w-auto max-w-full rounded-[6px] object-contain transition-transform duration-300 group-hover:scale-[1.01]"
+            onLoad={() => setImageLoaded(true)}
+            onError={() => setImageLoaded(true)}
+            className={`theater-novel-illus-img h-full w-full object-cover transition-all duration-300 group-hover:scale-[1.015] ${
+              imageLoaded ? "opacity-100" : "opacity-0"
+            }`}
           />
-          <span className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
+          <span className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/62 px-2 py-0.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
             点击全屏
           </span>
         </button>
-        <figcaption className={`mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10.5px] ${mutedCls}`}>
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate font-medium">
-              ✦ {item.title || "段落插画"}
-            </span>
-            {item.size && (
-              <span className="rounded border border-current/20 px-1 py-0.2 font-mono text-[9.5px] opacity-80">
-                {item.size}
+        <figcaption className={`theater-novel-illus-caption ${mutedCls}`}>
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {frameStyle === "ink" && (
+                <span className="theater-novel-ink-seal" aria-hidden="true">
+                  印
+                </span>
+              )}
+              <span className="truncate font-medium">
+                {frameStyle === "polaroid" ? "" : "✦ "}
+                {item.title || "段落插画"}
               </span>
+              {item.size && frameStyle !== "polaroid" && frameStyle !== "holo" && (
+                <span className="shrink-0 rounded border border-current/20 px-1 py-0.2 font-mono text-[9.5px] opacity-75">
+                  {item.size}
+                </span>
+              )}
+            </div>
+            {allowLayoutControls && (
+              <div
+                role="group"
+                aria-label="插画版式切换"
+                className="theater-novel-layout-strip flex shrink-0 items-center gap-0.5"
+              >
+                {ILLUSTRATION_LAYOUT_OVERRIDE_OPTIONS.map((opt) => {
+                  const active = layout === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handlePickLayout(opt.value)}
+                      title={`切换为${opt.label}排布`}
+                      className={`rounded px-1 py-0.5 text-[9.5px] leading-none transition-colors cursor-pointer ${
+                        active
+                          ? "bg-current/15 font-semibold opacity-100"
+                          : "opacity-60 hover:opacity-100"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="mt-1 flex flex-wrap items-center justify-end gap-2.5 text-[10px] opacity-85">
             <button
               type="button"
               onClick={() => setPromptExpanded((v) => !v)}
               className="hover:underline cursor-pointer"
             >
-              {promptExpanded ? "收起提示词" : "查看提示词"}
+              {promptExpanded ? "收起提示词" : "提示词"}
             </button>
             {onRender && (
               <button

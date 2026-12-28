@@ -11,6 +11,11 @@ import type {
 import type { SandboxSessionHydrationCapability } from "../../../Sandbox/types";
 import { matchInlineIllustrationsToParagraphs } from "./TheaterInlineIllustrationCard";
 import {
+  resolveIllustrationFrameStyle,
+  useIllustrationLayoutOverrides,
+} from "./illustratedNovelStyle";
+import { useTheaterSessionStore } from "../stores/theaterSessionStore";
+import {
   TheaterEmptyOpeningGuard,
   TheaterParagraphInlineMedia,
   TheaterStatusDossierFooter,
@@ -327,6 +332,15 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   const hydratedFragmentsCacheRef = useRef<Map<string, string>>(new Map());
   const hydrationUnchangedRetriesRef = useRef<Set<string>>(new Set());
   const [hydratedRenderTick, setHydratedRenderTick] = useState<number>(0);
+  const activeCard = useTheaterSessionStore((s) => s.activeCard);
+  const layoutOverrides = useIllustrationLayoutOverrides();
+  const figureIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    (inlineIllustrations ?? []).forEach((ill, idx) => {
+      map.set(ill.id, idx);
+    });
+    return map;
+  }, [inlineIllustrations]);
 
   useEffect(() => {
     setActiveJsWidgetIds([]);
@@ -1169,8 +1183,29 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                     const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
                     const attachedIllustrations = inlineIllustrationMatch.byParagraph.get(globalParaIdx);
                     const hasReadableText = para.replace(/\[cg:[^\]\r\n]+\]/gi, "").trim().length > 0;
+                    const illustrationLayoutMode =
+                      effectiveTavernTypography.illustrationLayoutMode ?? "illustrated_novel";
+                    const illustrationFrameStyle = resolveIllustrationFrameStyle(
+                      effectiveTavernTypography.illustrationFrameStyle,
+                      activeCard,
+                      isDarkStage,
+                    );
                     return (
                       <React.Fragment key={`tavern-prose-${turnId}-${bIdx}-${gIdx}-p-${pIdx}`}>
+                        <TheaterParagraphInlineMedia
+                          illustrations={attachedIllustrations}
+                          isModernSurface={isModernSurface}
+                          isDarkSurface={isDarkStage}
+                          layoutMode={illustrationLayoutMode}
+                          frameStyle={illustrationFrameStyle}
+                          layoutOverrides={layoutOverrides}
+                          figureIndexById={figureIndexById}
+                          filterMode="floats"
+                          busyId={inlineCgBusyId}
+                          onOpenOverlay={onOpenCgOverlay}
+                          onRender={onRenderInlineIllustration}
+                          onDelete={onDeleteInlineIllustration}
+                        />
                         <div
                           data-reader-para={globalParaIdx}
                           className={`group/para theater-reader-para ${
@@ -1217,6 +1252,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                           illustrations={attachedIllustrations}
                           isModernSurface={isModernSurface}
                           isDarkSurface={isDarkStage}
+                          layoutMode={illustrationLayoutMode}
+                          frameStyle={illustrationFrameStyle}
+                          layoutOverrides={layoutOverrides}
+                          figureIndexById={figureIndexById}
+                          filterMode="blocks"
                           busyId={inlineCgBusyId}
                           onOpenOverlay={onOpenCgOverlay}
                           onRender={onRenderInlineIllustration}
@@ -1236,11 +1276,19 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         illustrations={inlineIllustrationMatch.unmatched}
         isModernSurface={isModernSurface}
         isDarkSurface={isDarkStage}
+        layoutMode={effectiveTavernTypography.illustrationLayoutMode ?? "illustrated_novel"}
+        frameStyle={resolveIllustrationFrameStyle(
+          effectiveTavernTypography.illustrationFrameStyle,
+          activeCard,
+          isDarkStage,
+        )}
+        layoutOverrides={layoutOverrides}
+        figureIndexById={figureIndexById}
         busyId={inlineCgBusyId}
         onOpenOverlay={onOpenCgOverlay}
         onRender={onRenderInlineIllustration}
         onDelete={onDeleteInlineIllustration}
-        wrapperClassName="tavern-prose-column space-y-2"
+        wrapperClassName="tavern-prose-column tavern-prose-flow space-y-2"
       />
 
       {/* Centered Wide Inspection Modal for Any Inline Light-Frontend Widget */}

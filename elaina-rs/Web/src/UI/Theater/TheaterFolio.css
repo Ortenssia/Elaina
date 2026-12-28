@@ -3411,3 +3411,359 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   mix-blend-mode: screen;
   opacity: 0.72;
 }
+
+/* ============================================================================
+ * Illustrated Novel Reading Mode v1
+ * Alternating CSS float-wrapped narrative illustrations + 7 tactile genre frames
+ * ============================================================================ */
+
+.theater-novel-prose-flow,
+.tavern-prose-flow {
+  display: flow-root;
+}
+
+.theater-novel-illus {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 100%;
+  transition: transform 0.24s ease, box-shadow 0.24s ease;
+}
+
+.theater-novel-illus--float-left {
+  float: left;
+  width: clamp(190px, 40%, 330px);
+  margin: 0.25rem 1.25rem 0.9rem 0;
+}
+
+.theater-novel-illus--float-right {
+  float: right;
+  width: clamp(190px, 40%, 330px);
+  margin: 0.25rem 0 0.9rem 1.25rem;
+}
+
+.theater-novel-illus--banner {
+  clear: both;
+  width: 100%;
+  max-width: 680px;
+  margin: 0.95rem auto;
+}
+
+.theater-novel-illus--spread {
+  clear: both;
+  width: 100%;
+  margin: 1.05rem 0;
+}
+
+.theater-novel-illus--banner .theater-novel-illus-media,
+.theater-novel-illus--spread .theater-novel-illus-media {
+  max-height: 440px;
+}
+
+.theater-novel-illus--float-left .theater-novel-illus-media,
+.theater-novel-illus--float-right .theater-novel-illus-media {
+  max-height: 420px;
+}
+
+.theater-novel-illus-media {
+  border-radius: 6px;
+  background: rgba(120, 98, 72, 0.08);
+}
+
+.theater-novel-illus.is-dark .theater-novel-illus-media {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.theater-novel-illus-skeleton {
+  background: linear-gradient(
+    110deg,
+    rgba(197, 162, 101, 0.08) 25%,
+    rgba(197, 162, 101, 0.18) 50%,
+    rgba(197, 162, 101, 0.08) 75%
+  );
+  background-size: 200% 100%;
+  animation: theaterIllusShimmer 1.6s ease-in-out infinite;
+}
+
+.theater-novel-illus.is-dark .theater-novel-illus-skeleton {
+  background: linear-gradient(
+    110deg,
+    rgba(148, 163, 184, 0.08) 25%,
+    rgba(148, 163, 184, 0.18) 50%,
+    rgba(148, 163, 184, 0.08) 75%
+  );
+  background-size: 200% 100%;
+}
+
+@keyframes theaterIllusShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.theater-novel-illus-caption {
+  margin-top: 0.45rem;
+  padding: 0 0.2rem;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.theater-novel-layout-strip {
+  opacity: 0.72;
+  transition: opacity 0.18s ease;
+}
+
+.theater-novel-illus:hover .theater-novel-layout-strip {
+  opacity: 1;
+}
+
+/* Frame 1: Polaroid (Campus / Slice-of-life) */
+.theater-novel-frame--polaroid {
+  background: #fdfbf6;
+  border: 1px solid rgba(185, 168, 140, 0.55);
+  border-radius: 4px;
+  padding: 9px 9px 14px;
+  box-shadow: 0 8px 22px rgba(48, 36, 22, 0.15), 0 1px 3px rgba(48, 36, 22, 0.08);
+  color: #4f4030;
+}
+
+.theater-novel-frame--polaroid::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 58px;
+  height: 16px;
+  transform: translateX(-50%) rotate(-1.5deg);
+  background: rgba(235, 220, 184, 0.68);
+  border: 1px solid rgba(197, 168, 118, 0.32);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.theater-novel-frame--polaroid.theater-novel-illus--float-left {
+  transform: rotate(-1.1deg);
+}
+
+.theater-novel-frame--polaroid.theater-novel-illus--float-right {
+  transform: rotate(1.1deg);
+}
+
+.theater-novel-frame--polaroid:hover {
+  transform: rotate(0deg);
+}
+
+.theater-novel-frame--polaroid .theater-novel-illus-media {
+  border-radius: 2px;
+}
+
+.theater-novel-frame--polaroid .theater-novel-illus-caption {
+  font-style: italic;
+  margin-top: 0.55rem;
+}
+
+.theater-novel-frame--polaroid.is-dark {
+  background: #25272f;
+  border-color: rgba(226, 212, 186, 0.24);
+  color: #e5dfd3;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+.theater-novel-frame--polaroid.is-dark::before {
+  background: rgba(226, 194, 135, 0.34);
+  border-color: rgba(226, 194, 135, 0.24);
+}
+
+/* Frame 2: Editorial (Modern / Urban Magazine Photography) */
+.theater-novel-frame--editorial {
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.1);
+  color: #374151;
+}
+
+.theater-novel-frame--editorial .theater-novel-illus-media {
+  border-radius: 6px;
+}
+
+.theater-novel-frame--editorial.is-dark {
+  background: #1e212a;
+  border-color: rgba(148, 163, 184, 0.2);
+  color: #d1d5db;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+}
+
+/* Frame 3: Parchment (Fantasy / Antique Brass Double Hairline) */
+.theater-novel-frame--parchment {
+  background: #faf3e3;
+  border: 1px solid rgba(197, 162, 101, 0.72);
+  border-radius: 9px;
+  padding: 8px;
+  box-shadow:
+    inset 0 0 0 3px #faf3e3,
+    inset 0 0 0 4px rgba(197, 162, 101, 0.38),
+    0 8px 20px rgba(58, 42, 22, 0.12);
+  color: #523e29;
+}
+
+.theater-novel-frame--parchment.is-dark {
+  background: #201e1c;
+  border-color: rgba(212, 178, 114, 0.45);
+  box-shadow:
+    inset 0 0 0 3px #201e1c,
+    inset 0 0 0 4px rgba(212, 178, 114, 0.24),
+    0 10px 28px rgba(0, 0, 0, 0.44);
+  color: #ddd4c3;
+}
+
+/* Frame 4: Ink (Xianxia / Rice-Paper Wash & Subtle Vermilion Seal) */
+.theater-novel-frame--ink {
+  background: linear-gradient(180deg, #faf7ef 0%, #f3ede0 100%);
+  border: 1px solid rgba(72, 62, 52, 0.28);
+  border-radius: 3px;
+  padding: 8px;
+  box-shadow: 0 6px 18px rgba(34, 28, 22, 0.1);
+  color: #3a3129;
+}
+
+.theater-novel-frame--ink .theater-novel-illus-media {
+  border-radius: 2px;
+}
+
+.theater-novel-ink-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 2px;
+  border: 1px solid #9e3b49;
+  color: #9e3b49;
+  font-family: var(--font-serif);
+  font-size: 9px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.theater-novel-frame--ink.is-dark {
+  background: linear-gradient(180deg, #212226 0%, #191a1f 100%);
+  border-color: rgba(212, 206, 194, 0.22);
+  color: #dad4c8;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.theater-novel-frame--ink.is-dark .theater-novel-ink-seal {
+  border-color: #d66876;
+  color: #f08e99;
+}
+
+/* Frame 5: Dossier (Mystery / Casefile Plate + Index Code) */
+.theater-novel-frame--dossier {
+  background: #f1ece1;
+  border: 1px solid rgba(112, 99, 80, 0.42);
+  border-radius: 4px;
+  padding: 7px 8px 8px;
+  box-shadow: 0 6px 18px rgba(38, 32, 24, 0.12);
+  color: #42392f;
+}
+
+.theater-novel-dossier-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed rgba(112, 99, 80, 0.38);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: #6d5f4c;
+}
+
+.theater-novel-frame--dossier .theater-novel-illus-media {
+  border-radius: 2px;
+}
+
+.theater-novel-frame--dossier.is-dark {
+  background: #21201e;
+  border-color: rgba(168, 154, 130, 0.28);
+  color: #d6cfc2;
+}
+
+.theater-novel-frame--dossier.is-dark .theater-novel-dossier-bar {
+  border-bottom-color: rgba(168, 154, 130, 0.28);
+  color: #a89a82;
+}
+
+/* Frame 6: Holo (Sci-Fi / Hairline Cyan Frame + Minimal Telemetry Tag) */
+.theater-novel-frame--holo {
+  background: rgba(14, 23, 34, 0.06);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 6px;
+  padding: 7px;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.12), 0 8px 22px rgba(15, 23, 42, 0.12);
+  color: #1e3a4c;
+}
+
+.theater-novel-holo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: #0e7490;
+}
+
+.theater-novel-frame--holo .theater-novel-illus-media {
+  border-radius: 4px;
+}
+
+.theater-novel-frame--holo.is-dark {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.12);
+}
+
+.theater-novel-frame--holo.is-dark .theater-novel-holo-bar {
+  color: #67e8f9;
+}
+
+/* Frame 7: Minimal (Borderless / Restrained) */
+.theater-novel-frame--minimal {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+}
+
+.theater-novel-frame--minimal .theater-novel-illus-media {
+  border-radius: 9px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+}
+
+.theater-novel-frame--minimal .theater-novel-illus-caption {
+  opacity: 0.78;
+  transition: opacity 0.2s ease;
+}
+
+.theater-novel-frame--minimal:hover .theater-novel-illus-caption {
+  opacity: 1;
+}
+
+/* Mobile / narrow viewport fallback: zero horizontal overflow on 390x844 */
+@media (max-width: 639px) {
+  .theater-novel-illus--float-left,
+  .theater-novel-illus--float-right,
+  .theater-novel-illus--banner,
+  .theater-novel-illus--spread {
+    float: none !important;
+    clear: both;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0.75rem 0 !important;
+    transform: none !important;
+  }
+}
