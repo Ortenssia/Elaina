@@ -259,6 +259,116 @@ let activeProxyConfig: SandboxProxyConfig = {
   vendorBasePath: "/vendor",
 };
 
+let savedNativeSetAttribute: typeof Element.prototype.setAttribute | null = null;
+let savedNativeRemoveAttribute: typeof Element.prototype.removeAttribute | null = null;
+let savedNativeInnerHtmlGet: (() => string) | null = null;
+let savedNativeInnerHtmlSet: ((value: string) => void) | null = null;
+
+function shouldSkipHtmlMediaRewriteTarget(el: Element): boolean {
+  const tag = el.tagName ? el.tagName.toUpperCase() : "";
+  if (
+    tag === "SCRIPT" ||
+    tag === "STYLE" ||
+    tag === "TEXTAREA" ||
+    tag === "TITLE" ||
+    tag === "TEMPLATE"
+  ) {
+    return true;
+  }
+  if (typeof SVGElement !== "undefined" && el instanceof SVGElement) {
+    return true;
+  }
+  if (el.namespaceURI && el.namespaceURI !== "http://www.w3.org/1999/xhtml") {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Synchronously rewrites external `<img src>` and inline `style="...url(...)..."` inside an HTML
+ * fragment string using an inert `<template>` (zero network fetches, zero script execution,
+ * HTML5-spec safe against `<script>`/`<style>`/`<textarea>`/JSON corruption).
+ */
+export function rewriteHtmlStringMediaUrls(
+  html: string,
+  config: SandboxProxyConfig,
+  baseUrl?: string,
+): string {
+  if (
+    !config.proxyAvailable ||
+    typeof html !== "string" ||
+    !html ||
+    !html.includes("<") ||
+    (!/<img\b/i.test(html) && !html.includes("url(")) ||
+    typeof document === "undefined"
+  ) {
+    return html;
+  }
+  try {
+    const tpl = document.createElement("template");
+    if (savedNativeInnerHtmlSet) {
+      savedNativeInnerHtmlSet.call(tpl, html);
+    } else {
+      tpl.innerHTML = html;
+    }
+    let changed = false;
+    const setAttr = (el: Element, name: string, val: string) => {
+      if (savedNativeSetAttribute) {
+        savedNativeSetAttribute.call(el, name, val);
+      } else {
+        el.setAttribute(name, val);
+      }
+    };
+    const removeAttr = (el: Element, name: string) => {
+      if (savedNativeRemoveAttribute) {
+        savedNativeRemoveAttribute.call(el, name);
+      } else {
+        el.removeAttribute(name);
+      }
+    };
+
+    const imgs = tpl.content.querySelectorAll("img");
+    for (let i = 0; i < imgs.length; i += 1) {
+      const img = imgs[i];
+      const rawSrc = img.getAttribute("src");
+      if (!rawSrc) continue;
+      const rewritten = rewriteSandboxResourceUrl(rawSrc, config, baseUrl);
+      if (
+        rewritten.url &&
+        rewritten.url !== rawSrc &&
+        (rewritten.proxied || rewritten.localGallery)
+      ) {
+        setAttr(img, "src", rewritten.url);
+        setAttr(img, "referrerpolicy", "no-referrer");
+        setAttr(img, "data-elaina-rewritten-src", rewritten.url);
+        if (img.getAttribute("loading")?.toLowerCase() === "lazy") {
+          removeAttr(img, "loading");
+        }
+        changed = true;
+      }
+    }
+
+    if (html.includes("url(")) {
+      const styled = tpl.content.querySelectorAll("[style]");
+      for (let i = 0; i < styled.length; i += 1) {
+        const el = styled[i];
+        const rawStyle = el.getAttribute("style");
+        if (!rawStyle || !rawStyle.includes("url(")) continue;
+        const nextStyle = rewriteCssUrls(rawStyle, config, baseUrl);
+        if (nextStyle !== rawStyle) {
+          setAttr(el, "style", nextStyle);
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) return html;
+    return savedNativeInnerHtmlGet ? savedNativeInnerHtmlGet.call(tpl) : tpl.innerHTML;
+  } catch {
+    return html;
+  }
+}
+
 export function configureSandboxProxyRouter(config: SandboxProxyConfig): void {
   activeProxyConfig = { ...config };
   if (typeof window !== "undefined") {
@@ -322,4 +432,144 @@ export function configureSandboxProxyRouter(config: SandboxProxyConfig): void {
       nativeOpen.call(this, method, finalUrl, async ?? true, username ?? null, password ?? null);
     }
   };
+
+  // Intercept synchronous DOM media creation paths so card scripts writing `innerHTML`,
+  // `insertAdjacentHTML`, `img.src`, or `setAttribute("src"|"style")` route through `/proxy`
+  // or `/gallery` BEFORE the browser initiates any unproxied direct network fetch.
+  if (typeof Element !== "undefined") {
+    const nativeSetAttribute = Element.prototype.setAttribute;
+    const nativeRemoveAttribute = Element.prototype.removeAttribute;
+    savedNativeSetAttribute = nativeSetAttribute;
+    savedNativeRemoveAttribute = nativeRemoveAttribute;
+
+    Element.prototype.setAttribute = function patchedSetAttribute(
+      this: Element,
+      name: string,
+      value: string,
+    ): void {
+      if (activeProxyConfig.proxyAvailable && typeof name === "string") {
+        const lower = name.toLowerCase();
+        if (
+          lower === "src" &&
+          ((typeof HTMLImageElement !== "undefined" && this instanceof HTMLImageElement) ||
+            (typeof HTMLSourceElement !== "undefined" && this instanceof HTMLSourceElement) ||
+            (typeof HTMLAudioElement !== "undefined" && this instanceof HTMLAudioElement) ||
+            (typeof HTMLVideoElement !== "undefined" && this instanceof HTMLVideoElement))
+        ) {
+          const rawVal = String(value ?? "");
+          if (rawVal.trim()) {
+            const rewritten = rewriteSandboxResourceUrl(rawVal, activeProxyConfig);
+            if (
+              rewritten.url &&
+              rewritten.url !== rawVal &&
+              (rewritten.proxied || rewritten.localGallery)
+            ) {
+              if (typeof HTMLImageElement !== "undefined" && this instanceof HTMLImageElement) {
+                this.referrerPolicy = "no-referrer";
+                this.dataset.elainaRewrittenSrc = rewritten.url;
+                if (this.getAttribute("loading")?.toLowerCase() === "lazy") {
+                  nativeRemoveAttribute.call(this, "loading");
+                  this.loading = "eager";
+                }
+              }
+              nativeSetAttribute.call(this, name, rewritten.url);
+              return;
+            }
+          }
+        } else if (lower === "style" && typeof value === "string" && value.includes("url(")) {
+          const rewrittenStyle = rewriteCssUrls(value, activeProxyConfig);
+          if (rewrittenStyle !== value) {
+            nativeSetAttribute.call(this, name, rewrittenStyle);
+            return;
+          }
+        }
+      }
+      nativeSetAttribute.call(this, name, value);
+    };
+
+    if (typeof HTMLImageElement !== "undefined") {
+      const imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+      if (imgSrcDesc?.set && imgSrcDesc.configurable !== false) {
+        const nativeImgSrcSet = imgSrcDesc.set;
+        Object.defineProperty(HTMLImageElement.prototype, "src", {
+          configurable: true,
+          enumerable: imgSrcDesc.enumerable ?? true,
+          get: imgSrcDesc.get,
+          set(this: HTMLImageElement, value: string) {
+            if (activeProxyConfig.proxyAvailable && typeof value === "string" && value.trim()) {
+              const rewritten = rewriteSandboxResourceUrl(value, activeProxyConfig);
+              if (
+                rewritten.url &&
+                rewritten.url !== value &&
+                (rewritten.proxied || rewritten.localGallery)
+              ) {
+                this.referrerPolicy = "no-referrer";
+                this.dataset.elainaRewrittenSrc = rewritten.url;
+                if (this.getAttribute("loading")?.toLowerCase() === "lazy") {
+                  nativeRemoveAttribute.call(this, "loading");
+                  this.loading = "eager";
+                }
+                nativeImgSrcSet.call(this, rewritten.url);
+                return;
+              }
+            }
+            nativeImgSrcSet.call(this, value);
+          },
+        });
+      }
+    }
+
+    const innerHtmlOwner = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")
+      ? Element.prototype
+      : typeof HTMLElement !== "undefined"
+        ? HTMLElement.prototype
+        : Element.prototype;
+    const innerHtmlDesc = Object.getOwnPropertyDescriptor(innerHtmlOwner, "innerHTML");
+    if (innerHtmlDesc?.get && innerHtmlDesc?.set && innerHtmlDesc.configurable !== false) {
+      const nativeInnerHtmlGet = innerHtmlDesc.get;
+      const nativeInnerHtmlSet = innerHtmlDesc.set;
+      savedNativeInnerHtmlGet = nativeInnerHtmlGet;
+      savedNativeInnerHtmlSet = nativeInnerHtmlSet;
+      Object.defineProperty(innerHtmlOwner, "innerHTML", {
+        configurable: true,
+        enumerable: innerHtmlDesc.enumerable ?? true,
+        get: nativeInnerHtmlGet,
+        set(this: Element, value: string) {
+          if (
+            activeProxyConfig.proxyAvailable &&
+            typeof value === "string" &&
+            !shouldSkipHtmlMediaRewriteTarget(this)
+          ) {
+            const next = rewriteHtmlStringMediaUrls(value, activeProxyConfig);
+            nativeInnerHtmlSet.call(this, next);
+            return;
+          }
+          nativeInnerHtmlSet.call(this, value);
+        },
+      });
+    }
+
+    const nativeInsertAdjacentHTML = Element.prototype.insertAdjacentHTML;
+    if (typeof nativeInsertAdjacentHTML === "function") {
+      Element.prototype.insertAdjacentHTML = function patchedInsertAdjacentHTML(
+        this: Element,
+        position: InsertPosition,
+        text: string,
+      ): void {
+        if (activeProxyConfig.proxyAvailable && typeof text === "string") {
+          const posLower = String(position || "").toLowerCase();
+          const containerTarget =
+            posLower === "beforebegin" || posLower === "afterend"
+              ? (this.parentElement ?? this)
+              : this;
+          if (!shouldSkipHtmlMediaRewriteTarget(containerTarget)) {
+            const next = rewriteHtmlStringMediaUrls(text, activeProxyConfig);
+            nativeInsertAdjacentHTML.call(this, position, next);
+            return;
+          }
+        }
+        nativeInsertAdjacentHTML.call(this, position, text);
+      };
+    }
+  }
 }

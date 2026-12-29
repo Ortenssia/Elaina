@@ -5602,6 +5602,110 @@ try {
     );
   }
 
+  // 63. Track 12: Sandbox Synchronous Dynamic Image Proxy & Disk Cache Enforcement
+  {
+    const proxyRouterPath63 = join(webRoot, "src", "Sandbox", "proxyRouter.ts");
+    const proxyRouterSrc63 = readFileSync(proxyRouterPath63, "utf8");
+    const hostSrc63 = readFileSync(join(webRoot, "src", "Sandbox", "host.ts"), "utf8");
+
+    // 63.1 Synchronous interceptors in proxyRouter.ts
+    assert.match(
+      proxyRouterSrc63,
+      /export function rewriteHtmlStringMediaUrls\(/,
+      "proxyRouter must export rewriteHtmlStringMediaUrls helper",
+    );
+    assert.match(
+      proxyRouterSrc63,
+      /document\.createElement\("template"\)/,
+      "rewriteHtmlStringMediaUrls must parse via inert <template> (zero network/script side effects)",
+    );
+    assert.match(
+      proxyRouterSrc63,
+      /tag === "SCRIPT" \|\|\s*tag === "STYLE" \|\|\s*tag === "TEXTAREA" \|\|\s*tag === "TITLE" \|\|\s*tag === "TEMPLATE"/,
+      "shouldSkipHtmlMediaRewriteTarget must skip SCRIPT, STYLE, TEXTAREA, TITLE, and TEMPLATE",
+    );
+    assert.match(
+      proxyRouterSrc63,
+      /Object\.defineProperty\(HTMLImageElement\.prototype,\s*"src"/,
+      "proxyRouter must patch HTMLImageElement.prototype.src setter",
+    );
+    assert.match(
+      proxyRouterSrc63,
+      /Element\.prototype\.setAttribute = function patchedSetAttribute\(/,
+      "proxyRouter must patch Element.prototype.setAttribute for media src and inline style url()",
+    );
+    assert.match(
+      proxyRouterSrc63,
+      /Object\.defineProperty\(innerHtmlOwner,\s*"innerHTML"/,
+      "proxyRouter must patch Element.prototype.innerHTML setter",
+    );
+    assert.match(
+      proxyRouterSrc63,
+      /Element\.prototype\.insertAdjacentHTML = function patchedInsertAdjacentHTML\(/,
+      "proxyRouter must patch Element.prototype.insertAdjacentHTML",
+    );
+
+    // 63.2 Runtime idempotency checks on rewriteSandboxResourceUrl & rewriteCssUrls
+    const proxyRouterTranspiled63 = ts.transpileModule(proxyRouterSrc63, {
+      compilerOptions: {
+        module: ts.ModuleKind.ES2022,
+        target: ts.ScriptTarget.ES2022,
+        importsNotUsedAsValues: ts.ImportsNotUsedAsValues.Remove,
+      },
+    }).outputText;
+    const outProxyRouterPath63 = join(tempDir, "proxyRouter63.mjs");
+    writeFileSync(outProxyRouterPath63, proxyRouterTranspiled63, "utf8");
+    const proxyMod63 = await import(`${pathToFileURL(outProxyRouterPath63).href}?v63=${Date.now()}`);
+    const enabledCfg = { proxyAvailable: true, vendorBasePath: "/vendor", localGallery: null };
+    const disabledCfg = { proxyAvailable: false, vendorBasePath: "/vendor", localGallery: null };
+    const rawGitImg = "https://raw.githubusercontent.com/org/repo/main/gu_haitang_naked.png";
+    const proxiedRes = proxyMod63.rewriteSandboxResourceUrl(rawGitImg, enabledCfg);
+    assert.equal(proxiedRes.proxied, true, "external raw.githubusercontent.com image must be routed through /proxy");
+    assert.equal(proxiedRes.url, `/proxy?url=${encodeURIComponent(rawGitImg)}`);
+    // Idempotency: /proxy?, /gallery?, data:, blob: must NEVER be double-proxied
+    for (const safeUrl of [
+      proxiedRes.url,
+      "/gallery?card=c1&path=a.png",
+      "data:image/png;base64,AAAA",
+      "blob:http://elaina-sandbox.localhost/1234",
+    ]) {
+      const again = proxyMod63.rewriteSandboxResourceUrl(safeUrl, enabledCfg);
+      assert.equal(again.proxied, false, `must not double-proxy ${safeUrl}`);
+      assert.equal(again.url, safeUrl, `must preserve ${safeUrl} verbatim`);
+    }
+    // Proxy-disabled short-circuit
+    assert.equal(
+      proxyMod63.rewriteHtmlStringMediaUrls(`<img src="${rawGitImg}">`, disabledCfg),
+      `<img src="${rawGitImg}">`,
+      "rewriteHtmlStringMediaUrls must short-circuit when proxyAvailable is false",
+    );
+    // CSS url(...) idempotency & rewrite
+    const cssRewritten = proxyMod63.rewriteCssUrls(`background-image: url("${rawGitImg}")`, enabledCfg);
+    assert.ok(cssRewritten.includes(`/proxy?url=${encodeURIComponent(rawGitImg)}`), "rewriteCssUrls must proxy external url()");
+    assert.equal(
+      proxyMod63.rewriteCssUrls(cssRewritten, enabledCfg),
+      cssRewritten,
+      "rewriteCssUrls must be idempotent on already-proxied URLs",
+    );
+
+    // 63.3 Post-script rescan, eager loading, author-hide recovery & load reportHeight in host.ts
+    assert.match(
+      hostSrc63,
+      /window\.dispatchEvent\(new Event\("load"\)\);[\s\S]*?scanSandboxMediaSubtree\(targetEl, proxyConfig, baseUrl, diagnostics, rpc\);/,
+      "mountHtmlFragmentInto must rescan targetEl after inline scripts and DOMContentLoaded/load dispatch",
+    );
+    assert.match(
+      hostSrc63,
+      /const postMountRoot = getLiveMountRoot\(\);\s*if \(postMountRoot\) \{\s*(?:\/\/[^\n]*\n\s*)*scanSandboxMediaSubtree\(postMountRoot, activeProxyConfig, undefined, diagnostics, rpc\);/,
+      "host.ts must unconditionally rescan postMountRoot after initial scripts and microtasks",
+    );
+    assert.match(
+      hostSrc63,
+      /img\.addEventListener\("load",\s*\(\)\s*=>\s*\{[\s\S]*?elainaRecoveringAuthorHide[\s\S]*?reportHeight\(rpc\);/,
+      "bindSandboxImageElement load handler must restore author-hidden fallback siblings and call reportHeight(rpc)",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

@@ -4,16 +4,27 @@ use futures::{stream, Stream, StreamExt};
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
 
-const PRE_SEND_CONNECT_RETRY_DELAYS_MS: &[u64] = &[250, 600];
+const PRE_SEND_CONNECT_RETRY_DELAYS_MS: &[u64] = &[250, 600, 1200];
 
 fn build_shared_http_client() -> HttpClient {
     HttpClient::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(20))
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .pool_idle_timeout(std::time::Duration::from_secs(30))
         .tcp_keepalive(std::time::Duration::from_secs(30))
         .build()
         .expect("Failed to build shared HTTP client")
+}
+
+fn build_rustls_http_client() -> HttpClient {
+    HttpClient::builder()
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .pool_idle_timeout(std::time::Duration::from_secs(30))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .build()
+        .expect("Failed to build rustls fallback HTTP client")
 }
 
 fn shared_http_client_cell() -> &'static RwLock<HttpClient> {
@@ -21,8 +32,20 @@ fn shared_http_client_cell() -> &'static RwLock<HttpClient> {
     CLIENT.get_or_init(|| RwLock::new(build_shared_http_client()))
 }
 
+fn rustls_http_client_cell() -> &'static RwLock<HttpClient> {
+    static CLIENT: OnceLock<RwLock<HttpClient>> = OnceLock::new();
+    CLIENT.get_or_init(|| RwLock::new(build_rustls_http_client()))
+}
+
 fn shared_http_client() -> HttpClient {
     shared_http_client_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn shared_rustls_http_client() -> HttpClient {
+    rustls_http_client_cell()
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
@@ -39,6 +62,39 @@ pub(crate) fn refresh_shared_http_client() -> HttpClient {
     fresh
 }
 
+fn refresh_rustls_http_client() -> HttpClient {
+    let fresh = build_rustls_http_client();
+    let mut guard = rustls_http_client_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = fresh.clone();
+    fresh
+}
+
+/// Adaptive pre-send retry client ladder:
+/// - Retry #1 (250ms): refreshed default client (drops stale sockets, preserves OS root CAs).
+/// - Retry #2 (600ms): shared `rustls` client (bypasses Windows Schannel handshake EOF quirks).
+/// - Retry #3 (1200ms): freshly rebuilt `rustls` client (recovers after brief proxy/TUN flaps).
+fn next_pre_send_retry_client(connect_attempt: usize) -> (HttpClient, &'static str) {
+    match connect_attempt {
+        0 => (refresh_shared_http_client(), "default-refreshed"),
+        1 => (shared_rustls_http_client(), "rustls"),
+        _ => (refresh_rustls_http_client(), "rustls-refreshed"),
+    }
+}
+
+fn is_transient_pre_send_connect_message(formatted_lower: &str) -> bool {
+    formatted_lower.contains("unexpected eof during handshake")
+        || formatted_lower.contains("during handshake")
+        || formatted_lower.contains("connection refused")
+        || formatted_lower.contains("connection reset")
+        || formatted_lower.contains("broken pipe")
+        || formatted_lower.contains("proxy")
+        || formatted_lower.contains("tunnel")
+        || formatted_lower.contains("tls")
+        || formatted_lower.contains("handshake")
+}
+
 /// Strictly identifies pre-send connection / TLS handshake errors where NO HTTP request body
 /// has been transmitted to the upstream API (0 billing, 0 duplicate generation).
 fn is_transient_pre_send_connect_error(err: &reqwest::Error) -> bool {
@@ -46,13 +102,8 @@ fn is_transient_pre_send_connect_error(err: &reqwest::Error) -> bool {
         return true;
     }
     if err.status().is_none() && !err.is_timeout() && !err.is_body() && !err.is_decode() {
-        let msg = err.to_string().to_ascii_lowercase();
-        if msg.contains("unexpected eof during handshake")
-            || msg.contains("during handshake")
-            || msg.contains("connection refused")
-            || msg.contains("proxy")
-            || msg.contains("tunnel")
-        {
+        let formatted = crate::format_reqwest_error(err).to_ascii_lowercase();
+        if is_transient_pre_send_connect_message(&formatted) {
             return true;
         }
     }
@@ -359,14 +410,17 @@ impl OpenAiCompatClient {
                             && connect_attempt < PRE_SEND_CONNECT_RETRY_DELAYS_MS.len()
                         {
                             let delay_ms = PRE_SEND_CONNECT_RETRY_DELAYS_MS[connect_attempt];
+                            let (next_client, tls_backend) =
+                                next_pre_send_retry_client(connect_attempt);
                             tracing::warn!(
                                 slot,
                                 connect_attempt = connect_attempt + 1,
                                 delay_ms,
-                                error = %req_err,
-                                "{operation} pre-send connect/TLS handshake error ({endpoint}); refreshing HTTP client and retrying"
+                                tls_backend,
+                                error = %crate::format_reqwest_error(&req_err),
+                                "{operation} pre-send connect/TLS handshake error ({endpoint}); switching HTTP client and retrying"
                             );
-                            http_client = refresh_shared_http_client();
+                            http_client = next_client;
                             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                             continue;
                         }
@@ -1099,14 +1153,17 @@ impl OpenAiCompatClient {
                             && connect_attempt < PRE_SEND_CONNECT_RETRY_DELAYS_MS.len()
                         {
                             let delay_ms = PRE_SEND_CONNECT_RETRY_DELAYS_MS[connect_attempt];
+                            let (next_client, tls_backend) =
+                                next_pre_send_retry_client(connect_attempt);
                             tracing::warn!(
                                 slot,
                                 connect_attempt = connect_attempt + 1,
                                 delay_ms,
-                                error = %req_err,
-                                "{operation} pre-send connect/TLS handshake error ({endpoint}); refreshing HTTP client and retrying"
+                                tls_backend,
+                                error = %crate::format_reqwest_error(&req_err),
+                                "{operation} pre-send connect/TLS handshake error ({endpoint}); switching HTTP client and retrying"
                             );
-                            http_client = refresh_shared_http_client();
+                            http_client = next_client;
                             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                             continue;
                         }
@@ -2187,8 +2244,9 @@ mod tests {
 
         // Bind a raw TCP listener on localhost and speak HTTPS to it; dropping the socket
         // immediately on accept produces the exact `unexpected EOF during handshake` pre-send
-        // connect error. The client MUST refresh the shared HttpClient and retry 2 times
-        // (total 3 handshake attempts) without leaking or hanging.
+        // connect error. The client MUST refresh/switch HTTP clients and retry 3 times
+        // (total 4 handshake attempts: default -> default-refreshed -> rustls -> rustls-refreshed)
+        // without leaking or hanging.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -2218,8 +2276,48 @@ mod tests {
         assert_eq!(
             accepted.load(Ordering::SeqCst),
             1 + super::PRE_SEND_CONNECT_RETRY_DELAYS_MS.len(),
-            "pre-send TLS handshake EOF must execute 1 initial attempt + 2 retries after refreshing client"
+            "pre-send TLS handshake EOF must execute 1 initial attempt + 3 adaptive retries"
         );
         srv.abort();
+    }
+
+    #[test]
+    fn transient_pre_send_connect_cause_chain_matcher_and_retry_ladder() {
+        assert_eq!(super::PRE_SEND_CONNECT_RETRY_DELAYS_MS, &[250, 600, 1200]);
+
+        let (_, b0) = super::next_pre_send_retry_client(0);
+        let (_, b1) = super::next_pre_send_retry_client(1);
+        let (_, b2) = super::next_pre_send_retry_client(2);
+        assert_eq!(b0, "default-refreshed");
+        assert_eq!(b1, "rustls");
+        assert_eq!(b2, "rustls-refreshed");
+
+        // Cause-chain strings surfaced via `format_reqwest_error` must match.
+        for positive in [
+            "[connect] error sending request (cause: unexpected eof during handshake)",
+            "error sending request (cause: connection reset by peer)",
+            "error sending request (cause: broken pipe)",
+            "error sending request (cause: tls handshake eof)",
+            "error sending request (cause: proxy tunnel failed)",
+            "error sending request (cause: connection refused)",
+        ] {
+            assert!(
+                super::is_transient_pre_send_connect_message(positive),
+                "expected pre-send connect match for: {positive}"
+            );
+        }
+
+        // Unrelated / post-send errors must not match.
+        for negative in [
+            "http 500 internal server error",
+            "stream read timed out after 120s",
+            "malformed json in sse data event",
+            "http 429 too many requests",
+        ] {
+            assert!(
+                !super::is_transient_pre_send_connect_message(negative),
+                "unexpected pre-send connect match for: {negative}"
+            );
+        }
     }
 }

@@ -145,12 +145,15 @@ pub enum GalleryResolveError {
     NotFound,
 }
 
+const PROXY_TRANSPORT_RETRY_DELAYS_MS: &[u64] = &[200, 600];
+
 fn build_direct_proxy_http_client() -> reqwest::Client {
     reqwest::Client::builder()
+        .use_rustls_tls()
         .dns_resolver(Arc::new(SsrfSafeDnsResolver))
         .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
         .connect_timeout(Duration::from_secs(12))
-        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_idle_timeout(Duration::from_secs(30))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -168,9 +171,10 @@ fn direct_proxy_client_cell() -> &'static std::sync::RwLock<reqwest::Client> {
 /// `SsrfSafeDnsResolver`, while `validate_proxy_url_static` still guards target & redirect URLs.
 fn build_env_proxy_http_client() -> reqwest::Client {
     reqwest::Client::builder()
+        .use_rustls_tls()
         .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
         .connect_timeout(Duration::from_secs(12))
-        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_idle_timeout(Duration::from_secs(30))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -200,6 +204,187 @@ fn refresh_proxy_http_client(use_env_proxy: bool) -> reqwest::Client {
     let mut guard = cell.write().unwrap_or_else(|e| e.into_inner());
     *guard = fresh.clone();
     fresh
+}
+
+fn is_retryable_proxy_transport_error(err: &reqwest::Error) -> bool {
+    if err.is_connect() || err.is_timeout() || err.is_body() {
+        return true;
+    }
+    if err.is_request() && err.status().is_none() {
+        return true;
+    }
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        if let Some(req_cause) = cause.downcast_ref::<reqwest::Error>() {
+            if req_cause.is_connect() || req_cause.is_timeout() || req_cause.is_body() {
+                return true;
+            }
+        }
+        if let Some(io_cause) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io_cause.kind(),
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::TimedOut
+            ) {
+                return true;
+            }
+        }
+        source = cause.source();
+    }
+    let lower = crate::format_reqwest_error(err).to_ascii_lowercase();
+    lower.contains("unexpected eof")
+        || lower.contains("end of file before message length reached")
+        || lower.contains("handshake")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("incomplete message")
+        || lower.contains("incomplete body")
+        || lower.contains("connection closed before message completed")
+}
+
+async fn send_proxy_request_with_retry<F>(
+    client: &mut reqwest::Client,
+    use_env_proxy: bool,
+    build_req: F,
+) -> Result<reqwest::Response, reqwest::Error>
+where
+    F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+{
+    let mut attempt = 0usize;
+    loop {
+        match build_req(client).send().await {
+            Ok(resp) => return Ok(resp),
+            Err(err)
+                if is_retryable_proxy_transport_error(&err)
+                    && attempt < PROXY_TRANSPORT_RETRY_DELAYS_MS.len() =>
+            {
+                let delay_ms = PROXY_TRANSPORT_RETRY_DELAYS_MS[attempt];
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    delay_ms,
+                    error = %crate::format_reqwest_error(&err),
+                    "Sandbox proxy transport error; refreshing rustls client and retrying"
+                );
+                *client = refresh_proxy_http_client(use_env_proxy);
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ProxyBodyReadError {
+    TooLarge,
+    Timeout,
+    Transport(reqwest::Error),
+}
+
+async fn read_proxy_response_body_bounded(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ProxyBodyReadError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = match resp.chunk().await {
+        Ok(c) => c,
+        Err(e) if e.is_timeout() => return Err(ProxyBodyReadError::Timeout),
+        Err(e) => return Err(ProxyBodyReadError::Transport(e)),
+    } {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ProxyBodyReadError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Fetches a URL body with 1 automatic retry when a `200 OK` response suffers a mid-stream
+/// body EOF/reset/timeout error. Factored out so both `fetch_proxy_url` and local mock-server
+/// tests exercise the exact same bounded body-read + retry logic.
+#[cfg(test)]
+async fn fetch_get_body_with_body_eof_retry<F>(
+    client: &mut reqwest::Client,
+    refresh_client: F,
+    url: &Url,
+    max_bytes: usize,
+) -> Result<(reqwest::StatusCode, Vec<u8>), ProxyBodyReadError>
+where
+    F: Fn() -> reqwest::Client,
+{
+    let mut retried_body_eof = false;
+    loop {
+        let mut resp = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ProxyBodyReadError::Timeout
+                } else {
+                    ProxyBodyReadError::Transport(e)
+                }
+            })?;
+        let status = resp.status();
+        match read_proxy_response_body_bounded(&mut resp, max_bytes).await {
+            Ok(body) => return Ok((status, body)),
+            Err(ProxyBodyReadError::TooLarge) => return Err(ProxyBodyReadError::TooLarge),
+            Err(err) if status == reqwest::StatusCode::OK && !retried_body_eof => {
+                let retryable = match &err {
+                    ProxyBodyReadError::Timeout => true,
+                    ProxyBodyReadError::Transport(e) => is_retryable_proxy_transport_error(e),
+                    ProxyBodyReadError::TooLarge => false,
+                };
+                if retryable {
+                    retried_body_eof = true;
+                    *client = refresh_client();
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Builds a public `fastly.jsdelivr.net/gh/...` CDN fallback URL for a query-free
+/// `raw.githubusercontent.com` URL. Rejects any URL containing a query string (such as
+/// `?token=...` on private GitHub repos) so credentials are never leaked to a third-party CDN.
+pub(crate) fn github_raw_to_jsdelivr_fallback(url: &Url) -> Option<Url> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if url.query().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.trim_end_matches('.');
+    if !host.eq_ignore_ascii_case("raw.githubusercontent.com") {
+        return None;
+    }
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if segments.len() < 4 {
+        return None;
+    }
+    let owner = segments[0];
+    let repo = segments[1];
+    let (git_ref, path_parts): (&str, &[&str]) = if segments.len() >= 6
+        && segments[2] == "refs"
+        && (segments[3] == "heads" || segments[3] == "tags")
+    {
+        (segments[4], &segments[5..])
+    } else {
+        (segments[2], &segments[3..])
+    };
+    if owner.is_empty() || repo.is_empty() || git_ref.is_empty() || path_parts.is_empty() {
+        return None;
+    }
+    let tail = path_parts.join("/");
+    let candidate = format!("https://fastly.jsdelivr.net/gh/{owner}/{repo}@{git_ref}/{tail}");
+    validate_proxy_url_static(&candidate).ok()
 }
 
 /// Maps the custom `elaina-sandbox` URI scheme to the exact browser origin for every target OS.
@@ -971,27 +1156,13 @@ async fn fetch_proxy_url(
                     };
                 }
             }
-            let first_try = client
-                .head(head_url.clone())
-                .header(reqwest::header::USER_AGENT, profile.user_agent)
-                .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
-                .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
-                .send()
-                .await;
-            let head_res = match first_try {
-                Err(e) if e.is_connect() => {
-                    client = refresh_proxy_http_client(use_env_proxy);
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    client
-                        .head(head_url.clone())
-                        .header(reqwest::header::USER_AGENT, profile.user_agent)
-                        .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
-                        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
-                        .send()
-                        .await
-                }
-                other => other,
-            };
+            let head_res = send_proxy_request_with_retry(&mut client, use_env_proxy, |http| {
+                http.head(head_url.clone())
+                    .header(reqwest::header::USER_AGENT, profile.user_agent)
+                    .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+                    .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+            })
+            .await;
             let resp = match head_res {
                 Ok(r) => r,
                 Err(e) if e.is_timeout() => {
@@ -1302,13 +1473,35 @@ async fn fetch_proxy_url(
 
     let mut client = shared_proxy_http_client(use_env_proxy);
     let mut retried_with_referer = false;
+    let mut retried_body_eof = false;
+    let mut used_jsdelivr_fallback = false;
+    let mut redirect_hops = 0usize;
 
-    for hop in 0..=PROXY_MAX_REDIRECTS {
+    loop {
         // Pre-validate DNS/IP before issuing request when connecting directly; when an explicit
         // env proxy is configured, `validate_proxy_url_static` already validated the public host
         // and the proxy performs remote DNS resolution.
         if !use_env_proxy {
             if let Err(err) = resolve_and_validate_proxy_target(&current_url).await {
+                if matches!(err, ProxyValidationError::DnsFailure(_))
+                    && !used_jsdelivr_fallback
+                    && !is_head
+                {
+                    if let Some(fallback_url) = github_raw_to_jsdelivr_fallback(&current_url) {
+                        tracing::warn!(
+                            original = %current_url,
+                            fallback = %fallback_url,
+                            error = %err,
+                            "raw.githubusercontent.com DNS failed; falling back to fastly.jsdelivr.net"
+                        );
+                        used_jsdelivr_fallback = true;
+                        retried_body_eof = false;
+                        retried_with_referer = false;
+                        current_url = fallback_url;
+                        client = refresh_proxy_http_client(use_env_proxy);
+                        continue;
+                    }
+                }
                 return match err {
                     ProxyValidationError::DnsFailure(e) => in_flight_guard.finish_text_error(
                         502,
@@ -1334,24 +1527,37 @@ async fn fetch_proxy_url(
             rb
         };
 
-        let get_res = match build_get(&client).send().await {
-            Err(e) if e.is_connect() => {
-                client = refresh_proxy_http_client(use_env_proxy);
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                build_get(&client).send().await
-            }
-            other => other,
-        };
+        let get_res = send_proxy_request_with_retry(&mut client, use_env_proxy, build_get).await;
 
         let mut resp = match get_res {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => {
-                return in_flight_guard.finish_text_error(504, "Proxy upstream timed out", is_head);
-            }
             Err(e) => {
+                if !used_jsdelivr_fallback && !is_head {
+                    if let Some(fallback_url) = github_raw_to_jsdelivr_fallback(&current_url) {
+                        tracing::warn!(
+                            original = %current_url,
+                            fallback = %fallback_url,
+                            error = %crate::format_reqwest_error(&e),
+                            "raw.githubusercontent.com transport exhausted; falling back to fastly.jsdelivr.net"
+                        );
+                        used_jsdelivr_fallback = true;
+                        retried_body_eof = false;
+                        retried_with_referer = false;
+                        current_url = fallback_url;
+                        client = refresh_proxy_http_client(use_env_proxy);
+                        continue;
+                    }
+                }
+                if e.is_timeout() {
+                    return in_flight_guard.finish_text_error(
+                        504,
+                        "Proxy upstream timed out",
+                        is_head,
+                    );
+                }
                 return in_flight_guard.finish_text_error(
                     502,
-                    format!("Proxy upstream error: {e}"),
+                    format!("Proxy upstream error: {}", crate::format_reqwest_error(&e)),
                     is_head,
                 );
             }
@@ -1361,14 +1567,14 @@ async fn fetch_proxy_url(
         if status == reqwest::StatusCode::FORBIDDEN && !retried_with_referer {
             if let Some(referer) = current_url.host_str().and_then(host_specific_referer) {
                 retried_with_referer = true;
-                resp = match client
-                    .get(current_url.clone())
-                    .header(reqwest::header::USER_AGENT, profile.user_agent)
-                    .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
-                    .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
-                    .header(reqwest::header::REFERER, referer)
-                    .send()
-                    .await
+                resp = match send_proxy_request_with_retry(&mut client, use_env_proxy, |http| {
+                    http.get(current_url.clone())
+                        .header(reqwest::header::USER_AGENT, profile.user_agent)
+                        .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+                        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+                        .header(reqwest::header::REFERER, referer)
+                })
+                .await
                 {
                     Ok(r) => r,
                     Err(e) if e.is_timeout() => {
@@ -1381,7 +1587,7 @@ async fn fetch_proxy_url(
                     Err(e) => {
                         return in_flight_guard.finish_text_error(
                             502,
-                            format!("Proxy upstream error: {e}"),
+                            format!("Proxy upstream error: {}", crate::format_reqwest_error(&e)),
                             is_head,
                         );
                     }
@@ -1391,7 +1597,7 @@ async fn fetch_proxy_url(
 
         let status = resp.status();
         if status.is_redirection() {
-            if hop >= PROXY_MAX_REDIRECTS {
+            if redirect_hops >= PROXY_MAX_REDIRECTS {
                 return in_flight_guard.finish_text_error(502, "Too many redirects", is_head);
             }
             let Some(loc) = resp
@@ -1407,6 +1613,7 @@ async fn fetch_proxy_url(
             };
             match resolve_redirect_url(&current_url, loc) {
                 Ok(next) => {
+                    redirect_hops += 1;
                     current_url = next;
                     continue;
                 }
@@ -1437,25 +1644,10 @@ async fn fetch_proxy_url(
         let fallback_content_type =
             normalize_proxy_content_type(raw_upstream_ct.as_deref(), current_url.path());
 
-        let mut body = Vec::new();
-        while let Some(chunk) = match resp.chunk().await {
-            Ok(c) => c,
-            Err(e) if e.is_timeout() => {
-                return in_flight_guard.finish_text_error(
-                    504,
-                    "Proxy body read timed out",
-                    is_head,
-                );
-            }
-            Err(e) => {
-                return in_flight_guard.finish_text_error(
-                    502,
-                    format!("Proxy stream read error: {e}"),
-                    is_head,
-                );
-            }
-        } {
-            if body.len().saturating_add(chunk.len()) > PROXY_MAX_PAYLOAD_BYTES {
+        let body = match read_proxy_response_body_bounded(&mut resp, PROXY_MAX_PAYLOAD_BYTES).await
+        {
+            Ok(bytes) => bytes,
+            Err(ProxyBodyReadError::TooLarge) => {
                 return in_flight_guard.finish_text_error(
                     413,
                     format!(
@@ -1465,8 +1657,55 @@ async fn fetch_proxy_url(
                     is_head,
                 );
             }
-            body.extend_from_slice(&chunk);
-        }
+            Err(body_err) => {
+                let retryable_body_err = match &body_err {
+                    ProxyBodyReadError::Timeout => true,
+                    ProxyBodyReadError::Transport(e) => is_retryable_proxy_transport_error(e),
+                    ProxyBodyReadError::TooLarge => false,
+                };
+                if status == reqwest::StatusCode::OK && retryable_body_err && !retried_body_eof {
+                    retried_body_eof = true;
+                    tracing::warn!(
+                        url = %current_url,
+                        "Sandbox proxy 200 OK body read EOF/timeout; refreshing rustls client and retrying GET once"
+                    );
+                    client = refresh_proxy_http_client(use_env_proxy);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                if !used_jsdelivr_fallback && !is_head {
+                    if let Some(fallback_url) = github_raw_to_jsdelivr_fallback(&current_url) {
+                        tracing::warn!(
+                            original = %current_url,
+                            fallback = %fallback_url,
+                            "raw.githubusercontent.com body read failed; falling back to fastly.jsdelivr.net"
+                        );
+                        used_jsdelivr_fallback = true;
+                        retried_body_eof = false;
+                        retried_with_referer = false;
+                        current_url = fallback_url;
+                        client = refresh_proxy_http_client(use_env_proxy);
+                        continue;
+                    }
+                }
+                return match body_err {
+                    ProxyBodyReadError::Timeout => in_flight_guard.finish_text_error(
+                        504,
+                        "Proxy body read timed out",
+                        is_head,
+                    ),
+                    ProxyBodyReadError::Transport(e) => in_flight_guard.finish_text_error(
+                        502,
+                        format!(
+                            "Proxy stream read error: {}",
+                            crate::format_reqwest_error(&e)
+                        ),
+                        is_head,
+                    ),
+                    ProxyBodyReadError::TooLarge => unreachable!(),
+                };
+            }
+        };
 
         let status_code = status.as_u16();
         if status_code == 200 {
@@ -1541,8 +1780,6 @@ async fn fetch_proxy_url(
             is_head,
         );
     }
-
-    in_flight_guard.finish_text_error(502, "Proxy redirect resolution failed", is_head)
 }
 
 fn percent_encode_proxy_query_value(input: &str) -> String {
@@ -2777,5 +3014,115 @@ mod tests {
             missing_proxy_url.header("Cross-Origin-Resource-Policy"),
             Some("cross-origin")
         );
+    }
+
+    #[test]
+    fn github_raw_to_jsdelivr_fallback_maps_public_urls_and_rejects_tokens_and_other_hosts() {
+        // 1. Standard `/<owner>/<repo>/<ref>/<path>`
+        let u1 = Url::parse(
+            "https://raw.githubusercontent.com/alice/repo/main/img/gu_haitang_naked.png",
+        )
+        .unwrap();
+        assert_eq!(
+            github_raw_to_jsdelivr_fallback(&u1).map(|u| u.to_string()),
+            Some("https://fastly.jsdelivr.net/gh/alice/repo@main/img/gu_haitang_naked.png".into())
+        );
+
+        // 2. `/<owner>/<repo>/refs/heads/<branch>/<path>` (including percent-encoded CJK segments)
+        let u2 = Url::parse(
+            "https://raw.githubusercontent.com/alice/repo/refs/heads/master/%E6%B5%B7%E6%A3%A0/img%201.png",
+        )
+        .unwrap();
+        assert_eq!(
+            github_raw_to_jsdelivr_fallback(&u2).map(|u| u.to_string()),
+            Some(
+                "https://fastly.jsdelivr.net/gh/alice/repo@master/%E6%B5%B7%E6%A3%A0/img%201.png"
+                    .into()
+            )
+        );
+
+        // 3. `/<owner>/<repo>/refs/tags/<tag>/<path>`
+        let u3 = Url::parse(
+            "https://raw.githubusercontent.com/alice/repo/refs/tags/v1.2.3/assets/bg.webp",
+        )
+        .unwrap();
+        assert_eq!(
+            github_raw_to_jsdelivr_fallback(&u3).map(|u| u.to_string()),
+            Some("https://fastly.jsdelivr.net/gh/alice/repo@v1.2.3/assets/bg.webp".into())
+        );
+
+        // 4. Query-string URLs (e.g. private repo `?token=...`) MUST be rejected
+        let private_url = Url::parse(
+            "https://raw.githubusercontent.com/alice/private-repo/main/secret.png?token=GHSAT0SECRET",
+        )
+        .unwrap();
+        assert_eq!(github_raw_to_jsdelivr_fallback(&private_url), None);
+
+        // 5. Non-GitHub hosts and incomplete paths MUST be rejected
+        let other_host = Url::parse("https://cdn.example.com/alice/repo/main/a.png").unwrap();
+        assert_eq!(github_raw_to_jsdelivr_fallback(&other_host), None);
+        let too_short = Url::parse("https://raw.githubusercontent.com/alice/repo/main").unwrap();
+        assert_eq!(github_raw_to_jsdelivr_fallback(&too_short), None);
+    }
+
+    #[tokio::test]
+    async fn proxy_body_eof_retries_once_and_recovers_complete_payload() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+        let full_payload = b"\x89PNG\r\n\x1a\nCOMPLETE_PAYLOAD_BYTES_1234567890".to_vec();
+        let payload_srv = full_payload.clone();
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 2048];
+                let _ = socket.read(&mut req_buf).await;
+                let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Send 200 OK claiming full Content-Length, write only first 8 bytes, then
+                    // abruptly drop socket to simulate mid-stream unexpected EOF.
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len()
+                    );
+                    let _ = socket.write_all(headers.as_bytes()).await;
+                    let _ = socket.write_all(&payload_srv[..8]).await;
+                    let _ = socket.flush().await;
+                    drop(socket);
+                } else {
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len()
+                    );
+                    let _ = socket.write_all(headers.as_bytes()).await;
+                    let _ = socket.write_all(&payload_srv).await;
+                    let _ = socket.flush().await;
+                }
+            }
+        });
+
+        let make_client = || {
+            reqwest::Client::builder()
+                .use_rustls_tls()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap()
+        };
+        let mut client = make_client();
+        let url = Url::parse(&format!("http://{addr}/gu_haitang_naked.png")).unwrap();
+        let (status, body) =
+            fetch_get_body_with_body_eof_retry(&mut client, make_client, &url, 1024 * 1024)
+                .await
+                .unwrap_or_else(|e| panic!("body EOF retry should recover on 2nd attempt: {e:?}"));
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert_eq!(body, full_payload);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        srv.await.unwrap();
     }
 }

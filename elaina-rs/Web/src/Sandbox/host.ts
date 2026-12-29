@@ -2850,13 +2850,16 @@ async function mountHtmlFragmentInto(
     diagnostics.recordScriptError(err instanceof Error ? err.message : String(err));
   }
 
+  scanSandboxMediaSubtree(targetEl, proxyConfig, baseUrl, diagnostics, rpc);
   scanDocumentHeadStyles(proxyConfig, baseUrl);
   reportHeight(rpc);
   window.setTimeout(() => {
+    scanSandboxMediaSubtree(targetEl, proxyConfig, baseUrl, diagnostics, rpc);
     scanDocumentHeadStyles(proxyConfig, baseUrl);
     reportHeight(rpc);
   }, 150);
   window.setTimeout(() => {
+    scanSandboxMediaSubtree(targetEl, proxyConfig, baseUrl, diagnostics, rpc);
     scanDocumentHeadStyles(proxyConfig, baseUrl);
     reportHeight(rpc);
   }, 550);
@@ -2924,6 +2927,21 @@ function hasAuthorHidingOnErrorAttr(img: HTMLImageElement): boolean {
   );
 }
 
+function hasAuthorSiblingRevealOnErrorAttr(img: HTMLImageElement): boolean {
+  const attr = img.getAttribute("onerror");
+  if (!attr) return false;
+  return /nextElementSibling\s*\.\s*style\s*\.\s*display\s*=/i.test(attr);
+}
+
+function isProxiedOrLocalGalleryUrl(raw: string): boolean {
+  if (!raw) return false;
+  return (
+    raw.startsWith("/proxy?") ||
+    raw.startsWith("/gallery?") ||
+    /^https?:\/\/[^/]+\/(?:proxy|gallery)\?/i.test(raw)
+  );
+}
+
 function bindSandboxImageElement(
   img: HTMLImageElement,
   proxyConfig: SandboxProxyConfig,
@@ -2933,13 +2951,32 @@ function bindSandboxImageElement(
 ): void {
   img.referrerPolicy = "no-referrer";
   const currentSrc = img.getAttribute("src") || "";
+  let rewroteExternalToLocal = false;
   if (currentSrc && img.dataset.elainaRewrittenSrc !== currentSrc) {
     const rewritten = rewriteSandboxResourceUrl(currentSrc, proxyConfig, baseUrl);
     if (rewritten.url && rewritten.url !== currentSrc) {
       img.dataset.elainaRewrittenSrc = rewritten.url;
+      if (rewritten.proxied || rewritten.localGallery) {
+        rewroteExternalToLocal = true;
+        if (img.getAttribute("loading")?.toLowerCase() === "lazy") {
+          img.removeAttribute("loading");
+          img.loading = "eager";
+        }
+        if (img.style.display === "none") {
+          img.dataset.elainaRecoveringAuthorHide = "1";
+          img.style.display = "";
+        }
+      }
       img.setAttribute("src", rewritten.url);
     } else {
       img.dataset.elainaRewrittenSrc = currentSrc;
+    }
+  }
+  const activeAfterRewrite = img.getAttribute("src") || "";
+  if (!rewroteExternalToLocal && isProxiedOrLocalGalleryUrl(activeAfterRewrite)) {
+    if (img.getAttribute("loading")?.toLowerCase() === "lazy") {
+      img.removeAttribute("loading");
+      img.loading = "eager";
     }
   }
 
@@ -2952,7 +2989,18 @@ function bindSandboxImageElement(
     const nextEl = img.nextElementSibling;
     if (nextEl?.getAttribute("data-elaina-sandbox-img-retry") === "1") {
       nextEl.remove();
+    } else if (
+      img.dataset.elainaRecoveringAuthorHide === "1" &&
+      hasAuthorHidingOnErrorAttr(img) &&
+      hasAuthorSiblingRevealOnErrorAttr(img) &&
+      nextEl instanceof HTMLElement &&
+      nextEl.style.display &&
+      nextEl.style.display !== "none"
+    ) {
+      nextEl.style.display = "none";
     }
+    delete img.dataset.elainaRecoveringAuthorHide;
+    reportHeight(rpc);
   });
 
   img.addEventListener("error", () => {
@@ -4159,11 +4207,13 @@ export function bootSandboxHost(): void {
     // Flush one microtask turn so async IIFEs inside mounted scripts finish registering listeners.
     await Promise.resolve();
     const postMountRoot = getLiveMountRoot();
-    if (postMountRoot && postMountRoot !== initialMountTarget) {
-      // A widget script replaced `document.body.innerHTML` (detaching `#elaina-sandbox-root`);
-      // rescan the new live subtree so media proxy and vh rewrites apply to the replaced DOM.
+    if (postMountRoot) {
+      // Unconditionally rescan the live subtree after initial scripts & microtasks finish
+      // (covers both `document.body.innerHTML` replacement and in-place script DOM writes).
       scanSandboxMediaSubtree(postMountRoot, activeProxyConfig, undefined, diagnostics, rpc);
-      reportHeight(rpc);
+      if (postMountRoot !== initialMountTarget) {
+        reportHeight(rpc);
+      }
     }
     isSessionScriptHostMode = Boolean(document.getElementById("elaina-script-host-slot"));
     if (isSessionScriptHostMode) {

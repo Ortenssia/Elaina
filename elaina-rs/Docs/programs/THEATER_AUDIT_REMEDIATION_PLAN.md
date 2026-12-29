@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–11 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–12 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -349,3 +349,32 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Problems encountered**: None.
 - **Remaining risks/follow-up**: Manual desktop visual confirmation of toolbar icon alignment, parchment foldout rendering, and narrow-width footer wrapping remains pending.
 - **Commit**: `fix(theater): align toolbar icons, tolerate stray bold spaces, render parchment foldout markdown, and fix footer overlap`
+
+---
+
+## Track 12 Planning Record: Sandbox Dynamic Image Proxy & Rust TLS Handshake / Proxy Resilience
+
+- **Scope**: Close two root-cause reliability defects confirmed in read-only audits (`#262`, `#263`) across the sandbox image pipeline and Rust HTTP/TLS transport layer:
+  1. **Sandbox Synchronous Dynamic Image Proxy & Height/Recovery (`elaina-rs/Web/src/Sandbox/{proxyRouter.ts,host.ts}`, `elaina-rs/Web/scripts/check-theater-stage.mjs`)**:
+     - Intercept `HTMLImageElement.prototype.src`, `Element.prototype.setAttribute("src"|"style")`, `Element.prototype.innerHTML`, and `Element.prototype.insertAdjacentHTML` (using inert `<template>` HTML5 parsing with zero script/network side effects) whenever `proxyAvailable` is true so dynamic script-rendered `<img>` tags route through `/proxy?url=...` -> `Data/Theater/proxy_cache/` and strip `loading="lazy"` on proxied/gallery images.
+     - Rescan `scanSandboxMediaSubtree` after inline scripts + `DOMContentLoaded`/`load` (`host.ts`), invoke `reportHeight(rpc)` on `img.load`, and restore previously hidden author-fallback images when rewritten to `/proxy?`.
+  2. **Rust LLM Streaming TLS Handshake Resilience (`elaina-rs/crates/core/src/infra/providers/openai_compat_client.rs`)**:
+     - Fix `is_transient_pre_send_connect_error` to inspect `crate::format_reqwest_error(err)` (full `Error::source()` cause chain), reduce `pool_idle_timeout` from `90s` -> `30s`, and add an adaptive `.use_rustls_tls()` fallback client across 3 idempotent pre-send connect/handshake retries (`250ms` refreshed default -> `600ms` rustls -> `1200ms` fresh rustls; zero billing risk; post-200 stream errors remain unretried).
+  3. **Rust Sandbox Proxy TLS / Body-EOF Retry & GitHub CDN Fallback (`elaina-rs/crates/core/src/infra/sandbox_protocol.rs`)**:
+     - Build proxy clients with `.use_rustls_tls()` and `pool_idle_timeout(30s)`, retry transient transport errors and `200 OK` mid-stream body EOF errors, and add GET-only public query-free `raw.githubusercontent.com` -> `fastly.jsdelivr.net` fallback on transport exhaustion (SSRF-validated, cached under the original canonical `raw.githubusercontent.com` key).
+- **Affected surfaces**: `elaina-rs/Web/src/Sandbox/{proxyRouter.ts,host.ts}`, `elaina-rs/Web/scripts/check-theater-stage.mjs`, `elaina-rs/crates/core/src/infra/{providers/openai_compat_client.rs,sandbox_protocol.rs}`.
+- **Path/OS compatibility check**: Uses pure DOM/HTML5 `<template>` interception and portable Rust `reqwest` (`rustls-tls` + existing SSRF validators); zero OS-specific APIs or hard-coded paths; works identically on Windows, Linux, macOS, and Android.
+- **Verification**: `npm --prefix elaina-rs/Web run build` (rebuilding `sandbox/` bundles + `check:docs` + `check:theater-unit` incl. Block 63), `check:theater-worldinfo`, `check:theater-compat` (Playwright), `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets`, `cargo check -p elaina-theater-android`, `cargo test -p elaina-core --no-default-features --lib`, and Debug `cargo build -p elaina-tauri`.
+- **Real-run plan**: Deterministic Rust mock-server tests (cause-chain handshake retry, body-EOF retry, `raw.githubusercontent.com` -> `fastly.jsdelivr.net` mapping & query rejection), Web Block 63 + Playwright sandbox tests, and Windows Debug compilation; live upstream proxy-switch/relay behavior remains for user confirmation.
+- **Startup sync plan**: Debug-only atomic deploy to `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (NO `--release`, Release `Startup/elaina-tauri.exe` untouched, NO `git push`).
+- **Rollback/follow-up risks**: Pre-send retries strictly exclude HTTP 4xx/5xx and post-200 LLM stream reads to guarantee zero duplicate billing; `<template>` interception skips `<script>`/`<style>`/`<textarea>`/`<svg>` and falls back to original HTML on any exception.
+
+### Track 12 Result Record
+
+- **Changed**: Added synchronous DOM/HTML5 `<template>` proxy interception (`HTMLImageElement.prototype.src`, `Element.prototype.setAttribute`, `innerHTML`, `insertAdjacentHTML`) with `loading="lazy"` stripping and hidden-fallback recovery in `Web/src/Sandbox/proxyRouter.ts`, plus post-script `scanSandboxMediaSubtree` rescan and `img.load` height reporting in `Web/src/Sandbox/host.ts` and Block 63 regression assertions in `Web/scripts/check-theater-stage.mjs`; fixed full cause-chain pre-send connect/handshake detection, `30s` idle pool timeout, and adaptive `.use_rustls_tls()` 3-step pre-send retry ladder in `crates/core/src/infra/providers/openai_compat_client.rs`; switched proxy clients to `.use_rustls_tls()` + `30s` pool timeout with mid-stream `200 OK` body-EOF retry and SSRF-validated GET-only public query-free `raw.githubusercontent.com` -> `fastly.jsdelivr.net` fallback in `crates/core/src/infra/sandbox_protocol.rs`.
+- **Verified**: Web `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [0 debt, 0 violations], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [incl. Block 63], fresh `dist/sandbox/bridge.js` `209.69 kB`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`); Rust `cargo check --workspace --all-targets` (0 warnings in `elaina-core` lib & `elaina-theater-android`), `cargo test -p elaina-core --no-default-features --lib` (`933/933`, 7 ignored), `infra::providers::openai_compat_client` (`42/42`), `infra::sandbox_protocol` (`21/21`), `cargo test -p elaina-tauri --lib` (`56/56`), and Debug-only `cargo build -p elaina-tauri` (`19.90s`) — **PASS**.
+- **Real-run result**: Automated Web build, Block 63 interceptor checks, Playwright compat suite, Rust unit/mock-server retry & fallback tests, and Windows Debug compilation passed; live desktop verification on `"海棠重置版"` (`"制服"`/`"赤裸"` dynamic outfit portraits) and live `api.chr1.com` relay handshakes remains pending user confirmation.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.27 MB, SHA-256 `1022D18028BBE5CFB834F335B5C995D78A547FB8A3F872AC20958E3CB2DC9690`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` intentionally untouched).
+- **Problems encountered**: None.
+- **Remaining risks/follow-up**: Monitor third-party card scripts that mutate images via exotic DOM APIs outside `src`/`setAttribute`/`innerHTML`/`insertAdjacentHTML` (`scanSandboxMediaSubtree` post-script rescan acts as fallback); live `api.chr1.com` handshake telemetry remains for user observation.
+- **Commit**: `fix(theater): intercept dynamic sandbox images into proxy disk cache and add rustls TLS handshake retry`
