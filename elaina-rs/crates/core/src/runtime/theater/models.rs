@@ -346,6 +346,8 @@ pub struct TheaterSession {
     pub author_note_depth: usize,
     #[serde(default)]
     pub author_note_role: PromptRole,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_constraints: Vec<String>,
     #[serde(default)]
     pub story_summary: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -553,6 +555,8 @@ pub(super) struct TheaterSessionDiskRef<'a> {
     pub author_note: &'a str,
     pub author_note_depth: usize,
     pub author_note_role: PromptRole,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub scene_constraints: &'a [String],
     pub story_summary: &'a str,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_summaries: &'a BTreeMap<String, String>,
@@ -635,6 +639,7 @@ impl<'a> TheaterSessionDiskRef<'a> {
             author_note: &s.author_note,
             author_note_depth: s.author_note_depth,
             author_note_role: s.author_note_role,
+            scene_constraints: &s.scene_constraints,
             story_summary: &s.story_summary,
             branch_summaries: &s.branch_summaries,
             chronicles: &s.chronicles,
@@ -852,6 +857,8 @@ pub(super) struct TheaterSessionIpcRef<'a> {
     pub author_note: &'a str,
     pub author_note_depth: usize,
     pub author_note_role: PromptRole,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub scene_constraints: &'a [String],
     pub story_summary: &'a str,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_summaries: &'a BTreeMap<String, String>,
@@ -932,6 +939,7 @@ impl<'a> TheaterSessionIpcRef<'a> {
             author_note: &s.author_note,
             author_note_depth: s.author_note_depth,
             author_note_role: s.author_note_role,
+            scene_constraints: &s.scene_constraints,
             story_summary: &s.story_summary,
             branch_summaries: &s.branch_summaries,
             chronicles: &s.chronicles,
@@ -3570,6 +3578,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -3743,6 +3752,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: "stale summary from deleted branch".into(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -3955,6 +3965,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -4088,6 +4099,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -4213,6 +4225,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -4610,6 +4623,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -4793,6 +4807,7 @@ mod disk_persistence_tests {
             author_note: String::new(),
             author_note_depth: 4,
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),

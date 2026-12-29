@@ -262,6 +262,7 @@ fn build_noodle_shop_session(
         author_note: String::new(),
         author_note_depth: 4,
         author_note_role: elaina_core::domain::stage::PromptRole::System,
+        scene_constraints: Vec::new(),
         story_summary: String::new(),
         branch_summaries: BTreeMap::new(),
         chronicles: vec![],

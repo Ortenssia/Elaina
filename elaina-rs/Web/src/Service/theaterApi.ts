@@ -205,6 +205,7 @@ export const theaterApi = {
       authorNote?: string;
       authorNoteDepth?: number;
       authorNoteRole?: TheaterPromptRole;
+      sceneConstraints?: string[];
       storySummary?: string;
       compaction?: TheaterCompactionSettings;
       streamOutput?: boolean;

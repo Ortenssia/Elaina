@@ -3899,6 +3899,7 @@ impl TheaterManager {
             author_note: String::new(),
             author_note_depth: default_author_note_depth(),
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),
@@ -4293,6 +4294,29 @@ impl TheaterManager {
         } else {
             self.save_single_session(&mut catalog, session_id)?;
         }
+        Ok(updated)
+    }
+
+    /// Update player-pinned hard scene constraints (`<= 8` sanitized items, `<= 160` chars each)
+    /// injected with highest priority into `@D1` across all presets.
+    pub fn update_session_scene_constraints(
+        &self,
+        session_id: &str,
+        constraints: Vec<String>,
+    ) -> Result<TheaterSession> {
+        let sanitized = crate::domain::stage::sanitize_scene_constraints(&constraints);
+        let mut catalog = self.lock_catalog();
+        let updated = catalog
+            .sessions
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                session.scene_constraints = sanitized.clone();
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 

@@ -42,9 +42,11 @@ pub use codex::{
 };
 pub use episodic_memory::{
     extract_branch_episodic_events, extract_inline_summary_tag, render_episodic_memory_cue,
-    strip_details_blocks, BlockedPerspectiveDossierTrace, EpisodicContinuityTrace, EpisodicEvent,
-    EpisodicEventKind, EpisodicEventStatus, EpisodicExtractionInput, EpisodicExtractionResult,
-    EpisodicTurnSignal, EPISODIC_CUE_DEFAULT_MAX_TOKENS, EPISODIC_CUE_HARD_MAX_TOKENS,
+    render_episodic_memory_cue_with_constraints, sanitize_scene_constraints, strip_details_blocks,
+    BlockedPerspectiveDossierTrace, EpisodicContinuityTrace, EpisodicEvent, EpisodicEventKind,
+    EpisodicEventStatus, EpisodicExtractionInput, EpisodicExtractionResult, EpisodicTurnSignal,
+    DIRECTIVE_MAX_ACTIVE_ITEMS, DIRECTIVE_RECENCY_WINDOW_FLOORS, EPISODIC_CUE_DEFAULT_MAX_TOKENS,
+    EPISODIC_CUE_HARD_MAX_TOKENS, SCENE_CONSTRAINTS_MAX_ITEMS, SCENE_CONSTRAINT_MAX_CHARS,
 };
 pub use living_mind::{
     apply_director_review_action, build_mind_history_page, build_mind_journal_summary,

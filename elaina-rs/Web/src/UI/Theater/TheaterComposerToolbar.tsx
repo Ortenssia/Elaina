@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { commandBus } from "../../Service/commandBus";
-import type {
-  TheaterModelProfile,
-  TheaterSession,
-  TheaterTurn,
-  TheaterTurnMetrics,
+import {
+  theaterApi,
+  type TheaterModelProfile,
+  type TheaterSession,
+  type TheaterTurn,
+  type TheaterTurnMetrics,
 } from "../../Service/theaterApi";
 import type { TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
@@ -32,7 +33,7 @@ import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import type { TheaterScriptShortcutItem } from "./TheaterSessionScriptHost";
 import { isTheaterMobileRuntime } from "./utils/mobileRuntime";
-import { theaterOverlayStore } from "./stores";
+import { theaterOverlayStore, theaterSessionStore } from "./stores";
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
@@ -146,6 +147,35 @@ export interface TheaterComposerToolbarProps {
   closeLocalPopoversNonce?: number;
 }
 
+const SCENE_CONSTRAINT_MAX_COUNT = 8;
+const SCENE_CONSTRAINT_MAX_CHARS = 160;
+const QUICK_PIN_SCENE_CONSTRAINTS = [
+  "已被支开的角色无召唤不得再来打扰",
+  "本场景禁止门外敲门或偷听打断",
+  "当前场景保持在场角色独处",
+] as const;
+
+function normalizeSceneConstraintKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function sanitizeSceneConstraintsClient(items: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const capped = Array.from(trimmed).slice(0, SCENE_CONSTRAINT_MAX_CHARS).join("").trim();
+    if (!capped) continue;
+    const key = normalizeSceneConstraintKey(capped);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(capped);
+    if (out.length >= SCENE_CONSTRAINT_MAX_COUNT) break;
+  }
+  return out;
+}
+
 /**
  * Isolated composer footer toolbar (`设定`, `导戏`, `状态档案`, `续写灵感`, metrics ledger).
  */
@@ -247,6 +277,55 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   const [newQpLabel, setNewQpLabel] = useState("");
   const [newQpText, setNewQpText] = useState("");
   const [newQpKind, setNewQpKind] = useState<"ooc" | "send">("ooc");
+  const [constraintDraft, setConstraintDraft] = useState("");
+  const [savingConstraints, setSavingConstraints] = useState(false);
+  const [constraintError, setConstraintError] = useState<string | null>(null);
+
+  const pinnedConstraints = useMemo(
+    () => activeSession?.sceneConstraints ?? [],
+    [activeSession?.sceneConstraints],
+  );
+  const pinnedConstraintKeySet = useMemo(
+    () => new Set(pinnedConstraints.map(normalizeSceneConstraintKey)),
+    [pinnedConstraints],
+  );
+
+  const persistSceneConstraints = async (nextRaw: string[]) => {
+    const sessionId = activeSession?.id;
+    if (!sessionId || savingConstraints) return;
+    const sanitized = sanitizeSceneConstraintsClient(nextRaw);
+    setSavingConstraints(true);
+    setConstraintError(null);
+    try {
+      const updated = await theaterApi.updateSettings(sessionId, {
+        sceneConstraints: sanitized,
+      });
+      const handlers = theaterSessionStore.getHandlers();
+      handlers.onSessionUpdated(updated);
+      handlers.setActiveSession((prev) => (prev && prev.id === updated.id ? updated : prev));
+    } catch (err) {
+      setConstraintError(`保存失败：${String(err)}`);
+    } finally {
+      setSavingConstraints(false);
+    }
+  };
+
+  const handleAddSceneConstraint = (rawText?: string) => {
+    const candidate = (rawText ?? constraintDraft).trim();
+    if (!candidate) return;
+    if (pinnedConstraints.length >= SCENE_CONSTRAINT_MAX_COUNT) {
+      setConstraintError(`最多可同时钉选 ${SCENE_CONSTRAINT_MAX_COUNT} 条本场硬约束`);
+      return;
+    }
+    const key = normalizeSceneConstraintKey(candidate);
+    if (pinnedConstraintKeySet.has(key)) {
+      if (rawText === undefined) setConstraintDraft("");
+      return;
+    }
+    theaterFoley.playClick("soft");
+    if (rawText === undefined) setConstraintDraft("");
+    void persistSceneConstraints([...pinnedConstraints, candidate]);
+  };
   const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem("elaina_theater_desktop_notify") !== "0";
@@ -1115,66 +1194,86 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         )}
       </div>
 
-      {/* Director Guide / Impersonate / Quick Prompts (`导戏`) */}
+      {/* Director Guide / Pinned Scene Constraints / Impersonate / Quick Prompts (`导戏`) */}
       <div className="relative shrink-0">
-        {isModernTavernSurface ? (
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onCloseTopBarPopovers?.();
-              setToolkitMenuOpen(false);
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              setDirectorPopoverOpen((v) => !v);
-            }}
-            title="单次导演引导（OOC 发完自动清空）、快捷指令签与 AI 替我发言（Impersonate）"
-            className={`theater-modern-pill ${directorPopoverOpen ? "is-active" : ""}`}
-          >
-            <span>导戏</span>
-            {guidedNote.trim().length > 0 && (
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current opacity-85" />
-            )}
-          </button>
-        ) : (
-          <GrimoireButton
-            variant={directorPopoverOpen ? "seal" : "parchment"}
-            size="xs"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onCloseTopBarPopovers?.();
-              setToolkitMenuOpen(false);
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              setDirectorPopoverOpen((v) => !v);
-            }}
-            title="单次导演引导（OOC 发完自动清空）、快捷指令签与 AI 替我发言（Impersonate）"
-          >
-            <span>导戏</span>
-            {guidedNote.trim().length > 0 && (
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${
-                  directorPopoverOpen ? "bg-[#F5E0B5]" : "bg-[#9E3B49]"
-                }`}
-              />
-            )}
-          </GrimoireButton>
-        )}
+        {(() => {
+          const hasActiveDirectorRule =
+            guidedNote.trim().length > 0 || pinnedConstraints.length > 0;
+          const directorTooltip =
+            pinnedConstraints.length > 0
+              ? `单次导演引导、本场硬约束（已钉选 ${pinnedConstraints.length} 条，跨预设生效）、快捷指令签与 AI 替我发言`
+              : "单次导演引导（OOC 发完自动清空）、本场硬约束（Pin）、快捷指令签与 AI 替我发言（Impersonate）";
+          return isModernTavernSurface ? (
+            <button
+              type="button"
+              data-testid="director-popover-trigger"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
+                setToolkitMenuOpen(false);
+                setSparksPopoverOpen(false);
+                setMetricsPopoverOpen(false);
+                setScriptPopoverOpen(false);
+                setAmbientPopoverOpen(false);
+                setDirectorPopoverOpen((v) => !v);
+              }}
+              title={directorTooltip}
+              className={`theater-modern-pill ${directorPopoverOpen ? "is-active" : ""}`}
+            >
+              <span>导戏</span>
+              {pinnedConstraints.length > 0 && (
+                <span className="font-mono text-[10.5px] opacity-85">
+                  {pinnedConstraints.length}
+                </span>
+              )}
+              {hasActiveDirectorRule && (
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current opacity-85" />
+              )}
+            </button>
+          ) : (
+            <GrimoireButton
+              variant={directorPopoverOpen ? "seal" : "parchment"}
+              size="xs"
+              data-testid="director-popover-trigger"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
+                setToolkitMenuOpen(false);
+                setSparksPopoverOpen(false);
+                setMetricsPopoverOpen(false);
+                setScriptPopoverOpen(false);
+                setAmbientPopoverOpen(false);
+                setDirectorPopoverOpen((v) => !v);
+              }}
+              title={directorTooltip}
+            >
+              <span>导戏</span>
+              {pinnedConstraints.length > 0 && (
+                <span className="font-mono text-[10.5px] opacity-85">
+                  {pinnedConstraints.length}
+                </span>
+              )}
+              {hasActiveDirectorRule && (
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    directorPopoverOpen ? "bg-[#F5E0B5]" : "bg-[#9E3B49]"
+                  }`}
+                />
+              )}
+            </GrimoireButton>
+          );
+        })()}
 
         {directorPopoverOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[404px] max-w-[82vw] p-3.5 text-left text-[12.5px] text-[#2F2418] space-y-2.5">
+          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[424px] max-w-[88vw] max-h-[78vh] overflow-y-auto p-3.5 text-left text-[12.5px] text-[#2F2418] space-y-2.5">
             <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
               <span
                 style={{ fontFamily: "var(--font-display)" }}
                 className="inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]"
               >
                 <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
-                <span>导戏引导 · 替我发言 · 快捷签</span>
+                <span>导戏引导 · 本场硬约束 · 替我发言</span>
               </span>
               <button
                 type="button"
@@ -1207,6 +1306,186 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 placeholder="例：推进到次日清晨，让角色主动提起昨夜的约定；或作为「替我发言」的意图提示……"
                 className="w-full resize-none rounded-md border border-[#D8C29B] bg-[#FBF6EB] px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[#2F231D] focus:border-[#7A2A34] focus:outline-none"
               />
+            </div>
+
+            {/* Pinned Scene Constraints (`本场硬约束`) */}
+            <div
+              data-testid="director-scene-constraints-section"
+              className={`rounded-lg border p-2.5 space-y-2 ${
+                isDarkResolvedSurface
+                  ? "border-white/12 bg-white/[0.04]"
+                  : "border-[#DEC9A4] bg-[#FBF6EB]/85"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`text-[12px] font-semibold ${
+                      isDarkResolvedSurface ? "text-[#F0DFB9]" : "text-[#463423]"
+                    }`}
+                  >
+                    本场硬约束（Pin · 跨预设生效）
+                  </span>
+                  <span
+                    className={`rounded-full px-1.5 py-0 font-mono text-[10.5px] ${
+                      isDarkResolvedSurface
+                        ? "bg-white/10 text-[#D8CFC2]"
+                        : "bg-[#EFE3CA] text-[#6B5439]"
+                    }`}
+                  >
+                    {pinnedConstraints.length}/{SCENE_CONSTRAINT_MAX_COUNT}
+                  </span>
+                </div>
+                {pinnedConstraints.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingConstraints}
+                    data-testid="scene-constraints-clear-btn"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      void persistSceneConstraints([]);
+                    }}
+                    className={`text-[11.5px] hover:underline cursor-pointer disabled:opacity-50 ${
+                      isDarkResolvedSurface ? "text-rose-300" : "text-[#963434]"
+                    }`}
+                  >
+                    清空
+                  </button>
+                )}
+              </div>
+              <p
+                className={`m-0 text-[11px] leading-snug ${
+                  isDarkResolvedSurface ? "text-[#9CA3AF]" : "text-[#7D6A50]"
+                }`}
+              >
+                置顶注入近端上下文，切预设/更新预设不丢失，换场景可一键清空
+              </p>
+
+              {pinnedConstraints.length > 0 && (
+                <div className="space-y-1">
+                  {pinnedConstraints.map((item, idx) => (
+                    <div
+                      key={`${idx}-${item}`}
+                      data-testid="scene-constraint-pill"
+                      className={`flex items-start justify-between gap-1.5 rounded-md border px-2 py-1 text-[11.5px] leading-snug ${
+                        isDarkResolvedSurface
+                          ? "border-[#D8B986]/35 bg-[#D8B986]/10 text-[#EFE7D8]"
+                          : "border-[#D4BA8B] bg-[#FFFDF8] text-[#3B2C1D]"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 break-words">{item}</span>
+                      <button
+                        type="button"
+                        disabled={savingConstraints}
+                        aria-label={`取消钉选约束：${item}`}
+                        title="移除此条硬约束"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          void persistSceneConstraints(
+                            pinnedConstraints.filter((_, i) => i !== idx),
+                          );
+                        }}
+                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors cursor-pointer disabled:opacity-40 ${
+                          isDarkResolvedSurface
+                            ? "text-[#B8B0A2] hover:bg-white/10 hover:text-rose-300"
+                            : "text-[#8E7858] hover:bg-black/5 hover:text-[#8E313D]"
+                        }`}
+                      >
+                        <XIcon className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={SCENE_CONSTRAINT_MAX_CHARS}
+                  disabled={!activeSession?.id || savingConstraints}
+                  data-testid="scene-constraint-input"
+                  value={constraintDraft}
+                  onChange={(e) => {
+                    setConstraintDraft(e.target.value);
+                    if (constraintError) setConstraintError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleAddSceneConstraint();
+                    }
+                  }}
+                  placeholder={
+                    pinnedConstraints.length >= SCENE_CONSTRAINT_MAX_COUNT
+                      ? "已达 8 条上限，可先移除旧约束"
+                      : "输入本场硬约束（回车钉选，最多 160 字）……"
+                  }
+                  className={`min-w-0 flex-1 rounded border px-2.5 py-1 text-[12px] focus:outline-none disabled:opacity-55 ${
+                    isDarkResolvedSurface
+                      ? "border-white/15 bg-[#161920] text-[#E5E7EB] placeholder:text-[#7E8694] focus:border-[#D8B986]"
+                      : "border-[#D8C29B] bg-white/90 text-[#2F231D] focus:border-[#7A2A34]"
+                  }`}
+                />
+                <GrimoireButton
+                  variant="seal"
+                  size="xs"
+                  data-testid="scene-constraint-pin-btn"
+                  disabled={
+                    !activeSession?.id ||
+                    savingConstraints ||
+                    !constraintDraft.trim() ||
+                    pinnedConstraints.length >= SCENE_CONSTRAINT_MAX_COUNT
+                  }
+                  onClick={() => handleAddSceneConstraint()}
+                >
+                  {savingConstraints ? "保存…" : "钉选"}
+                </GrimoireButton>
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                {QUICK_PIN_SCENE_CONSTRAINTS.map((presetText) => {
+                  const alreadyPinned = pinnedConstraintKeySet.has(
+                    normalizeSceneConstraintKey(presetText),
+                  );
+                  const disabled =
+                    !activeSession?.id ||
+                    savingConstraints ||
+                    alreadyPinned ||
+                    pinnedConstraints.length >= SCENE_CONSTRAINT_MAX_COUNT;
+                  return (
+                    <button
+                      key={presetText}
+                      type="button"
+                      disabled={disabled}
+                      data-testid="scene-constraint-quick-pin"
+                      onClick={() => handleAddSceneConstraint(presetText)}
+                      className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                        alreadyPinned
+                          ? isDarkResolvedSurface
+                            ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-200 cursor-default"
+                            : "border-[#8FB89D] bg-[#EAF4EC] text-[#2F5334] cursor-default"
+                          : disabled
+                            ? "border-[#D6C3A0]/50 opacity-45 cursor-not-allowed"
+                            : isDarkResolvedSurface
+                              ? "border-white/15 bg-white/[0.04] text-[#D1C7B7] hover:bg-white/10 cursor-pointer"
+                              : "border-[#D6BE96] bg-[#FFFDF8] text-[#5B452E] hover:bg-[#EFE2C6] cursor-pointer"
+                      }`}
+                    >
+                      {alreadyPinned ? `✓ ${presetText}` : `+ ${presetText}`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {constraintError && (
+                <div
+                  className={`text-[11px] ${
+                    isDarkResolvedSurface ? "text-rose-300" : "text-[#963434]"
+                  }`}
+                >
+                  {constraintError}
+                </div>
+              )}
             </div>
 
             {/* Impersonate Action */}

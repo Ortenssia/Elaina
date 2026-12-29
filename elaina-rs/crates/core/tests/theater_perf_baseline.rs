@@ -102,6 +102,7 @@ fn make_empty_session(id: &str, card_id: &str) -> TheaterSession {
         author_note: String::new(),
         author_note_depth: 4,
         author_note_role: PromptRole::System,
+        scene_constraints: Vec::new(),
         story_summary: String::new(),
         branch_summaries: BTreeMap::new(),
         chronicles: Vec::new(),

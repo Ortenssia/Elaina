@@ -1,6 +1,6 @@
 # Theater Phase 5.2 — Episodic Continuity & Character Perspective Integrity Plan
 
-**Status**: Completed & Verified (2026-12-29) — Phase 5.2 & 5.2B shipped and Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Completed & Verified (2026-12-29) — Phase 5.2, 5.2B & 5.2C shipped and Debug deployed to `Startup/elaina-tauri-debug.exe`.
 **Aligned With**: [THEATER_ARCHITECTURE.md](../reference/THEATER_ARCHITECTURE.md), [THEATER_CONSCIOUSNESS_PLAN.md](./THEATER_CONSCIOUSNESS_PLAN.md), and [THEATER_WORLD_SYSTEM_PLAN.md](./THEATER_WORLD_SYSTEM_PLAN.md).
 
 ## Scope
@@ -131,3 +131,36 @@ Eliminate perspective bleed in sidecar character dossiers, track active branch-l
 - **Problems encountered**: `theater_perf_baseline::baseline_warm_index_cold_load_and_memory_governance` hit a pre-existing live-library ceiling (`307,561 B > 300 KiB` due to local `Data/Theater/` growing to 129 cards / 86 sessions; verified 0 bytes added to slim catalog summaries by Phase 5.2B).
 - **Remaining risks/follow-up**: Consider scaling `theater_perf_baseline.rs:1605` to a per-entity ceiling (`max(300 KiB, (cards + sessions) * 2 KiB)`); manual desktop click-through of the Inspector Memory Audit panel remains pending.
 - **Commit**: `feat(theater): phase 5.2b memory accuracy, double-escaped regex repair, tier RAG, and memory audit`
+
+---
+
+## Phase 5.2C Planning Record: Player Directive Guardrails, Anti-Repetitive-Interruption Discipline & Pinned Scene Constraints
+
+- **Goal & Problem**: Prevent presets containing aggressive pacing or interruption instructions (such as proactive plot-push rules or `<background>` countdown hooks) from ignoring explicit player dismissal/deferral orders or looping door-knock/eavesdrop interruptions across consecutive turns, without requiring users to hand-edit third-party presets that overwrite on update. Zero extra LLM calls; cross-preset `@D1` protection.
+- **Scope**:
+  1. **Pure Domain Directive & `@D1` Guardrail (`crates/core/src/domain/stage/episodic_memory.rs`)**:
+     - Add `EpisodicEventKind::Directive` extracted strictly from recent player inputs over a 6-floor rolling recency window (capturing explicit dismissal/deferral orders and resolving them upon player countermand or summon).
+     - Add `pinned_constraint_count` and `active_directive_count` to `EpisodicContinuityTrace`, and render `@D1` in priority order (**Pinned Scene Constraints -> Active Player Directives -> Episodic Events**) with a concise directive-obedience and anti-repetitive-interruption discipline note.
+  2. **Session Persistence & Protocol (`crates/core/src/runtime/theater/{models.rs,dispatch.rs,mod.rs,helpers.rs,index_store.rs,archive_io.rs}`, `crates/core/src/service/performance/prompt_assembler.rs`)**:
+     - Add `#[serde(default)] scene_constraints: Vec<String>` (`sceneConstraints` JSON / `scene_constraints` update param, sanitized to at most 8 entries of `<= 160` characters each) and wire it into `@D1` prompt assembly.
+  3. **Frontend Pinned Constraints & Inspector Visibility (`elaina-rs/Web/src/Service/{theaterTypes.ts,theaterApi.ts,commandBus.ts}`, `elaina-rs/Web/src/UI/Theater/{TheaterComposerToolbar.tsx,Codex/InspectorTab.tsx}`)**:
+     - Add compact pinned scene-constraint chips, free-text input, and 3 one-click quick-pin presets inside the Director popover (plus an active count badge on the Director toolbar button).
+     - Surface a dedicated Directive badge and pinned-constraint / active-directive counters in `Codex/InspectorTab.tsx`.
+  4. **Synthetic Integration Tests (`crates/core/tests/theater_memory_audit.rs`)**:
+     - Cover directive extraction, 6-floor recency expiry, countermand/summon resolution, and pinned `scene_constraints` persistence plus `@D1` priority injection.
+- **Affected surfaces**: `elaina-rs/crates/core/src/domain/stage/{episodic_memory.rs,codex.rs}`, `elaina-rs/crates/core/src/service/performance/prompt_assembler.rs`, `elaina-rs/crates/core/src/runtime/theater/{models.rs,dispatch.rs,mod.rs,helpers.rs,index_store.rs,archive_io.rs}`, `elaina-rs/crates/core/tests/theater_memory_audit.rs`, `elaina-rs/Web/src/Service/{theaterTypes.ts,theaterApi.ts,commandBus.ts}`, `elaina-rs/Web/src/UI/Theater/{TheaterComposerToolbar.tsx,Codex/InspectorTab.tsx}`.
+- **Path/OS compatibility check**: Pure Rust domain/runtime logic and React/TypeScript UI; zero OS-specific APIs or hard-coded paths; works identically on desktop and Android (`elaina-core --no-default-features`).
+- **Verification**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:protocol`, `check:docs`, `check:theater-unit`), `check:theater-worldinfo`, `check:theater-compat`, `cargo check --workspace --all-targets`, `cargo check -p elaina-theater-android`, `cargo test -p elaina-core --no-default-features --lib`, all Theater integration suites (incl. `theater_memory_audit`), `cargo test -p elaina-tauri --lib`, and Debug `cargo build -p elaina-tauri`.
+- **Real-run plan**: Verify deterministic Rust unit/integration suites, Web build, Playwright compat checks, and Windows Debug compilation; interactive Director popover UX and live multi-turn directive compliance remain for user desktop confirmation.
+- **Startup sync plan**: Deploy verified Debug build atomically to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (Release `Startup/elaina-tauri.exe` untouched).
+- **Rollback/follow-up risks**: `scene_constraints` uses `#[serde(default)]` for full backward compatibility; rollback is a clean revert commit without mutating user presets, saved sessions, or the Release binary.
+
+### Phase 5.2C Result Record
+
+- **Changed**: Added `EpisodicEventKind::Directive` (extracted from recent player inputs over a 6-floor rolling window with countermand/summon resolution), `pinned_constraint_count`/`active_directive_count` trace fields, and prioritized `@D1` guardrail rendering (**Pinned Scene Constraints -> Active Player Directives -> Episodic Events**) with directive-obedience and anti-repetitive-interruption discipline (`domain/stage/{episodic_memory.rs,mod.rs}`); added `#[serde(default)] scene_constraints: Vec<String>` (`<= 8` entries, `<= 160` chars) persistence and IPC wiring (`runtime/theater/{models.rs,dispatch.rs,mod.rs,helpers.rs,index_store.rs,archive_io.rs}`); added Director popover pinned-constraint chips, free-text input, 3 quick-pin presets, active count badge, and Inspector Directive badge/counters (`Web/src/Service/{commandBus.ts,theaterApi.ts,theaterTypes.ts}`, `Web/src/UI/Theater/{TheaterComposerToolbar.tsx,Codex/InspectorTab.tsx}`); added 3 synthetic integration tests in `crates/core/tests/theater_memory_audit.rs` (plus struct-literal sync in `theater_offstage_agenda.rs` and `theater_perf_baseline.rs`).
+- **Verified**: Web `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [249 links / 57 files], `check:core-boundaries` [0 debt, 0 violations], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`); Rust `cargo check --workspace --all-targets`, `cargo check -p elaina-theater-android` (0 warnings in `elaina-core` lib & `elaina-theater-android`), `cargo test -p elaina-core --no-default-features --lib` (`930/930`, 7 ignored), all 7 Theater integration suites (`76/76`: `theater_memory_audit` 8/8, `episodic_continuity` 4/4, `phase5_living_world` 7/7, `preset_compat` 10/10, `world_inference` 24/24, `offstage_agenda` 5/5, `long_rp_regression` 18/18), `cargo test -p elaina-tauri --lib` (`56/56`), and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Rust unit/integration suites (default & Android `--no-default-features`), Web build, pure-Node Theater checks, headless Chromium Playwright compat suite, and Windows Debug compilation passed; live desktop click-through of the Director pinned-constraints UI and real-model multi-turn directive obedience remain pending manual verification.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 76.2 MB, SHA-256 `F9392FEEDFF9E3E3D85E7B74D51128D799BBA4672B41A8E2E02267A95AE99263`; no running copy stopped; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: Observed a transient pre-existing Playwright `theater_cancel_turn` click/timer sensitivity under heavy concurrent CPU load during `check:theater-compat` that passed cleanly on idle CPU (`29s`, zero Phase 5.2C changes to turn runner/composer cancel path).
+- **Remaining risks/follow-up**: Manual desktop click-through of Director pinned constraints and live multi-turn model obedience testing remain pending; `scene_constraints` stays backward compatible via `#[serde(default)]`.
+- **Commit**: `feat(theater): phase 5.2c player directive guardrails and pinned scene constraints`

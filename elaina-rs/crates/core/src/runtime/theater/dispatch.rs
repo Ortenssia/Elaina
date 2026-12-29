@@ -1069,6 +1069,11 @@ impl crate::runtime::AppRuntime {
                     .payload
                     .get("author_note_role")
                     .and_then(|v| serde_json::from_value::<PromptRole>(v.clone()).ok());
+                let scene_constraints = command
+                    .payload
+                    .get("scene_constraints")
+                    .or_else(|| command.payload.get("sceneConstraints"))
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
                 let story_summary = command
                     .payload
                     .get("story_summary")
@@ -1140,6 +1145,14 @@ impl crate::runtime::AppRuntime {
                                 author_note_role,
                                 story_summary,
                             )
+                        } else {
+                            Ok(session)
+                        }
+                    })
+                    .and_then(|session| {
+                        if let Some(constraints) = scene_constraints {
+                            self.theater
+                                .update_session_scene_constraints(session_id, constraints)
                         } else {
                             Ok(session)
                         }

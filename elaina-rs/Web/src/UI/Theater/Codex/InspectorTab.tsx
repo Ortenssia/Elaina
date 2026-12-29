@@ -948,6 +948,7 @@ export default function InspectorTab({
                 commission: "委托",
                 debt_or_contract: "契约",
                 confrontation: "冲突",
+                directive: "指令",
               };
               const statusLabels: Record<string, string> = {
                 pending: "未决",
@@ -1002,6 +1003,30 @@ export default function InspectorTab({
                       >
                         活跃 {ec.activeEventCount} · 已结清 {ec.resolvedEventCount}
                       </span>
+                      {(ec.pinnedConstraintCount ?? 0) > 0 && (
+                        <span
+                          data-testid="inspector-pinned-constraints-badge"
+                          className={`rounded-full border px-2 py-0.5 font-medium ${
+                            isDarkCodex
+                              ? "border-[#D8B986]/50 bg-[#D8B986]/18 text-[#F4E3BC]"
+                              : "border-[#C5A265]/75 bg-[#FBF1DA] text-[#6E4D1F]"
+                          }`}
+                        >
+                          硬约束 {ec.pinnedConstraintCount} 条
+                        </span>
+                      )}
+                      {(ec.activeDirectiveCount ?? 0) > 0 && (
+                        <span
+                          data-testid="inspector-active-directives-badge"
+                          className={`rounded-full border px-2 py-0.5 font-medium ${
+                            isDarkCodex
+                              ? "border-rose-400/45 bg-rose-500/18 text-rose-200"
+                              : "border-[#C97B84]/70 bg-[#FAF0EE] text-[#8A2E3A]"
+                          }`}
+                        >
+                          玩家指令 {ec.activeDirectiveCount} 条
+                        </span>
+                      )}
                       {ec.staleDossierCount > 0 && (
                         <span
                           className={`rounded-full border px-2 py-0.5 font-medium ${
@@ -1067,9 +1092,13 @@ export default function InspectorTab({
                                 <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                   <span
                                     className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
-                                      isDarkCodex
-                                        ? "bg-indigo-500/20 text-indigo-200"
-                                        : "bg-[#EEF1F8] text-[#38487E]"
+                                      ev.kind === "directive"
+                                        ? isDarkCodex
+                                          ? "bg-rose-500/22 text-rose-200"
+                                          : "bg-[#FAF0EE] text-[#8A2E3A]"
+                                        : isDarkCodex
+                                          ? "bg-indigo-500/20 text-indigo-200"
+                                          : "bg-[#EEF1F8] text-[#38487E]"
                                     }`}
                                   >
                                     {kindLabel}

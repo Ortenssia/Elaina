@@ -15,6 +15,10 @@ use super::universal_state::{TheaterCommitmentStatus, TheaterUniversalCommitment
 
 pub const EPISODIC_CUE_DEFAULT_MAX_TOKENS: usize = 600;
 pub const EPISODIC_CUE_HARD_MAX_TOKENS: usize = 800;
+pub const SCENE_CONSTRAINTS_MAX_ITEMS: usize = 8;
+pub const SCENE_CONSTRAINT_MAX_CHARS: usize = 160;
+pub const DIRECTIVE_RECENCY_WINDOW_FLOORS: usize = 6;
+pub const DIRECTIVE_MAX_ACTIVE_ITEMS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,6 +28,7 @@ pub enum EpisodicEventKind {
     Commission,
     DebtOrContract,
     Confrontation,
+    Directive,
 }
 
 impl EpisodicEventKind {
@@ -34,6 +39,7 @@ impl EpisodicEventKind {
             Self::Commission => "委托",
             Self::DebtOrContract => "契约",
             Self::Confrontation => "冲突",
+            Self::Directive => "指令",
         }
     }
 }
@@ -109,6 +115,42 @@ pub struct EpisodicContinuityTrace {
     pub max_dossier_lag_floors: usize,
     #[serde(default)]
     pub blocked_perspective_dossiers: Vec<BlockedPerspectiveDossierTrace>,
+    #[serde(default)]
+    pub pinned_constraint_count: usize,
+    #[serde(default)]
+    pub active_directive_count: usize,
+}
+
+/// Sanitize player-pinned hard scene constraints: trim whitespace, drop empty items, cap each
+/// entry to 160 chars, deduplicate via normalized key preserving order, and cap to 8 items.
+pub fn sanitize_scene_constraints(items: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for raw in items {
+        let collapsed = raw
+            .replace(['\r', '\n'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let trimmed = collapsed.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let capped: String = trimmed.chars().take(SCENE_CONSTRAINT_MAX_CHARS).collect();
+        let capped_trimmed = capped.trim();
+        if capped_trimmed.is_empty() {
+            continue;
+        }
+        let key = normalize_key(capped_trimmed);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        out.push(capped_trimmed.to_string());
+        if out.len() >= SCENE_CONSTRAINTS_MAX_ITEMS {
+            break;
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default)]
@@ -383,6 +425,7 @@ fn find_trigger_byte_pos(clause: &str, kind: EpisodicEventKind) -> Option<usize>
         EpisodicEventKind::Confrontation => &[
             "对峙", "摊牌", "质问", "讨说法", "算账", "审问", "交涉", "当面说清",
         ],
+        EpisodicEventKind::Directive => &[],
     };
     kws.iter().filter_map(|k| clause.find(k)).min()
 }
@@ -548,7 +591,188 @@ fn has_resolution_cue(clause: &str, kind: EpisodicEventKind) -> bool {
                 .iter()
                 .any(|k| lower.contains(k))
         }
+        EpisodicEventKind::Directive => false,
     }
+}
+
+const DIRECTIVE_DISMISSAL_CUES: &[&str] = &[
+    "不必了",
+    "不用了",
+    "别打扰",
+    "不要打扰",
+    "勿打扰",
+    "先退下",
+    "退下",
+    "滚出去",
+    "出去",
+    "别进来",
+    "不要进来",
+    "别敲门",
+    "不要敲门",
+    "别来烦",
+    "不要来烦",
+    "没叫你",
+    "不叫你",
+    "别过来",
+    "不要过来",
+    "不需要你",
+    "不用你",
+    "离远点",
+    "leave us",
+    "do not disturb",
+    "don't disturb",
+    "dismissed",
+];
+
+const DIRECTIVE_DEFERRAL_CUES: &[&str] = &[
+    "待会让",
+    "等会让",
+    "等会儿让",
+    "一会儿让",
+    "稍后让",
+    "回头让",
+    "之后让",
+    "送下去就行",
+    "拿下去就行",
+    "端下去就行",
+    "去取就行",
+    "自己送下去",
+    "自己拿下去",
+    "自己收拾",
+    "不用来收",
+    "不必来收",
+    "晚点再",
+];
+
+const DIRECTIVE_DOORWAY_ROLE_NOUNS: &[&str] = &["管家", "门外", "女仆", "侍女", "仆人", "侍从"];
+
+fn has_player_directive_cue(user_input: &str) -> bool {
+    let lower = user_input.to_ascii_lowercase();
+    DIRECTIVE_DISMISSAL_CUES.iter().any(|k| lower.contains(k))
+        || DIRECTIVE_DEFERRAL_CUES.iter().any(|k| lower.contains(k))
+}
+
+fn has_non_negated_summon_countermand(user_input: &str) -> bool {
+    let lower = user_input.to_ascii_lowercase();
+    const NEGATED_SUMMON_CUES: &[&str] = &[
+        "别进来",
+        "不要进来",
+        "不准进来",
+        "不许进来",
+        "不用进来",
+        "不必进来",
+        "别过来",
+        "不要过来",
+        "不准过来",
+        "不用过来",
+        "别叫",
+        "不要叫",
+        "不用叫",
+        "没叫",
+        "不叫",
+        "别请",
+        "don't come in",
+        "do not come in",
+        "don't enter",
+        "do not enter",
+    ];
+    if NEGATED_SUMMON_CUES.iter().any(|k| lower.contains(k)) {
+        return false;
+    }
+    const SUMMON_CUES: &[&str] = &[
+        "可以进来了",
+        "进来吧",
+        "进来",
+        "请进",
+        "过来吧",
+        "过来",
+        "叫来",
+        "come in",
+        "enter",
+    ];
+    if SUMMON_CUES.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    // Check `叫/让/请 ... 进来/过来` patterns.
+    for verb in ["叫", "让", "请"] {
+        if let Some(vpos) = user_input.find(verb) {
+            let tail = &user_input[vpos + verb.len()..];
+            if tail.contains("进来") || tail.contains("过来") || tail.contains("进屋") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn infer_directive_targets(
+    user_input: &str,
+    prev_turn: Option<&EpisodicTurnSignal>,
+    non_player_actors: &[String],
+) -> Vec<String> {
+    let mut targets: Vec<String> = Vec::new();
+    for actor in non_player_actors {
+        let a = actor.trim();
+        if !a.is_empty() && user_input.contains(a) {
+            push_unique_actor(&mut targets, a);
+        }
+    }
+    let mut matched_role_noun = false;
+    for role in DIRECTIVE_DOORWAY_ROLE_NOUNS {
+        if user_input.contains(role) {
+            matched_role_noun = true;
+            push_unique_actor(&mut targets, role);
+        }
+    }
+
+    // If the player addressed a doorway/staff role noun (e.g. "对门外说" / "对管家说") — even when
+    // another known actor is mentioned inside a deferral clause like "待会让莉莉丝送下去就行" —
+    // check the immediately preceding turn's summary / trailing 500 chars of clean prose so "门外"
+    // still links to the doorway actor (e.g. "老管家格雷" / "老约翰").
+    let has_named_actor = targets.iter().any(|t| {
+        non_player_actors
+            .iter()
+            .any(|a| normalize_key(a) == normalize_key(t))
+    });
+    if !has_named_actor || matched_role_noun {
+        if let Some(prev) = prev_turn {
+            let mut prev_window = String::new();
+            if let Some(ref sum) = prev.summary_text {
+                prev_window.push_str(sum);
+                prev_window.push('\n');
+            }
+            if !prev.assistant_prose.trim().is_empty() {
+                let cleaned = strip_details_blocks(&prev.assistant_prose);
+                let chars: Vec<char> = cleaned.chars().collect();
+                let start = chars.len().saturating_sub(500);
+                prev_window.extend(&chars[start..]);
+            }
+            let prev_has_doorway = matched_role_noun
+                || ["门外", "敲门", "门口", "管家", "女仆", "侍女", "仆人", "侍从", "走廊"]
+                    .iter()
+                    .any(|k| prev_window.contains(k));
+            if prev_has_doorway {
+                let mut linked: Vec<String> = Vec::new();
+                for actor in non_player_actors {
+                    let a = actor.trim();
+                    if !a.is_empty()
+                        && prev_window.contains(a)
+                        && !targets.iter().any(|t| normalize_key(t) == normalize_key(a))
+                    {
+                        push_unique_actor(&mut linked, a);
+                    }
+                }
+                if !linked.is_empty() {
+                    // Put newly linked doorway actor(s) first, followed by existing targets/role nouns.
+                    for existing in targets {
+                        push_unique_actor(&mut linked, &existing);
+                    }
+                    targets = linked;
+                }
+            }
+        }
+    }
+    targets
 }
 
 fn split_clauses(text: &str) -> Vec<String> {
@@ -923,8 +1147,99 @@ pub fn extract_branch_episodic_events(
     }
 
     // 3. Chronologically scan branch turns for new events, arc progression, and resolution.
+    let current_branch_floor = input.turns.iter().map(|t| t.floor).max().unwrap_or(0);
+    let player_key = normalize_key(input.player_name);
+    let non_player_actors: Vec<String> = all_actors
+        .iter()
+        .filter(|a| {
+            let k = normalize_key(a);
+            !k.is_empty() && k != player_key
+        })
+        .cloned()
+        .collect();
+
     let mut next_turn_event_seq = 1usize;
-    for turn in input.turns {
+    let mut next_directive_seq = 1usize;
+    for (turn_idx, turn) in input.turns.iter().enumerate() {
+        // 3a. Phase 5.2C: Extract player Directives strictly from `turn.user_input` and handle
+        //     subsequent countermand/summon resolution on active Directives.
+        if let Some(ref ui) = turn.user_input {
+            let ui_trimmed = ui.trim();
+            if !ui_trimmed.is_empty() {
+                if has_non_negated_summon_countermand(ui_trimmed) {
+                    let mentioned_actors: Vec<String> = non_player_actors
+                        .iter()
+                        .filter(|a| ui_trimmed.contains(a.as_str()))
+                        .cloned()
+                        .collect();
+                    let mentioned_roles: Vec<&str> = DIRECTIVE_DOORWAY_ROLE_NOUNS
+                        .iter()
+                        .copied()
+                        .filter(|r| ui_trimmed.contains(r))
+                        .collect();
+                    for ev in &mut events {
+                        if ev.kind != EpisodicEventKind::Directive
+                            || ev.status == EpisodicEventStatus::Resolved
+                        {
+                            continue;
+                        }
+                        let specific_match = if mentioned_actors.is_empty() && mentioned_roles.is_empty() {
+                            true
+                        } else {
+                            ev.targets.iter().any(|t| {
+                                let tk = normalize_key(t);
+                                mentioned_actors.iter().any(|a| normalize_key(a) == tk)
+                                    || mentioned_roles.iter().any(|r| normalize_key(r) == tk)
+                            })
+                        };
+                        if specific_match {
+                            ev.status = EpisodicEventStatus::Resolved;
+                            push_unique_floor(&mut ev.evidence_floors, turn.floor);
+                            ev.last_updated_floor = ev.last_updated_floor.max(turn.floor);
+                            ev.latest_update = Some(truncate_chars(ui_trimmed, 90));
+                        }
+                    }
+                }
+
+                if has_player_directive_cue(ui_trimmed) {
+                    let prev_turn = turn_idx.checked_sub(1).and_then(|i| input.turns.get(i));
+                    let targets = infer_directive_targets(ui_trimmed, prev_turn, &non_player_actors);
+                    let expired = current_branch_floor.saturating_sub(turn.floor)
+                        > DIRECTIVE_RECENCY_WINDOW_FLOORS;
+                    let status = if expired {
+                        EpisodicEventStatus::Resolved
+                    } else {
+                        EpisodicEventStatus::Pending
+                    };
+                    let initiator = (!input.player_name.trim().is_empty())
+                        .then(|| input.player_name.trim().to_string());
+                    let target_summary = if targets.is_empty() {
+                        "相关角色".to_string()
+                    } else {
+                        targets.join("/")
+                    };
+                    let title = truncate_chars(&format!("支开/安排：{target_summary}"), 44);
+                    events.push(EpisodicEvent {
+                        id: format!("ep_dir_{}_{}", turn.floor, next_directive_seq),
+                        kind: EpisodicEventKind::Directive,
+                        status,
+                        title,
+                        initiator,
+                        targets,
+                        companions: Vec::new(),
+                        scheduled_time: None,
+                        location: turn.scene_location.clone(),
+                        reason: Some(truncate_chars(ui_trimmed, 100)),
+                        latest_update: Some(truncate_chars(ui_trimmed, 100)),
+                        evidence_floors: vec![turn.floor],
+                        witnesses: Vec::new(),
+                        last_updated_floor: turn.floor,
+                    });
+                    next_directive_seq += 1;
+                }
+            }
+        }
+
         let mut combined_clauses: Vec<(String, bool /* is_user_input */)> = Vec::new();
         if let Some(ref sum) = turn.summary_text {
             for c in split_clauses(sum) {
@@ -1189,15 +1504,42 @@ pub fn extract_branch_episodic_events(
         }
     }
 
-    // Sort active events: InProgress first, then Pending, then newest floor first.
+    // Cap active Directives to the 3 most recent (older ones retire to `resolved_events`).
+    let mut active_directive_indices: Vec<(usize, usize)> = active_events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == EpisodicEventKind::Directive)
+        .map(|(idx, e)| (idx, e.last_updated_floor))
+        .collect();
+    if active_directive_indices.len() > DIRECTIVE_MAX_ACTIVE_ITEMS {
+        active_directive_indices.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        let keep_set: BTreeSet<usize> = active_directive_indices
+            .iter()
+            .take(DIRECTIVE_MAX_ACTIVE_ITEMS)
+            .map(|(idx, _)| *idx)
+            .collect();
+        let mut next_active = Vec::with_capacity(active_events.len());
+        for (idx, mut ev) in active_events.into_iter().enumerate() {
+            if ev.kind == EpisodicEventKind::Directive && !keep_set.contains(&idx) {
+                ev.status = EpisodicEventStatus::Resolved;
+                resolved_events.push(ev);
+            } else {
+                next_active.push(ev);
+            }
+        }
+        active_events = next_active;
+    }
+
+    // Sort active events: Directive first (newest first), then InProgress, then Pending.
     active_events.sort_by(|a, b| {
-        let rank = |s: EpisodicEventStatus| match s {
-            EpisodicEventStatus::InProgress => 0u8,
-            EpisodicEventStatus::Pending => 1u8,
-            EpisodicEventStatus::Resolved => 2u8,
+        let rank = |ev: &EpisodicEvent| match (ev.kind, ev.status) {
+            (EpisodicEventKind::Directive, _) => 0u8,
+            (_, EpisodicEventStatus::InProgress) => 1u8,
+            (_, EpisodicEventStatus::Pending) => 2u8,
+            (_, EpisodicEventStatus::Resolved) => 3u8,
         };
-        rank(a.status)
-            .cmp(&rank(b.status))
+        rank(a)
+            .cmp(&rank(b))
             .then_with(|| b.last_updated_floor.cmp(&a.last_updated_floor))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -1271,19 +1613,76 @@ fn format_event_line(ev: &EpisodicEvent, latest_cap_chars: usize) -> String {
     )
 }
 
+const ANTI_REPEAT_DISCIPLINE_LINE: &str = "纪律：已被玩家明确支开、谢绝或交代暂缓处理的角色必须切实服从，严禁短时间内以相同理由反复上门敲门、偷听或打断（场外伏笔亦不得推翻玩家刚下达的安排）；推进剧情须改由在场互动或全新的不可替代事由驱动。";
+
+fn format_directive_line(ev: &EpisodicEvent, quote_cap_chars: usize) -> String {
+    let floor = ev
+        .evidence_floors
+        .first()
+        .copied()
+        .unwrap_or(ev.last_updated_floor);
+    let actor = ev.initiator.as_deref().unwrap_or("玩家");
+    let target_label = if ev.targets.is_empty() {
+        "相关角色".to_string()
+    } else {
+        ev.targets.join("/")
+    };
+    let raw_quote = ev
+        .latest_update
+        .as_deref()
+        .or(ev.reason.as_deref())
+        .unwrap_or(&ev.title);
+    let quote = truncate_chars(raw_quote, quote_cap_chars);
+    format!("- 第 {floor} 幕：{actor}已明确告知{target_label}「{quote}」")
+}
+
 /// Render a compact `@D1` episodic continuity cue strictly capped at `<= 800` tokens.
-/// Returns `(String::new(), 0, Vec::new())` when no active events exist.
+/// Returns `(String::new(), 0, Vec::new())` when no active events or directives exist.
 pub fn render_episodic_memory_cue(
     events: &[EpisodicEvent],
     current_scene_actors: &[String],
     max_tokens: usize,
 ) -> (String, usize, Vec<EpisodicEvent>) {
-    let mut active: Vec<EpisodicEvent> = events
+    render_episodic_memory_cue_with_constraints(events, &[], current_scene_actors, max_tokens)
+}
+
+/// Render a prioritized `@D1` continuity & guardrail block strictly within `<= 800` tokens:
+/// 1. Player-pinned hard scene constraints (`scene_constraints`),
+/// 2. Active recent player directives (`EpisodicEventKind::Directive`, up to 3),
+/// 3. Concise directive-obedience & anti-repetitive-interruption discipline line (whenever 1 or 2 exist),
+/// 4. Active episodic events (`Invitation`/`Promise`/`Commission`/`DebtOrContract`/`Confrontation`).
+///
+/// Returns `(String::new(), 0, Vec::new())` when all three sources are empty (zero overhead).
+pub fn render_episodic_memory_cue_with_constraints(
+    events: &[EpisodicEvent],
+    scene_constraints: &[String],
+    current_scene_actors: &[String],
+    max_tokens: usize,
+) -> (String, usize, Vec<EpisodicEvent>) {
+    let pinned = sanitize_scene_constraints(scene_constraints);
+    let mut active_directives: Vec<EpisodicEvent> = events
         .iter()
-        .filter(|e| e.status != EpisodicEventStatus::Resolved)
+        .filter(|e| {
+            e.status != EpisodicEventStatus::Resolved && e.kind == EpisodicEventKind::Directive
+        })
         .cloned()
         .collect();
-    if active.is_empty() {
+    active_directives.sort_by(|a, b| {
+        b.last_updated_floor
+            .cmp(&a.last_updated_floor)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    active_directives.truncate(DIRECTIVE_MAX_ACTIVE_ITEMS);
+
+    let mut other_events: Vec<EpisodicEvent> = events
+        .iter()
+        .filter(|e| {
+            e.status != EpisodicEventStatus::Resolved && e.kind != EpisodicEventKind::Directive
+        })
+        .cloned()
+        .collect();
+
+    if pinned.is_empty() && active_directives.is_empty() && other_events.is_empty() {
         return (String::new(), 0, Vec::new());
     }
 
@@ -1299,7 +1698,7 @@ pub fn render_episodic_memory_cue(
         .filter(|s| !s.is_empty())
         .collect();
 
-    active.sort_by(|a, b| {
+    other_events.sort_by(|a, b| {
         let a_hit = event_matches_scene_actors(a, &scene_keys);
         let b_hit = event_matches_scene_actors(b, &scene_keys);
         let rank = |s: EpisodicEventStatus| match s {
@@ -1314,38 +1713,114 @@ pub fn render_episodic_memory_cue(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    const HEADER: &str = "[近期情节线索参考（自动提取自剧情摘要与未决约定，仅供连贯性参考；若与最新正文原文存在出入，一律以最新正文为准）]";
-    let mut lines: Vec<String> = vec![HEADER.to_string()];
+    let mut sections: Vec<String> = Vec::new();
     let mut included: Vec<EpisodicEvent> = Vec::new();
 
-    for ev in active {
-        let candidate_line = format_event_line(&ev, 72);
-        let mut trial = lines.join("\n");
-        trial.push('\n');
-        trial.push_str(&candidate_line);
-        let trial_tokens = estimate_domain_tokens(&trial);
-        if trial_tokens <= effective_max {
-            lines.push(candidate_line);
-            included.push(ev);
-        } else if included.is_empty() {
-            // Ensure at least the highest-priority event fits within `effective_max`.
-            let compact_line = format_event_line(&ev, 28);
-            let mut compact_trial = format!("{HEADER}\n{compact_line}");
-            if estimate_domain_tokens(&compact_trial) > effective_max {
-                let target_chars = (effective_max * 3) / 2;
-                compact_trial = truncate_chars(&compact_trial, target_chars.max(48));
+    // 1. Pinned Hard Scene Constraints (highest priority).
+    if !pinned.is_empty() {
+        let mut block_lines = vec!["【本场硬约束（玩家钉选，须严格遵守）】".to_string()];
+        for item in &pinned {
+            let line = format!("- {item}");
+            let mut trial = sections.join("\n\n");
+            if !trial.is_empty() {
+                trial.push_str("\n\n");
             }
-            let toks = estimate_domain_tokens(&compact_trial);
-            return (compact_trial, toks, vec![ev]);
-        } else {
-            break;
+            trial.push_str(&block_lines.join("\n"));
+            trial.push('\n');
+            trial.push_str(&line);
+            if estimate_domain_tokens(&trial) <= effective_max || block_lines.len() == 1 {
+                block_lines.push(line);
+            } else {
+                break;
+            }
+        }
+        sections.push(block_lines.join("\n"));
+    }
+
+    // 2. Active Recent Player Directives.
+    if !active_directives.is_empty() {
+        let mut dir_lines = vec!["【近期玩家指令与退场安排】".to_string()];
+        for ev in active_directives {
+            let line = format_directive_line(&ev, 80);
+            let mut trial = sections.join("\n\n");
+            if !trial.is_empty() {
+                trial.push_str("\n\n");
+            }
+            trial.push_str(&dir_lines.join("\n"));
+            trial.push('\n');
+            trial.push_str(&line);
+            if estimate_domain_tokens(&trial) <= effective_max
+                || (sections.is_empty() && dir_lines.len() == 1)
+            {
+                dir_lines.push(line);
+                included.push(ev);
+            } else {
+                break;
+            }
+        }
+        if dir_lines.len() > 1 {
+            sections.push(dir_lines.join("\n"));
         }
     }
 
-    if included.is_empty() {
+    // 3. Concise anti-repetitive-interruption & directive-obedience discipline line
+    //    (only when pinned constraints OR active directives are present).
+    if !pinned.is_empty() || !included.is_empty() {
+        let mut trial = sections.join("\n\n");
+        if !trial.is_empty() {
+            trial.push_str("\n\n");
+        }
+        trial.push_str(ANTI_REPEAT_DISCIPLINE_LINE);
+        if estimate_domain_tokens(&trial) <= effective_max {
+            sections.push(ANTI_REPEAT_DISCIPLINE_LINE.to_string());
+        }
+    }
+
+    // 4. Active Episodic Events using remaining budget.
+    if !other_events.is_empty() {
+        const HEADER: &str = "[近期情节线索参考（自动提取自剧情摘要与未决约定，仅供连贯性参考；若与最新正文原文存在出入，一律以最新正文为准）]";
+        let mut ev_lines: Vec<String> = vec![HEADER.to_string()];
+        let mut added_other = false;
+        for ev in other_events {
+            let candidate_line = format_event_line(&ev, 72);
+            let mut trial = sections.join("\n\n");
+            if !trial.is_empty() {
+                trial.push_str("\n\n");
+            }
+            trial.push_str(&ev_lines.join("\n"));
+            trial.push('\n');
+            trial.push_str(&candidate_line);
+            if estimate_domain_tokens(&trial) <= effective_max {
+                ev_lines.push(candidate_line);
+                included.push(ev);
+                added_other = true;
+            } else if sections.is_empty() && !added_other {
+                // Ensure at least the highest-priority event fits when no guardrails preceded it.
+                let compact_line = format_event_line(&ev, 28);
+                let mut compact_trial = format!("{HEADER}\n{compact_line}");
+                if estimate_domain_tokens(&compact_trial) > effective_max {
+                    let target_chars = (effective_max * 3) / 2;
+                    compact_trial = truncate_chars(&compact_trial, target_chars.max(48));
+                }
+                let toks = estimate_domain_tokens(&compact_trial);
+                return (compact_trial, toks, vec![ev]);
+            } else {
+                break;
+            }
+        }
+        if added_other {
+            sections.push(ev_lines.join("\n"));
+        }
+    }
+
+    if sections.is_empty() {
         return (String::new(), 0, Vec::new());
     }
-    let rendered = lines.join("\n");
+    let mut rendered = sections.join("\n\n");
+    if estimate_domain_tokens(&rendered) > effective_max {
+        let target_chars = (effective_max * 3) / 2;
+        rendered = truncate_chars(&rendered, target_chars.max(48));
+    }
     let tokens = estimate_domain_tokens(&rendered);
     (rendered, tokens, included)
 }
@@ -1548,5 +2023,206 @@ mod tests {
         });
         assert!(has_restaurant, "missing Monday restaurant invitation: {:?}", res.active_events);
         assert!(has_library, "missing Friday library invitation: {:?}", res.active_events);
+    }
+
+    #[test]
+    fn p52c_sanitize_scene_constraints_trims_dedups_and_caps_count_and_length() {
+        let long_item = "约束".repeat(120); // 240 chars > 160
+        let raw: Vec<String> = vec![
+            "   ".into(),
+            "  已被支开的角色无召唤不得再来打扰  ".into(),
+            "已被支开的角色无召唤不得再来打扰".into(), // exact dup
+            long_item,
+            "约束3".into(),
+            "约束4".into(),
+            "约束5".into(),
+            "约束6".into(),
+            "约束7".into(),
+            "约束8".into(),
+            "约束9_should_drop".into(),
+        ];
+        let out = sanitize_scene_constraints(&raw);
+        assert_eq!(out.len(), SCENE_CONSTRAINTS_MAX_ITEMS);
+        assert_eq!(out[0], "已被支开的角色无召唤不得再来打扰");
+        assert_eq!(out[1].chars().count(), SCENE_CONSTRAINT_MAX_CHARS);
+        assert!(!out.iter().any(|s| s.contains("约束9")));
+    }
+
+    #[test]
+    fn p52c_directive_extraction_links_doorway_actor_expires_after_6_floors_and_countermands() {
+        let known = vec!["老约翰".into(), "林晚".into(), "莉莉丝".into()];
+
+        // 1. Floor 7 preceding turn mentions 老约翰 at the door; Floor 8 player dismisses doorway
+        //    while delegating to another known actor (莉莉丝) — must still link 老约翰!
+        let turns_active = vec![
+            EpisodicTurnSignal {
+                node_id: "n7".into(),
+                floor: 7,
+                user_input: None,
+                summary_text: Some("管家老约翰在门外轻叩房门询问是否要收拾餐盘。".into()),
+                assistant_prose: String::new(),
+                scene_location: Some("书房".into()),
+                scene_time: None,
+                present_actors: vec!["林晚".into()],
+            },
+            EpisodicTurnSignal {
+                node_id: "n8".into(),
+                floor: 8,
+                user_input: Some("我对门外说不必了，先退下，待会让莉莉丝把盘子送下去就行。".into()),
+                summary_text: None,
+                assistant_prose: "门外脚步声渐渐远去。".into(),
+                scene_location: Some("书房".into()),
+                scene_time: None,
+                present_actors: vec!["林晚".into()],
+            },
+            // Floor 9: negated "别进来" MUST NOT falsely countermand the Floor 8 directive!
+            EpisodicTurnSignal {
+                node_id: "n9".into(),
+                floor: 9,
+                user_input: Some("我低声叮嘱别进来打扰，我们继续谈。".into()),
+                summary_text: None,
+                assistant_prose: "书房内安静下来。".into(),
+                scene_location: Some("书房".into()),
+                scene_time: None,
+                present_actors: vec!["林晚".into()],
+            },
+        ];
+
+        let res = extract_branch_episodic_events(&EpisodicExtractionInput {
+            player_name: "龙傲天",
+            known_actors: &known,
+            commitments: &[],
+            obligations: &[],
+            turns: &turns_active,
+            node_floor_map: &BTreeMap::new(),
+        });
+        let directives: Vec<&EpisodicEvent> = res
+            .active_events
+            .iter()
+            .filter(|e| e.kind == EpisodicEventKind::Directive)
+            .collect();
+        assert!(!directives.is_empty(), "expected active player directive");
+        let f8 = directives
+            .iter()
+            .find(|d| d.evidence_floors.contains(&8))
+            .expect("floor-8 directive must remain active after negated '别进来'");
+        assert!(
+            f8.targets.contains(&"老约翰".to_string()),
+            "doorway phrase should link to preceding turn actor 老约翰, got {:?}",
+            f8.targets
+        );
+
+        // 2. Explicit non-negated summon countermands and resolves the prior directive.
+        let mut turns_summoned = turns_active.clone();
+        turns_summoned.push(EpisodicTurnSignal {
+            node_id: "n10".into(),
+            floor: 10,
+            user_input: Some("我冲门外喊了一声：老约翰，可以进来了。".into()),
+            summary_text: None,
+            assistant_prose: "老约翰推门而入。".into(),
+            scene_location: Some("书房".into()),
+            scene_time: None,
+            present_actors: vec!["林晚".into(), "老约翰".into()],
+        });
+        let res_summoned = extract_branch_episodic_events(&EpisodicExtractionInput {
+            player_name: "龙傲天",
+            known_actors: &known,
+            commitments: &[],
+            obligations: &[],
+            turns: &turns_summoned,
+            node_floor_map: &BTreeMap::new(),
+        });
+        assert!(
+            res_summoned
+                .active_events
+                .iter()
+                .all(|e| e.kind != EpisodicEventKind::Directive || !e.evidence_floors.contains(&8)),
+            "explicit summon must resolve prior floor-8 directive"
+        );
+
+        // 3. 6-floor rolling recency expiry: at Floor 15 (15 - 8 = 7 > 6), Floor 8 directive expires.
+        let mut turns_expired = turns_active;
+        turns_expired.push(EpisodicTurnSignal {
+            node_id: "n15".into(),
+            floor: 15,
+            user_input: Some("我们沿着港边散步。".into()),
+            summary_text: None,
+            assistant_prose: "海风柔和。".into(),
+            scene_location: Some("港口".into()),
+            scene_time: None,
+            present_actors: vec!["林晚".into()],
+        });
+        let res_expired = extract_branch_episodic_events(&EpisodicExtractionInput {
+            player_name: "龙傲天",
+            known_actors: &known,
+            commitments: &[],
+            obligations: &[],
+            turns: &turns_expired,
+            node_floor_map: &BTreeMap::new(),
+        });
+        assert!(
+            res_expired
+                .active_events
+                .iter()
+                .all(|e| e.kind != EpisodicEventKind::Directive || !e.evidence_floors.contains(&8)),
+            "floor-8 directive must expire once current floor reaches 15 (> 6 floors old)"
+        );
+    }
+
+    #[test]
+    fn p52c_render_prioritizes_pinned_constraints_and_directives_with_anti_repeat_discipline() {
+        let dir = EpisodicEvent {
+            id: "ep_dir_8_1".into(),
+            kind: EpisodicEventKind::Directive,
+            status: EpisodicEventStatus::Pending,
+            title: "支开/安排：老约翰/门外".into(),
+            initiator: Some("龙傲天".into()),
+            targets: vec!["老约翰".into(), "门外".into()],
+            companions: Vec::new(),
+            scheduled_time: None,
+            location: Some("书房".into()),
+            reason: Some("不必了，先退下".into()),
+            latest_update: Some("不必了，先退下".into()),
+            evidence_floors: vec![8],
+            witnesses: Vec::new(),
+            last_updated_floor: 8,
+        };
+        let inv = EpisodicEvent {
+            id: "ep_turn_5_1".into(),
+            kind: EpisodicEventKind::Invitation,
+            status: EpisodicEventStatus::Pending,
+            title: "林晚的餐厅邀约".into(),
+            initiator: Some("林晚".into()),
+            targets: vec!["龙傲天".into()],
+            companions: Vec::new(),
+            scheduled_time: Some("周一".into()),
+            location: Some("餐厅".into()),
+            reason: None,
+            latest_update: Some("林晚邀请龙傲天周一去餐厅".into()),
+            evidence_floors: vec![5],
+            witnesses: Vec::new(),
+            last_updated_floor: 5,
+        };
+        let pinned = vec!["本场景禁止门外敲门或偷听打断".to_string()];
+
+        let (cue, tokens, included) =
+            render_episodic_memory_cue_with_constraints(&[inv, dir], &pinned, &["林晚".into()], 600);
+        assert!(tokens > 0 && tokens <= 800);
+        let p_pos = cue.find("【本场硬约束（玩家钉选，须严格遵守）】").expect("pinned header");
+        let d_pos = cue.find("【近期玩家指令与退场安排】").expect("directive header");
+        let g_pos = cue.find("纪律：已被玩家明确支开").expect("anti-repeat discipline line");
+        let e_pos = cue.find("[近期情节线索参考").expect("episodic events header");
+        assert!(p_pos < d_pos && d_pos < g_pos && g_pos < e_pos);
+        assert!(cue.contains("本场景禁止门外敲门或偷听打断"));
+        assert!(cue.contains("第 8 幕：龙傲天已明确告知老约翰/门外「不必了，先退下」"));
+        assert_eq!(included.len(), 2);
+
+        // Pinned constraint alone (with 0 events) still renders pinned block + discipline line!
+        let (pin_only, pin_toks, pin_inc) =
+            render_episodic_memory_cue_with_constraints(&[], &pinned, &[], 600);
+        assert!(pin_toks > 0 && pin_toks <= 800);
+        assert!(pin_only.contains("【本场硬约束（玩家钉选，须严格遵守）】"));
+        assert!(pin_only.contains("纪律：已被玩家明确支开"));
+        assert!(pin_inc.is_empty());
     }
 }

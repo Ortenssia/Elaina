@@ -4012,12 +4012,22 @@ pub(super) async fn build_turn_assembly_with_world_context(
         if !persona.name.trim().is_empty() {
             current_scene_actors.push(persona.name.trim().to_string());
         }
+        let sanitized_constraints =
+            crate::domain::stage::sanitize_scene_constraints(&session.scene_constraints);
+        let pinned_constraint_count = sanitized_constraints.len();
+        let active_directive_count = extracted
+            .active_events
+            .iter()
+            .filter(|e| e.kind == crate::domain::stage::EpisodicEventKind::Directive)
+            .count();
         let max_tokens = crate::domain::stage::EPISODIC_CUE_DEFAULT_MAX_TOKENS;
-        let (cue, est_tokens, included_events) = crate::domain::stage::render_episodic_memory_cue(
-            &extracted.active_events,
-            &current_scene_actors,
-            max_tokens,
-        );
+        let (cue, est_tokens, included_events) =
+            crate::domain::stage::render_episodic_memory_cue_with_constraints(
+                &extracted.active_events,
+                &sanitized_constraints,
+                &current_scene_actors,
+                max_tokens,
+            );
         let trace = crate::domain::stage::EpisodicContinuityTrace {
             injected: !cue.is_empty(),
             estimated_tokens: est_tokens,
@@ -4028,6 +4038,8 @@ pub(super) async fn build_turn_assembly_with_world_context(
             stale_dossier_count: persona_dossier_telemetry.stale_dossier_count,
             max_dossier_lag_floors: persona_dossier_telemetry.max_dossier_lag_floors,
             blocked_perspective_dossiers: persona_dossier_telemetry.blocked_perspective_dossiers,
+            pinned_constraint_count,
+            active_directive_count,
         };
         (cue, trace)
     };

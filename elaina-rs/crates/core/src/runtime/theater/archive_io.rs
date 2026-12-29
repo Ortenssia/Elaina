@@ -948,6 +948,7 @@ impl TheaterManager {
             author_note: String::new(),
             author_note_depth: default_author_note_depth(),
             author_note_role: PromptRole::System,
+            scene_constraints: Vec::new(),
             story_summary: String::new(),
             branch_summaries: BTreeMap::new(),
             chronicles: Vec::new(),

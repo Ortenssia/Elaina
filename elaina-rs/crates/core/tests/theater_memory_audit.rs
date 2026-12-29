@@ -23,10 +23,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use elaina_core::domain::stage::{
-    default_direct_narrative_preset, extract_inline_summary_tag, strip_details_blocks,
-    CharacterCard, CharacterVisualKind, EpisodicEventKind, MemoryScope, PresenceLevel,
-    RegexPlacement, RegexScript, StageBeat, StageSurface, TheaterBranchPersonaState,
-    TheaterBudgetTier, TheaterPersonaDossierEntry, UserPersona, STAGE_BEAT_SCHEMA_ID,
+    default_direct_narrative_preset, extract_inline_summary_tag, sanitize_scene_constraints,
+    strip_details_blocks, CharacterCard, CharacterVisualKind, EpisodicEventKind, MemoryScope,
+    PresenceLevel, RegexPlacement, RegexScript, StageBeat, StageSurface,
+    TheaterBranchPersonaState, TheaterBudgetTier, TheaterPersonaDossierEntry, UserPersona,
+    SCENE_CONSTRAINTS_MAX_ITEMS, SCENE_CONSTRAINT_MAX_CHARS, STAGE_BEAT_SCHEMA_ID,
 };
 use elaina_core::infra::database::sqlite_memory::SqliteMemoryRepository;
 use elaina_core::infra::database::MemoryRepo;
@@ -1087,4 +1088,521 @@ async fn p1_2_per_turn_memory_audit_telemetry_reports_all_floor_buckets_and_came
     assert!(ma["activeDossierCount"].as_u64().is_some_and(|n| n >= 1));
     assert!(ma["historyBudgetTokens"].as_u64().is_some_and(|n| n > 0));
     assert!(ma["historyUsedTokens"].as_u64().is_some_and(|n| n > 0));
+}
+
+#[tokio::test]
+async fn p52c_player_directive_extracted_and_injected_with_anti_repeat_guardrail() {
+    let ws = TempWorkspaceGuard::new("p52c_directive_expiry");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let cfg = RuntimeConfig::default();
+
+    let sess = seed_session_with_player(&mgr, make_synthetic_card("card_p52c_dir", "林晚"), "沈舟", None);
+
+    let seed_known_staff = |s: &mut elaina_core::runtime::theater::TheaterSession, leaf: &str, floor: usize| {
+        let mut ps = TheaterBranchPersonaState::default();
+        ps.entries.push(TheaterPersonaDossierEntry {
+            id: "d_grey".into(),
+            task_id: "ruby_grey".into(),
+            output_key: "老管家格雷".into(),
+            title: "老管家格雷".into(),
+            content: "老管家格雷负责庄园日常起居与门禁传话。".into(),
+            extra_keys: Vec::new(),
+            group: "active".into(),
+            enabled: false,
+            constant: false,
+            depth_override: None,
+            order: 79,
+            updated_at: 100,
+            source_node_id: Some(leaf.into()),
+            source_floor: Some(floor),
+            sanitized_hits: 0,
+            ontology_mind: None,
+        });
+        ps.entries.push(TheaterPersonaDossierEntry {
+            id: "d_lilith".into(),
+            task_id: "ruby_lilith".into(),
+            output_key: "莉莉丝".into(),
+            title: "莉莉丝".into(),
+            content: "莉莉丝是负责书房杂务的侍女。".into(),
+            extra_keys: Vec::new(),
+            group: "active".into(),
+            enabled: false,
+            constant: false,
+            depth_override: None,
+            order: 80,
+            updated_at: 100,
+            source_node_id: Some(leaf.into()),
+            source_floor: Some(floor),
+            sanitized_hits: 0,
+            ontology_mind: None,
+        });
+        s.set_branch_persona_state(leaf, ps);
+    };
+
+    // 1. Build a 10-floor branch:
+    //    - Floor 7: doorway butler `老管家格雷` knocks outside.
+    //    - Floor 8: player explicitly dismisses/defers to door (`我对门外说，我们已经吃完了，待会让莉莉丝送下去就行`).
+    //    - Floors 9..=10: quiet continuation (within 6-floor rolling recency window: 10 - 8 = 2 <= 6).
+    {
+        let mut s = mgr.get_session(&sess.id).expect("load session");
+        let mut nodes = Vec::new();
+        for f in 1..=10usize {
+            let id = format!("n{f}");
+            let parent = (f > 1).then(|| format!("n{}", f - 1));
+            let (ui, text) = match f {
+                7 => (
+                    Some("我们放下餐具，在灯下闲谈。"),
+                    "书房外廊传来脚步声，老管家格雷在门外轻敲两下，低声询问是否需要立刻收走餐盘。",
+                ),
+                8 => (
+                    Some("我对门外说，我们已经吃完了，待会让莉莉丝送下去就行"),
+                    "门外沉默片刻，老管家格雷低声应了一句便缓步退离走廊。",
+                ),
+                _ => (
+                    Some("继续翻阅旧航图。"),
+                    "雨声敲打窗棂，室内壁炉暖意融融。",
+                ),
+            };
+            nodes.push(make_story_node(&id, parent.as_deref(), ui, text));
+        }
+        s.story_nodes = nodes;
+        s.active_leaf_id = Some("n10".into());
+        s.turns = s.turns_for_node_path(Some("n10"));
+        seed_known_staff(&mut s, "n10", 10);
+        let _ = mgr.delete_session(&s.id);
+        mgr.merge_and_save_sync_session(s)
+            .expect("save p52c 10-floor session");
+    }
+
+    let trace_f10 = mgr
+        .preview_prompt(&sess.id, "我顺手合上账簿，看向林晚。", &cfg, local_e5.clone(), &repo)
+        .await
+        .expect("preview_prompt at floor 10");
+    let ep_f10 = trace_f10
+        .episodic_continuity
+        .as_ref()
+        .expect("episodic_continuity present at floor 10");
+    assert!(ep_f10.injected, "active player directive must inject @D1");
+    assert!(
+        ep_f10.active_directive_count >= 1,
+        "expected active_directive_count >= 1 at floor 10, got {:?}",
+        ep_f10
+    );
+    assert_eq!(ep_f10.pinned_constraint_count, 0);
+
+    let dir_ev = ep_f10
+        .events
+        .iter()
+        .find(|e| e.kind == EpisodicEventKind::Directive && e.evidence_floors.contains(&8))
+        .expect("Floor 8 Directive event must be present in trace");
+    assert!(
+        dir_ev.targets.iter().any(|t| t == "老管家格雷"),
+        "doorway directive on Floor 8 must link preceding turn actor 老管家格雷, got targets={:?}",
+        dir_ev.targets
+    );
+
+    let cue_msg = trace_f10
+        .messages
+        .iter()
+        .find(|m| m.source.contains("情节连续性锚点 (@D1)"))
+        .expect("@D1 cue message present at floor 10");
+    assert!(
+        cue_msg.content.contains("【近期玩家指令与退场安排】"),
+        "missing directive header in @D1 cue: {}",
+        cue_msg.content
+    );
+    assert!(
+        cue_msg.content.contains("老管家格雷")
+            && cue_msg.content.contains("待会让莉莉丝送下去就行"),
+        "missing doorway actor or directive quote in @D1 cue: {}",
+        cue_msg.content
+    );
+    assert!(
+        cue_msg
+            .content
+            .contains("纪律：已被玩家明确支开、谢绝或交代暂缓处理的角色必须切实服从"),
+        "missing anti-repetitive-interruption discipline line in @D1 cue: {}",
+        cue_msg.content
+    );
+
+    let serialized_f10: Value =
+        serde_json::to_value(&trace_f10).expect("serialize floor 10 trace");
+    assert!(
+        serialized_f10["episodicContinuity"]["activeDirectiveCount"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "camelCase activeDirectiveCount must serialize >= 1"
+    );
+    assert!(
+        serialized_f10["episodicContinuity"]["events"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|e| e["kind"].as_str() == Some("directive"))),
+        "directive event must serialize with kind == \"directive\""
+    );
+
+    // 2. Advance > 6 floors past Floor 8 (to Floor 16: 16 - 8 = 8 > 6) without renewing ->
+    //    Floor 8 directive expires cleanly!
+    {
+        let mut s = mgr.get_session(&sess.id).expect("load session");
+        for f in 11..=16usize {
+            let id = format!("n{f}");
+            let parent = format!("n{}", f - 1);
+            s.story_nodes.push(make_story_node(
+                &id,
+                Some(&parent),
+                Some("继续翻阅旧书页。"),
+                "窗外雨势渐小，书房里静悄悄的。",
+            ));
+        }
+        s.active_leaf_id = Some("n16".into());
+        s.turns = s.turns_for_node_path(Some("n16"));
+        seed_known_staff(&mut s, "n16", 16);
+        let _ = mgr.delete_session(&s.id);
+        mgr.merge_and_save_sync_session(s)
+            .expect("save p52c 16-floor session");
+    }
+
+    let trace_f16 = mgr
+        .preview_prompt(&sess.id, "我沏了一杯新茶。", &cfg, local_e5, &repo)
+        .await
+        .expect("preview_prompt at floor 16");
+    let ep_f16 = trace_f16
+        .episodic_continuity
+        .as_ref()
+        .expect("episodic_continuity present at floor 16");
+    assert_eq!(
+        ep_f16.active_directive_count, 0,
+        "Floor 8 directive must expire after > 6 floors (at floor 16), got: {:?}",
+        ep_f16.events
+    );
+    assert!(
+        !ep_f16
+            .events
+            .iter()
+            .any(|e| e.kind == EpisodicEventKind::Directive),
+        "expired Floor 8 directive must no longer be active at floor 16"
+    );
+    assert!(!ep_f16.injected);
+    assert_eq!(ep_f16.estimated_tokens, 0);
+}
+
+#[tokio::test]
+async fn p52c_player_countermand_resolves_prior_directive() {
+    let ws = TempWorkspaceGuard::new("p52c_countermand");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let cfg = RuntimeConfig::default();
+
+    let sess = seed_session_with_player(&mgr, make_synthetic_card("card_p52c_cm", "林晚"), "沈舟", None);
+
+    let seed_butler = |s: &mut elaina_core::runtime::theater::TheaterSession, leaf: &str, floor: usize| {
+        let mut ps = TheaterBranchPersonaState::default();
+        ps.entries.push(TheaterPersonaDossierEntry {
+            id: "d_grey".into(),
+            task_id: "ruby_grey".into(),
+            output_key: "老管家格雷".into(),
+            title: "老管家格雷".into(),
+            content: "老管家格雷在走廊候命。".into(),
+            extra_keys: Vec::new(),
+            group: "active".into(),
+            enabled: false,
+            constant: false,
+            depth_override: None,
+            order: 79,
+            updated_at: 100,
+            source_node_id: Some(leaf.into()),
+            source_floor: Some(floor),
+            sanitized_hits: 0,
+            ontology_mind: None,
+        });
+        s.set_branch_persona_state(leaf, ps);
+    };
+
+    // 1. Floor 5: dismiss 老管家格雷. Floor 6: negated summon (`别进来`) -> MUST NOT countermand!
+    {
+        let mut s = mgr.get_session(&sess.id).expect("load session");
+        let mut nodes = Vec::new();
+        for f in 1..=6usize {
+            let id = format!("n{f}");
+            let parent = (f > 1).then(|| format!("n{}", f - 1));
+            let (ui, text) = match f {
+                4 => (
+                    Some("整理书桌上的契约文书。"),
+                    "老管家格雷站在书房门外轻声候命。",
+                ),
+                5 => (
+                    Some("不必了，老管家格雷先退下，别打扰"),
+                    "老管家格雷闻言躬身退后，轻轻带上了门扉。",
+                ),
+                6 => (
+                    Some("别进来"),
+                    "走廊里彻底安静下来，无人靠近书房。",
+                ),
+                _ => (
+                    Some("翻阅文书。"),
+                    "室内灯火安稳，书页轻响。",
+                ),
+            };
+            nodes.push(make_story_node(&id, parent.as_deref(), ui, text));
+        }
+        s.story_nodes = nodes;
+        s.active_leaf_id = Some("n6".into());
+        s.turns = s.turns_for_node_path(Some("n6"));
+        seed_butler(&mut s, "n6", 6);
+        let _ = mgr.delete_session(&s.id);
+        mgr.merge_and_save_sync_session(s)
+            .expect("save p52c 6-floor session");
+    }
+
+    let trace_f6 = mgr
+        .preview_prompt(&sess.id, "我继续审阅账目。", &cfg, local_e5.clone(), &repo)
+        .await
+        .expect("preview_prompt at floor 6");
+    let ep_f6 = trace_f6
+        .episodic_continuity
+        .as_ref()
+        .expect("episodic_continuity present at floor 6");
+    assert!(
+        ep_f6.injected && ep_f6.active_directive_count >= 1,
+        "negated summon `别进来` on Floor 6 must NOT resolve Floor 5 dismissal, got: {:?}",
+        ep_f6
+    );
+    assert!(
+        ep_f6
+            .events
+            .iter()
+            .any(|e| e.kind == EpisodicEventKind::Directive
+                && e.targets.iter().any(|t| t == "老管家格雷")),
+        "dismissal targeting 老管家格雷 must remain active after `别进来`"
+    );
+
+    // 2. Floor 7: explicit summon (`让老管家格雷进来把文件拿走`) -> resolves prior directive!
+    //    Verify on Floor 8 preview_prompt that active_directive_count == 0.
+    {
+        let mut s = mgr.get_session(&sess.id).expect("load session");
+        s.story_nodes.push(make_story_node(
+            "n7",
+            Some("n6"),
+            Some("让老管家格雷进来把文件拿走"),
+            "老管家格雷听见召唤后推门步入书房，安静收起文件。",
+        ));
+        s.story_nodes.push(make_story_node(
+            "n8",
+            Some("n7"),
+            Some("我点头示意他可以去归档了。"),
+            "书房重新恢复平静，桌案整洁如初。",
+        ));
+        s.active_leaf_id = Some("n8".into());
+        s.turns = s.turns_for_node_path(Some("n8"));
+        seed_butler(&mut s, "n8", 8);
+        let _ = mgr.delete_session(&s.id);
+        mgr.merge_and_save_sync_session(s)
+            .expect("save p52c 8-floor countermanded session");
+    }
+
+    let trace_f8 = mgr
+        .preview_prompt(&sess.id, "我端起茶杯望向窗外。", &cfg, local_e5, &repo)
+        .await
+        .expect("preview_prompt at floor 8");
+    let ep_f8 = trace_f8
+        .episodic_continuity
+        .as_ref()
+        .expect("episodic_continuity present at floor 8");
+    assert_eq!(
+        ep_f8.active_directive_count, 0,
+        "explicit summon on Floor 7 must resolve prior dismissal directive, got: {:?}",
+        ep_f8.events
+    );
+    assert!(
+        ep_f8.resolved_event_count >= 1,
+        "resolved_event_count should record the countermanded directive, got: {:?}",
+        ep_f8
+    );
+    assert!(
+        ep_f8
+            .events
+            .iter()
+            .all(|e| e.kind != EpisodicEventKind::Directive),
+        "no active dismissal directive should remain after countermand, got: {:?}",
+        ep_f8.events
+    );
+    assert!(
+        trace_f8
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("【近期玩家指令与退场安排】")),
+        "countermanded dismissal must not render in @D1 prompt messages"
+    );
+}
+
+#[tokio::test]
+async fn p52c_pinned_scene_constraints_persist_and_inject_at_d1_even_without_events() {
+    let ws = TempWorkspaceGuard::new("p52c_pinned_constraints");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let cfg = RuntimeConfig::default();
+
+    let sess = seed_session_with_player(&mgr, make_synthetic_card("card_p52c_pin", "林晚"), "沈舟", None);
+
+    // Seed 2 quiet turns with ZERO episodic events and ZERO player directives.
+    {
+        let mut s = mgr.get_session(&sess.id).expect("load session");
+        s.story_nodes = vec![
+            make_story_node("n1", None, None, "书斋窗外落着细雨，室内一片宁静。"),
+            make_story_node(
+                "n2",
+                Some("n1"),
+                Some("我翻开桌上的旧地图。"),
+                "林晚安静地在一旁沏茶，没有多余声响。",
+            ),
+        ];
+        s.active_leaf_id = Some("n2".into());
+        s.turns = s.turns_for_node_path(Some("n2"));
+        let _ = mgr.delete_session(&s.id);
+        mgr.merge_and_save_sync_session(s)
+            .expect("save quiet session");
+    }
+
+    // Fresh session without constraints omits `"sceneConstraints"` (0 bytes bloat).
+    let initial_sess = mgr.get_session(&sess.id).expect("load initial session");
+    assert!(initial_sess.scene_constraints.is_empty());
+    let initial_json: Value = serde_json::to_value(&initial_sess).expect("serialize initial session");
+    assert!(
+        initial_json.get("sceneConstraints").is_none(),
+        "empty scene_constraints must be omitted from serialized session JSON"
+    );
+
+    // Verify sanitization bounds (cap at 8 items, <= 160 chars each, trim/dedup).
+    let long_rule = "约束条款：".to_string() + &"严禁场外角色无故打断当前独处场景。".repeat(20);
+    let mut noisy_rules = vec![
+        "   ".to_string(),
+        long_rule,
+        "已被支开的角色无召唤不得再来打扰".into(),
+        "已被支开的角色无召唤不得再来打扰".into(),
+    ];
+    for idx in 1..=9 {
+        noisy_rules.push(format!("自定义规则第{idx}条"));
+    }
+    let sanitized_check = sanitize_scene_constraints(&noisy_rules);
+    assert_eq!(sanitized_check.len(), SCENE_CONSTRAINTS_MAX_ITEMS);
+    assert!(sanitized_check
+        .iter()
+        .all(|s| !s.is_empty() && s.chars().count() <= SCENE_CONSTRAINT_MAX_CHARS));
+
+    // Persist 2 pinned constraints (with whitespace, empty string, and duplicate to verify runtime sanitization).
+    let updated = mgr
+        .update_session_scene_constraints(
+            &sess.id,
+            vec![
+                "  已被支开的角色无召唤不得再来打扰  ".into(),
+                "   ".into(),
+                "本场景禁止门外敲门或偷听打断".into(),
+                "已被支开的角色无召唤不得再来打扰".into(),
+            ],
+        )
+        .expect("update_session_scene_constraints");
+    assert_eq!(
+        updated.scene_constraints,
+        vec![
+            "已被支开的角色无召唤不得再来打扰".to_string(),
+            "本场景禁止门外敲门或偷听打断".to_string(),
+        ]
+    );
+
+    // Reload from disk via a brand-new TheaterManager instance to prove real persistence!
+    let reloaded_mgr = Arc::new(TheaterManager::new(&ws.root));
+    let reloaded_sess = reloaded_mgr
+        .get_session(&sess.id)
+        .expect("reload session from disk");
+    assert_eq!(reloaded_sess.scene_constraints, updated.scene_constraints);
+    let reloaded_json: Value =
+        serde_json::to_value(&reloaded_sess).expect("serialize reloaded session");
+    assert_eq!(
+        reloaded_json["sceneConstraints"].as_array().map(Vec::len),
+        Some(2),
+        "populated scene_constraints must serialize under camelCase `sceneConstraints`"
+    );
+
+    // Preview prompt with 0 episodic events & 0 directives -> pinned constraints STILL inject at @D1!
+    let trace_pinned = reloaded_mgr
+        .preview_prompt(&sess.id, "我继续看图。", &cfg, local_e5.clone(), &repo)
+        .await
+        .expect("preview_prompt with pinned constraints");
+    let ep_pinned = trace_pinned
+        .episodic_continuity
+        .as_ref()
+        .expect("episodic_continuity present with pinned constraints");
+    assert!(
+        ep_pinned.injected,
+        "pinned scene constraints must trigger @D1 injection even with 0 other episodic events"
+    );
+    assert_eq!(ep_pinned.pinned_constraint_count, 2);
+    assert_eq!(ep_pinned.active_directive_count, 0);
+    assert!(ep_pinned.estimated_tokens > 0 && ep_pinned.estimated_tokens <= 800);
+
+    let cue_msg = trace_pinned
+        .messages
+        .iter()
+        .find(|m| m.source.contains("情节连续性锚点 (@D1)"))
+        .expect("@D1 cue message present for pinned constraints");
+    assert!(
+        cue_msg
+            .content
+            .contains("【本场硬约束（玩家钉选，须严格遵守）】"),
+        "missing pinned constraints header in @D1: {}",
+        cue_msg.content
+    );
+    assert!(cue_msg.content.contains("已被支开的角色无召唤不得再来打扰"));
+    assert!(cue_msg.content.contains("本场景禁止门外敲门或偷听打断"));
+    assert!(
+        cue_msg
+            .content
+            .contains("纪律：已被玩家明确支开、谢绝或交代暂缓处理的角色必须切实服从"),
+        "missing anti-repeat discipline line alongside pinned constraints: {}",
+        cue_msg.content
+    );
+
+    let trace_json: Value =
+        serde_json::to_value(&trace_pinned).expect("serialize pinned trace");
+    assert_eq!(
+        trace_json["episodicContinuity"]["pinnedConstraintCount"].as_u64(),
+        Some(2)
+    );
+    assert_eq!(
+        trace_json["episodicContinuity"]["activeDirectiveCount"].as_u64(),
+        Some(0)
+    );
+
+    // Clear constraints -> reload from disk -> verify 0 bytes bloat and 0-token @D1 omission.
+    reloaded_mgr
+        .update_session_scene_constraints(&sess.id, Vec::new())
+        .expect("clear scene constraints");
+    let reloaded_cleared_mgr = Arc::new(TheaterManager::new(&ws.root));
+    let cleared_sess = reloaded_cleared_mgr
+        .get_session(&sess.id)
+        .expect("reload cleared session from disk");
+    assert!(cleared_sess.scene_constraints.is_empty());
+    let cleared_json: Value =
+        serde_json::to_value(&cleared_sess).expect("serialize cleared session");
+    assert!(
+        cleared_json.get("sceneConstraints").is_none(),
+        "cleared scene_constraints must be omitted from serialized session JSON (0 bytes bloat)"
+    );
+
+    let trace_cleared = reloaded_cleared_mgr
+        .preview_prompt(&sess.id, "我继续看图。", &cfg, local_e5, &repo)
+        .await
+        .expect("preview_prompt after clearing constraints");
+    let ep_cleared = trace_cleared
+        .episodic_continuity
+        .as_ref()
+        .expect("episodic_continuity present after clearing constraints");
+    assert_eq!(ep_cleared.pinned_constraint_count, 0);
+    assert_eq!(ep_cleared.active_directive_count, 0);
+    assert!(!ep_cleared.injected);
+    assert_eq!(ep_cleared.estimated_tokens, 0);
 }

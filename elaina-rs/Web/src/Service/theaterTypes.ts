@@ -606,9 +606,17 @@ export interface WorldInferenceDiagnostic {
   extraModelRequests: number;
 }
 
+export type TheaterEpisodicEventKind =
+  | "invitation"
+  | "promise"
+  | "commission"
+  | "debt_or_contract"
+  | "confrontation"
+  | "directive";
+
 export interface TheaterEpisodicEventTraceItem {
   id: string;
-  kind: "invitation" | "promise" | "commission" | "debt_or_contract" | "confrontation";
+  kind: TheaterEpisodicEventKind;
   status: "pending" | "in_progress" | "resolved";
   title: string;
   initiator?: string;
@@ -634,6 +642,8 @@ export interface TheaterEpisodicContinuityTrace {
   maxTokens: number;
   activeEventCount: number;
   resolvedEventCount: number;
+  pinnedConstraintCount?: number;
+  activeDirectiveCount?: number;
   events: TheaterEpisodicEventTraceItem[];
   staleDossierCount: number;
   maxDossierLagFloors: number;
@@ -1420,6 +1430,7 @@ export interface TheaterSession {
   authorNote?: string;
   authorNoteDepth?: number;
   authorNoteRole?: TheaterPromptRole;
+  sceneConstraints?: string[];
   storySummary?: string;
   chronicles?: TheaterChronicleEntry[];
   memoryTables?: TheaterMemoryTable[];

@@ -1960,6 +1960,7 @@ export const commandBus = {
       authorNote?: string;
       authorNoteDepth?: number;
       authorNoteRole?: "system" | "user" | "assistant";
+      sceneConstraints?: string[];
       storySummary?: string;
       compaction?: unknown;
       streamOutput?: boolean;
@@ -1987,6 +1988,9 @@ export const commandBus = {
       ...(opts.authorNote !== undefined ? { author_note: opts.authorNote } : {}),
       ...(opts.authorNoteDepth !== undefined ? { author_note_depth: opts.authorNoteDepth } : {}),
       ...(opts.authorNoteRole !== undefined ? { author_note_role: opts.authorNoteRole } : {}),
+      ...(opts.sceneConstraints !== undefined
+        ? { scene_constraints: opts.sceneConstraints }
+        : {}),
       ...(opts.storySummary !== undefined ? { story_summary: opts.storySummary } : {}),
       ...(opts.compaction !== undefined ? { compaction: opts.compaction } : {}),
       ...(opts.streamOutput !== undefined ? { stream_output: opts.streamOutput } : {}),
