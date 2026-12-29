@@ -654,12 +654,12 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
               游玩模式 · 统一入口
             </span>
             {rubyActive && config && (
-              <span className="rounded-full border border-[#9E3B49]/35 bg-[#F8E7E2] px-2 py-0.5 text-[10.5px] font-medium text-[#7A2A34]">
+              <span className="rounded-full border border-[#9E3B49]/35 bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
                 已自动保护本卡 RUBY 任务（{config.tasks.length} 项）
               </span>
             )}
           </div>
-          <span className="text-[11px] text-[#7D6A50]">
+          <span className="text-[12px] text-[#7D6A50]">
             同卡新开存档自动继承 · 既有存档保持原配置
           </span>
         </div>
@@ -709,10 +709,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="font-semibold text-[12px]">{item.label}</span>
+                  <span className="font-semibold text-[12.5px] whitespace-nowrap">{item.label}</span>
                   {item.badge && (
                     <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                      className={`rounded-full px-1.5 py-0.5 text-[12px] leading-none whitespace-nowrap ${
                         selected
                           ? "border border-[#FBF7EE]/45 text-[#FBF7EE]"
                           : "bg-[#EEF1F8] text-[#38487E]"
@@ -723,7 +723,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   )}
                 </div>
                 <div
-                  className={`mt-1 text-[10.5px] leading-snug ${
+                  className={`mt-1 text-[12px] leading-snug ${
                     selected ? "text-[#FBF7EE]/85" : "text-[#6E5C48]"
                   }`}
                 >
@@ -737,12 +737,12 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         {/* P0-2: Real-time effective runtime state readout */}
         <div
           data-testid="play-mode-runtime-status"
-          className="rounded-lg border border-[#E4D3B3] bg-[#FFFDF8] px-2.5 py-2 space-y-1 text-[11px]"
+          className="rounded-lg border border-[#E4D3B3] bg-[#FFFDF8] px-2.5 py-2 space-y-1 text-[12px]"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-[#4A3826]">当前实际运行态</span>
             {activePlayMode === "original" && hasProtectedNativeRuby && (
-              <span className="text-[10.5px] text-[#7A2A34]">
+              <span className="text-[12px] text-[#7A2A34]">
                 原卡模式 · 保留原卡 RUBY（仍可能产生分析调用）
               </span>
             )}
@@ -781,10 +781,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D3B3] pt-2">
           <div className="space-y-0.5">
-            <span className="text-[11.5px] font-medium text-[#5D4A35]">
+            <span className="text-[12.5px] font-medium text-[#5D4A35]">
               Token 预算档位（长上下文统一计量）
             </span>
-            <div className="text-[10.5px] text-[#7D6A50]">
+            <div className="text-[12px] text-[#7D6A50]">
               {activeBudgetTier === "light"
                 ? "正文 64K · 输出预留 8K · 世界提炼 32K · 意识分析 16K"
                 : activeBudgetTier === "deep"
@@ -813,7 +813,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   aria-pressed={selected}
                   data-testid={`budget-tier-${tier.key}`}
                   onClick={() => void handleApplyPlayModeOrBudget({ budgetTier: tier.key })}
-                  className={`rounded px-2 py-1 text-[11px] leading-tight transition-colors cursor-pointer disabled:opacity-55 ${
+                  className={`whitespace-nowrap rounded px-2 py-1 text-[12px] leading-tight transition-colors cursor-pointer disabled:opacity-55 ${
                     selected
                       ? "bg-[#38487E] text-[#FBF7EE] font-semibold"
                       : "text-[#5D4A35] hover:bg-[#F5ECD9]"
@@ -901,7 +901,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             data-testid="consciousness-mode-switcher"
             role="group"
             aria-label="意识推演模式"
-            className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#D4C09B] bg-[#F5ECD9] p-1 sm:grid-cols-4"
+            className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#D4C09B] bg-[#F5ECD9] p-1"
           >
             {CONSCIOUSNESS_MODES.map((mode) => {
               const selected = activeMode === mode.key;
@@ -913,16 +913,16 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   aria-pressed={selected}
                   data-testid={`consciousness-mode-${mode.key}`}
                   onClick={() => handleSelectMode(mode.key)}
-                  className={`flex items-center justify-center gap-1 rounded-md border px-2 py-1.5 text-[12px] leading-tight transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                  className={`flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12.5px] leading-tight transition-colors cursor-pointer disabled:cursor-not-allowed ${
                     selected
                       ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE] font-semibold"
                       : "border-transparent bg-transparent text-[#5D4A35] hover:bg-[#FFFDF8] hover:text-[#2F231D]"
                   }`}
                 >
-                  <span className="truncate">{mode.label}</span>
+                  <span className="whitespace-nowrap">{mode.label}</span>
                   {mode.badge && (
                     <span
-                      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] leading-none ${
+                      className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[12px] leading-none ${
                         selected
                           ? "border border-[#FBF7EE]/40 text-[#FBF7EE]"
                           : mode.badgeTone === "trial"
@@ -934,7 +934,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     </span>
                   )}
                   {mode.key === "universal" && rubyActive && !selected && (
-                    <span className="shrink-0 rounded-full bg-[#F8E7E2] px-1.5 py-0.5 text-[10.5px] leading-none text-[#7A2A34]">
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-[#F8E7E2] px-1.5 py-0.5 text-[12px] leading-none text-[#7A2A34]">
                       RUBY
                     </span>
                   )}
@@ -943,7 +943,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             })}
           </div>
 
-          <p className="text-[12px] leading-relaxed text-[#5D4A35]">
+          <p className="text-[12.5px] leading-relaxed text-[#5D4A35]">
             {activeModeMeta.summary}
           </p>
         </div>
@@ -973,7 +973,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     disabled={!config || saving}
                     aria-pressed={isSelected}
                     onClick={() => handleSelectCadence(opt)}
-                    className={`rounded px-1.5 py-1 text-[12px] leading-tight transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    className={`whitespace-nowrap rounded px-1.5 py-1 text-[12px] leading-tight transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       isSelected
                         ? "bg-[#38487E] text-[#FBF7EE] font-semibold"
                         : "text-[#5D4A35] hover:bg-[#F5ECD9] hover:text-[#2F231D]"
@@ -1029,7 +1029,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[#DECBA8] pt-1.5 text-[11.5px] text-[#6E5C48]">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[#DECBA8] pt-1.5 text-[12px] text-[#6E5C48]">
             <span>{backgroundCallStatus}</span>
             <span>{cardPrefStatus}</span>
             <span className="inline-flex items-center gap-1 font-mono">
@@ -1039,7 +1039,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DECBA8] pt-2">
-            <span className="text-[11.5px] text-[#6E5C48]">
+            <span className="text-[12px] text-[#6E5C48]">
               {directorMode
                 ? "当前处于导演视角（含离场线索、隐性推测与待审阅演进）"
                 : "当前处于玩家视角（已隐藏离场线索、私密推测与未确认提案）"}
@@ -1052,7 +1052,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   theaterFoley.playClick("soft");
                   setDirectorMode(false);
                 }}
-                className="shrink-0 rounded-full border border-[#38487E] bg-[#38487E] px-3 py-1 text-[11.5px] font-semibold text-[#FBF7EE] transition-colors hover:opacity-90 cursor-pointer"
+                className="shrink-0 whitespace-nowrap rounded-full border border-[#38487E] bg-[#38487E] px-3 py-1 text-[12px] font-semibold text-[#FBF7EE] transition-colors hover:opacity-90 cursor-pointer"
               >
                 退出导演视角
               </button>
@@ -1064,7 +1064,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   theaterFoley.playClick("brass");
                   setDirectorMode(true);
                 }}
-                className="shrink-0 rounded-full border border-[#9E3B49] bg-[#FFFDF8] px-3 py-1 text-[11.5px] font-semibold text-[#7A2A34] transition-colors hover:bg-[#F8E7E2] cursor-pointer"
+                className="shrink-0 whitespace-nowrap rounded-full border border-[#9E3B49] bg-[#FFFDF8] px-3 py-1 text-[12px] font-semibold text-[#7A2A34] transition-colors hover:bg-[#F8E7E2] cursor-pointer"
               >
                 进入导演视角（含剧透）
               </button>
@@ -1079,17 +1079,17 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             return (
               <div
                 title={formattedError.rawDetail}
-                className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-3 py-2 text-[12px] leading-relaxed text-[#7A2A34] space-y-1"
+                className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-3 py-2 text-[12.5px] leading-relaxed text-[#7A2A34] space-y-1"
               >
                 <div>
                   最近推演异常（已保留上次可用状态，未清空既有档案）：{formattedError.message}
                 </div>
                 {formattedError.rawDetail && (
-                  <details className="text-[11.5px] text-[#5D4A35]">
+                  <details className="text-[12px] text-[#5D4A35]">
                     <summary className="cursor-pointer select-none font-medium text-[#7A2A34]">
                       查看原始详情
                     </summary>
-                    <div className="mt-1 rounded border border-[#DECBA8] bg-[#FFFDF8] px-2 py-1 font-mono text-[11px] leading-snug text-[#5D4A35] break-all select-text">
+                    <div className="mt-1 rounded border border-[#DECBA8] bg-[#FFFDF8] px-2 py-1 font-mono text-[12px] leading-snug text-[#5D4A35] break-all select-text">
                       {formattedError.rawDetail}
                     </div>
                   </details>
@@ -1166,7 +1166,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 <span className="font-semibold">世界细节（本地试验）</span>
               </label>
               <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                className={`rounded-full px-2 py-0.5 text-[12px] font-medium ${
                   worldInferenceEnabled
                     ? "border border-[#38487E]/40 bg-[#EEF1F8] text-[#38487E]"
                     : "border border-[#D4C09B] bg-[#FFFDF8] text-[#7D6A50]"
@@ -1179,7 +1179,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     : "默认关闭"}
               </span>
             </div>
-            <p className="pl-6 text-[11.5px] leading-relaxed text-[#6E5C48]">
+            <p className="pl-6 text-[12px] leading-relaxed text-[#6E5C48]">
               使用当前剧情中已知的日程与约定，不额外请求模型；启用可能增加少量正文输入（≤120 字）
             </p>
           </div>

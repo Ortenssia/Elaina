@@ -85,7 +85,7 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
         data-testid="consciousness-drawer"
         onClick={(e) => e.stopPropagation()}
         className={`parchment-page grimoire-sheet theater-subpanel relative h-full ${
-          directorMode ? "w-[780px]" : "w-[480px]"
+          directorMode ? "w-[780px]" : "w-[540px]"
         } max-w-full border-l border-[#C5A265]/65 flex flex-col text-[#2F2418] overflow-hidden shadow-[-14px_0_40px_rgba(68,50,30,0.22)] transition-[width] duration-200`}
       >
         <div className="flex items-center justify-between gap-3 border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-3">
@@ -101,7 +101,7 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
               {directorMode && (
                 <span
                   data-testid="director-mode-header-badge"
-                  className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[11.5px] font-medium text-[#7A2A34]"
+                  className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]"
                 >
                   导演视角 · 含剧透
                 </span>

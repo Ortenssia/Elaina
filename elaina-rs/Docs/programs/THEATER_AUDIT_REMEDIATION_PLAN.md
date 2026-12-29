@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–20 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–21 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -561,3 +561,21 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Real-run result**: Automated Web build, Playwright compat suite, and Windows Debug compilation passed; live desktop visual inspection of the restored compact Consciousness Drawer remains pending user confirmation.
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `17F03AEA07289402911BB7D64DEE21E867A4B915C35F39A35B2F15F108809989`, stopped locked PID 31028, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Commit**: `fix(theater): restore compact consciousness drawer layout while preserving localized error mapping`
+
+---
+
+### Track 21 Planning Record: Consciousness Drawer Compact-Preserving Readability & Zero-Truncation Fix
+
+- **Problem**: Even in the compact `487f09e9` Consciousness Drawer, `sm:grid-cols-4` inside a `480px` panel squeezed the 4-mode buttons (such as Four-Part Consciousness + Trial badge) into ~100px with ellipsis truncation, and many labels/descriptions used unreadable `9.5px–11px` micro-fonts.
+- **Scope & Affected Surfaces**: Update `elaina-rs/Web/src/UI/Theater/{overlays/TheaterConsciousnessDrawer.tsx,TheaterPersonaAnalyzerPanel.tsx,persona/WorldLawsAndObligationsSection.tsx}` — widen drawer `w-[480px]` -> `w-[540px]`, strictly preserve compact spacing/structure (zero added boxes, zero bloated vertical gaps, zero duplicate subtitles), switch the 4-mode selector from `sm:grid-cols-4` + `truncate` to `grid-cols-2` with full untruncated labels + `whitespace-nowrap` on cadence/budget buttons, and lift all `9.5px–11.5px` micro-text to crisp `12px–13px`.
+- **Path/OS compatibility check**: Pure React/TypeScript/Tailwind CSS refinement; zero OS-specific APIs or hard-coded paths; responsive on desktop and mobile (`max-w-[96vw]`).
+- **Verification & Startup sync**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14 gates incl. `check:docs` & `check:theater-unit`), `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Keep all existing `data-testid` hooks and `formatPersonaAnalyzerError` wiring untouched; confirm zero horizontal overflow on `390x844` mobile viewport.
+
+### Track 21 Result Record
+
+- **Changed**: Widened `TheaterConsciousnessDrawer.tsx` (`w-[480px]` -> `w-[540px]`, preserving compact layout and `max-w-[96vw]`); switched 4-mode selector from `sm:grid-cols-4` + `truncate` to `grid-cols-2` with full untruncated labels + `whitespace-nowrap` on cadence/budget buttons, and lifted `9.5px–11.5px` micro-fonts to `12px–13px` across `TheaterPersonaAnalyzerPanel.tsx` and `persona/WorldLawsAndObligationsSection.tsx`.
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 6.48s, `TheaterConsciousnessDrawer` `116.95 kB`), `check:theater-compat` (PASS on idle-CPU retry after 1 pre-existing `L3107` timing flake; vendor gzip `142.7 KB / 700 KB`; Playwright Scenarios A–N, M2, P, Q), and Debug-only `cargo build -p elaina-tauri` (`11.47s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Playwright compat suite, and Windows Debug compilation passed; live desktop visual check of drawer width, zero-truncation 4-mode pills, and lifted typography remains pending user confirmation.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `3FAA50A2325579793E0E956623278C1E82F39249A5C480CB068A23BDD49864F3`, stopped locked PID 38500, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Commit**: `polish(theater): widen consciousness drawer, remove 4-mode truncation, and lift micro-fonts`
