@@ -17,7 +17,6 @@ import {
 import { useTheaterSessionStore } from "../stores/theaterSessionStore";
 import {
   TheaterEmptyOpeningGuard,
-  TheaterNativeOptionsCard,
   TheaterParagraphInlineMedia,
   TheaterParagraphRichContent,
   TheaterReaderParagraphShell,
@@ -1347,25 +1346,6 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
           </div>
         </div>
       )}
-
-      {/* Native `<options>` fallback when preset emitted options without a card HTML options widget */}
-      {!isLiveStreamingTurn &&
-        (prepared.nativeSparks?.length ?? 0) > 0 &&
-        !effectiveInlineWidgets.some((w) =>
-          /options|choices|hm-options|ta-choices|选项|选择/i.test(`${w.name} ${w.html}`),
-        ) && (
-          <TheaterNativeOptionsCard
-            turnId={turnId}
-            options={prepared.nativeSparks!}
-            isViewingHistory={floorDepth > 0}
-            isModernSurface={isModernSurface}
-            isDarkSurface={isDarkStage}
-            onSelectOption={onSetInput}
-            onSendOption={onSendText}
-            dataTestId="tavern-native-options"
-            className="tavern-prose-column"
-          />
-        )}
 
       {/* Universal Status Bar below prose: show when card has no native status widget OR user explicitly opted in */}
       {!isLiveStreamingTurn &&

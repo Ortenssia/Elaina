@@ -13,7 +13,6 @@ import { useTheaterSessionStore } from "../stores/theaterSessionStore";
 import {
   hasLeadingFloatIllustration,
   TheaterEmptyOpeningGuard,
-  TheaterNativeOptionsCard,
   TheaterParagraphInlineMedia,
   TheaterParagraphRichContent,
   TheaterReaderParagraphShell,
@@ -129,9 +128,9 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
   onOpenCgOverlay,
   onRenderInlineIllustration,
   onDeleteInlineIllustration,
-  onSelectOption,
-  onSendOption,
-  fallbackNativeOptions,
+  onSelectOption: _onSelectOption,
+  onSendOption: _onSendOption,
+  fallbackNativeOptions: _fallbackNativeOptions,
   stageTheme,
   precomputedReadableParagraphs,
   presetMetaNotes: _presetMetaNotes,
@@ -228,25 +227,6 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
     }
     return matchInlineIllustrationsToParagraphs(allParas, inlineIllustrations);
   }, [precomputedReadableParagraphs, parsedRevealedBeats, inlineIllustrations]);
-  const pageNativeOptions = useMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const pushAll = (items?: string[] | null) => {
-      for (const item of items ?? []) {
-        const cleaned = item.trim();
-        if (!cleaned || seen.has(cleaned)) continue;
-        seen.add(cleaned);
-        out.push(cleaned);
-      }
-    };
-    for (const { extracted } of parsedRevealedBeats) {
-      pushAll(extracted.nativeSparks);
-    }
-    if (out.length === 0) {
-      pushAll(fallbackNativeOptions);
-    }
-    return out;
-  }, [parsedRevealedBeats, fallbackNativeOptions]);
 
   const hasVisibleProseContent = parsedRevealedBeats.some(
     ({ extracted }) =>
@@ -565,20 +545,6 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
         onDelete={onDeleteInlineIllustration}
         wrapperClassName="theater-novel-prose-flow space-y-2"
       />
-
-      {/* Tasteful Parchment Choice List for Native Preset Options (`<options>` / `<ta_choices>` / `<action_options>` / `<small>`) */}
-      {!isLiveStreamingTurn && pageNativeOptions.length > 0 && (
-        <TheaterNativeOptionsCard
-          turnId={turnId}
-          options={pageNativeOptions}
-          isViewingHistory={isViewingHistory}
-          isModernSurface={false}
-          isDarkSurface={isNocturneDark}
-          onSelectOption={onSelectOption}
-          onSendOption={onSendOption}
-          dataTestId="grimoire-native-options"
-        />
-      )}
 
       {/* Universal Fallback Status Bar directly below prose */}
       {!isLiveStreamingTurn && showUniversalStatusBar && universalStatusBar && (

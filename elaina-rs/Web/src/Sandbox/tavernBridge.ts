@@ -2820,6 +2820,8 @@ export function installTavernBridge(
   let audioAmbientList: Array<Record<string, unknown>> = [];
   let audioSfxList: Array<Record<string, unknown>> = [];
   const scriptButtonsById = new Map<string, Array<Record<string, unknown>>>();
+  const scriptInfoById = new Map<string, string>();
+  const scriptNamesById = new Map<string, string>();
   const audioPlayers: Record<"bgm" | "ambient", HTMLAudioElement | null> = {
     bgm: null,
     ambient: null,
@@ -3293,7 +3295,42 @@ export function installTavernBridge(
 
   const getScriptId = () => getIframeName();
   const getScriptName = () => String(seed.charData?.name || getIframeName());
-  const getScriptInfo = () => ({ id: getScriptId(), name: getScriptName(), info: "" });
+  const getScriptInfoFor = (sid: string): string => scriptInfoById.get(sid) ?? "";
+  const seedScriptInfoFor = (sid: string, info: unknown) => {
+    if (!sid || scriptInfoById.has(sid) || typeof info !== "string") return;
+    scriptInfoById.set(sid, info);
+  };
+  const replaceScriptInfoFor = (sid: string, info: unknown): void => {
+    if (!sid) return;
+    scriptInfoById.set(sid, typeof info === "string" ? info : String(info ?? ""));
+  };
+  const getScriptInfo = (scriptId?: string): string => {
+    const targetSid =
+      typeof scriptId === "string" && scriptId.trim() ? scriptId.trim() : getScriptId();
+    return getScriptInfoFor(targetSid);
+  };
+  const replaceScriptInfo = (...args: unknown[]): void => {
+    if (args.length >= 2 && typeof args[0] === "string" && args[0].trim()) {
+      replaceScriptInfoFor(args[0].trim(), args[1]);
+      return;
+    }
+    replaceScriptInfoFor(getScriptId(), args[0]);
+  };
+  const resolveScriptTarget = (
+    defaultSid: string,
+    defaultName: string,
+    args: unknown[],
+  ): { targetSid: string; targetName: string; payload: unknown } => {
+    if (args.length >= 2 && typeof args[0] === "string" && args[0].trim()) {
+      const explicitSid = args[0].trim();
+      const resolvedName =
+        explicitSid === defaultSid
+          ? defaultName
+          : (scriptNamesById.get(explicitSid) ?? explicitSid);
+      return { targetSid: explicitSid, targetName: resolvedName, payload: args[1] };
+    }
+    return { targetSid: defaultSid, targetName: defaultName, payload: args[0] };
+  };
   const getScriptButtonsFor = (sid: string) => deepClone(scriptButtonsById.get(sid) ?? []);
   const seedScriptButtonsFor = (
     sid: string,
@@ -3346,12 +3383,34 @@ export function installTavernBridge(
       replaceScriptButtonsFor(sid, sname, existing);
     }
   };
-  const getScriptButtons = () => getScriptButtonsFor(getScriptId());
-  const replaceScriptButtons = (next: Array<Record<string, unknown>>) => {
-    replaceScriptButtonsFor(getScriptId(), getScriptName(), next);
+  const getScriptButtons = (scriptId?: string) => {
+    const targetSid =
+      typeof scriptId === "string" && scriptId.trim() ? scriptId.trim() : getScriptId();
+    return getScriptButtonsFor(targetSid);
   };
-  const appendInexistentScriptButtons = (additions: Array<Record<string, unknown>>) => {
-    appendInexistentScriptButtonsFor(getScriptId(), getScriptName(), additions);
+  const replaceScriptButtons = (...args: unknown[]) => {
+    const { targetSid, targetName, payload } = resolveScriptTarget(
+      getScriptId(),
+      getScriptName(),
+      args,
+    );
+    replaceScriptButtonsFor(
+      targetSid,
+      targetName,
+      Array.isArray(payload) ? (payload as Array<Record<string, unknown>>) : [],
+    );
+  };
+  const appendInexistentScriptButtons = (...args: unknown[]) => {
+    const { targetSid, targetName, payload } = resolveScriptTarget(
+      getScriptId(),
+      getScriptName(),
+      args,
+    );
+    appendInexistentScriptButtonsFor(
+      targetSid,
+      targetName,
+      Array.isArray(payload) ? (payload as Array<Record<string, unknown>>) : [],
+    );
   };
   const updateScriptButtonsWithFor = (
     sid: string,
@@ -3377,14 +3436,23 @@ export function installTavernBridge(
     replaceScriptButtonsFor(sid, sname, next);
     return next;
   };
-  const updateScriptButtonsWith = (
-    updater: (
-      buttons: Array<Record<string, unknown>>,
-    ) =>
-      | Array<Record<string, unknown>>
-      | void
-      | Promise<Array<Record<string, unknown>> | void>,
-  ) => updateScriptButtonsWithFor(getScriptId(), getScriptName(), updater);
+  const updateScriptButtonsWith = (...args: unknown[]) => {
+    const { targetSid, targetName, payload } = resolveScriptTarget(
+      getScriptId(),
+      getScriptName(),
+      args,
+    );
+    return updateScriptButtonsWithFor(
+      targetSid,
+      targetName,
+      payload as (
+        buttons: Array<Record<string, unknown>>,
+      ) =>
+        | Array<Record<string, unknown>>
+        | void
+        | Promise<Array<Record<string, unknown>> | void>,
+    );
+  };
   const getButtonEvent = (name: string) => `button_clicked_${String(name || "")}`;
   const eventOnButton = (name: string, fn: EventCallback) => eventOn(getButtonEvent(name), fn);
   const getTavernHelperVersion = () => "3.6.0";
@@ -3481,6 +3549,9 @@ export function installTavernBridge(
   );
 
   const ensureDefaultExtensionSettings = () => {
+    if (!Array.isArray(extensionSettingsCache.character_allowed_regex)) {
+      extensionSettingsCache.character_allowed_regex = [];
+    }
     const activeModel = String(seed.activePreset?.name || "default");
     const defaultProfile = {
       id: "elaina_active",
@@ -4400,6 +4471,7 @@ export function installTavernBridge(
     createWorldbookEntries: createLorebookEntries,
     deleteWorldbookEntries: deleteLorebookEntries,
     updateWorldbookWith,
+    updateLorebookEntriesWith: updateWorldbookWith,
     getChatMessage: getChatMessages,
     getGlobalVariable,
     setGlobalVariable,
@@ -4424,6 +4496,7 @@ export function installTavernBridge(
     getScriptId,
     getScriptName,
     getScriptInfo,
+    replaceScriptInfo,
     getScriptButtons,
     replaceScriptButtons,
     appendInexistentScriptButtons,
@@ -4961,32 +5034,71 @@ export function installTavernBridge(
     },
   });
 
-  const createScopedScriptBridge = (scriptId: string, scriptName: string) => {
+  const createScopedScriptBridge = (
+    scriptId: string,
+    scriptName: string,
+    scriptInfo?: string,
+  ) => {
     const sid = String(scriptId || "").trim() || getIframeName();
     const sname = String(scriptName || "").trim() || sid;
+    scriptNamesById.set(sid, sname);
+    if (typeof scriptInfo === "string") {
+      seedScriptInfoFor(sid, scriptInfo);
+    }
     const scopedGetScriptId = () => sid;
     const scopedGetScriptName = () => sname;
-    const scopedGetScriptInfo = () => ({ id: sid, name: sname, info: "" });
-    const scopedGetScriptButtons = () => getScriptButtonsFor(sid);
-    const scopedReplaceScriptButtons = (next: Array<Record<string, unknown>>) => {
-      replaceScriptButtonsFor(sid, sname, next);
+    const scopedGetScriptInfo = (explicitSid?: string): string => {
+      const targetSid =
+        typeof explicitSid === "string" && explicitSid.trim() ? explicitSid.trim() : sid;
+      return getScriptInfoFor(targetSid);
     };
-    const scopedAppendInexistentScriptButtons = (additions: Array<Record<string, unknown>>) => {
-      appendInexistentScriptButtonsFor(sid, sname, additions);
+    const scopedReplaceScriptInfo = (...args: unknown[]): void => {
+      if (args.length >= 2 && typeof args[0] === "string" && args[0].trim()) {
+        replaceScriptInfoFor(args[0].trim(), args[1]);
+        return;
+      }
+      replaceScriptInfoFor(sid, args[0]);
     };
-    const scopedUpdateScriptButtonsWith = (
-      updater: (
-        buttons: Array<Record<string, unknown>>,
-      ) =>
-        | Array<Record<string, unknown>>
-        | void
-        | Promise<Array<Record<string, unknown>> | void>,
-    ) => updateScriptButtonsWithFor(sid, sname, updater);
+    const scopedGetScriptButtons = (explicitSid?: string) => {
+      const targetSid =
+        typeof explicitSid === "string" && explicitSid.trim() ? explicitSid.trim() : sid;
+      return getScriptButtonsFor(targetSid);
+    };
+    const scopedReplaceScriptButtons = (...args: unknown[]) => {
+      const { targetSid, targetName, payload } = resolveScriptTarget(sid, sname, args);
+      replaceScriptButtonsFor(
+        targetSid,
+        targetName,
+        Array.isArray(payload) ? (payload as Array<Record<string, unknown>>) : [],
+      );
+    };
+    const scopedAppendInexistentScriptButtons = (...args: unknown[]) => {
+      const { targetSid, targetName, payload } = resolveScriptTarget(sid, sname, args);
+      appendInexistentScriptButtonsFor(
+        targetSid,
+        targetName,
+        Array.isArray(payload) ? (payload as Array<Record<string, unknown>>) : [],
+      );
+    };
+    const scopedUpdateScriptButtonsWith = (...args: unknown[]) => {
+      const { targetSid, targetName, payload } = resolveScriptTarget(sid, sname, args);
+      return updateScriptButtonsWithFor(
+        targetSid,
+        targetName,
+        payload as (
+          buttons: Array<Record<string, unknown>>,
+        ) =>
+          | Array<Record<string, unknown>>
+          | void
+          | Promise<Array<Record<string, unknown>> | void>,
+      );
+    };
     const scopedRaw: Record<string, unknown> = {
       ...rawTavernHelper,
       getScriptId: scopedGetScriptId,
       getScriptName: scopedGetScriptName,
       getScriptInfo: scopedGetScriptInfo,
+      replaceScriptInfo: scopedReplaceScriptInfo,
       getScriptButtons: scopedGetScriptButtons,
       replaceScriptButtons: scopedReplaceScriptButtons,
       appendInexistentScriptButtons: scopedAppendInexistentScriptButtons,
@@ -4999,6 +5111,7 @@ export function installTavernBridge(
       getScriptId: scopedGetScriptId,
       getScriptName: scopedGetScriptName,
       getScriptInfo: scopedGetScriptInfo,
+      replaceScriptInfo: scopedReplaceScriptInfo,
       getScriptButtons: scopedGetScriptButtons,
       replaceScriptButtons: scopedReplaceScriptButtons,
       appendInexistentScriptButtons: scopedAppendInexistentScriptButtons,
@@ -5047,6 +5160,7 @@ export function installTavernBridge(
   const win = window as unknown as Record<string, unknown>;
   win.__elainaCreateScopedScriptBridge = createScopedScriptBridge;
   win.__elainaSeedScriptButtons = seedScriptButtonsFor;
+  win.__elainaSeedScriptInfo = seedScriptInfoFor;
   win.__elainaRegisterMvuSchema = registerMvuSchema;
   win.registerMvuSchema = registerMvuSchema;
   win.registerVariableSchema = registerVariableSchema;
@@ -5108,6 +5222,7 @@ export function installTavernBridge(
   win.createWorldbookEntries = createLorebookEntries;
   win.deleteWorldbookEntries = deleteLorebookEntries;
   win.updateWorldbookWith = updateWorldbookWith;
+  win.updateLorebookEntriesWith = updateWorldbookWith;
   win.getChatMessage = getChatMessages;
   win.getGlobalVariable = getGlobalVariable;
   win.setGlobalVariable = setGlobalVariable;
@@ -5133,6 +5248,7 @@ export function installTavernBridge(
   win.getScriptId = getScriptId;
   win.getScriptName = getScriptName;
   win.getScriptInfo = getScriptInfo;
+  win.replaceScriptInfo = replaceScriptInfo;
   win.getScriptButtons = getScriptButtons;
   win.replaceScriptButtons = replaceScriptButtons;
   win.appendInexistentScriptButtons = appendInexistentScriptButtons;

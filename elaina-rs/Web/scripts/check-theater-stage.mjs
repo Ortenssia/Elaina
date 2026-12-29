@@ -5500,6 +5500,108 @@ try {
     assert.match(folioCss61, /z-index:\s*var\(--th-z-dock,\s*35\)/);
   }
 
+  // 62. StageDog / JS-Slash-Runner Session-Script Host Compatibility Fixes
+  {
+    const bridgeSrc62 = readFileSync(join(webRoot, "src", "Sandbox", "tavernBridge.ts"), "utf8");
+    const sessionHostSrc62 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterSessionScriptHost.tsx"),
+      "utf8",
+    );
+
+    // 62.1 Hidden World Info UI stub in buildSessionScriptHostHtml (without violating Bundle W's zero raw <select> JSX rule)
+    assert.match(
+      sessionHostSrc62,
+      /<div id="elaina-st-wi-stub" style="display:none" aria-hidden="true"><div id="wiActivationSettings"><\/div><\/div>[\s\S]*?createElement\("select"\)[\s\S]*?sel\.id = "world_info_sort_order"[\s\S]*?opt13\.value = "13"[\s\S]*?opt13\.selected = true;/,
+      "buildSessionScriptHostHtml must mount hidden #world_info_sort_order (options 0 & 13) and #wiActivationSettings stubs before session scripts",
+    );
+
+    // 62.2 replaceScriptInfo + per-script string getScriptInfo across tavernBridge & TheaterSessionScriptHost
+    assert.match(
+      bridgeSrc62,
+      /const scriptInfoById = new Map<string, string>\(\);/,
+      "tavernBridge must track per-script info strings in scriptInfoById",
+    );
+    assert.match(
+      bridgeSrc62,
+      /const getScriptInfo = \(scriptId\?: string\): string =>/,
+      "tavernBridge getScriptInfo must return a string (with optional explicit scriptId)",
+    );
+    assert.match(
+      bridgeSrc62,
+      /const replaceScriptInfo = \(\.\.\.args: unknown\[\]\): void =>/,
+      "tavernBridge must define replaceScriptInfo supporting 1-arg and 2-arg overloads",
+    );
+    assert.match(
+      bridgeSrc62,
+      /replaceScriptInfo: scopedReplaceScriptInfo,/,
+      "createScopedScriptBridge must expose scoped replaceScriptInfo",
+    );
+    assert.match(
+      bridgeSrc62,
+      /win\.replaceScriptInfo = replaceScriptInfo;/,
+      "tavernBridge must expose win.replaceScriptInfo globally",
+    );
+    assert.match(
+      bridgeSrc62,
+      /win\.__elainaSeedScriptInfo = seedScriptInfoFor;/,
+      "tavernBridge must expose win.__elainaSeedScriptInfo for script info seeding",
+    );
+    const replaceScriptInfoBindings = sessionHostSrc62.match(
+      /var replaceScriptInfo = __scoped \? __scoped\.replaceScriptInfo : window\.replaceScriptInfo;/g,
+    );
+    assert.equal(
+      replaceScriptInfoBindings?.length,
+      2,
+      "TheaterSessionScriptHost must bind scoped replaceScriptInfo in both session-script and host-status wrappers",
+    );
+
+    // 62.3 1-arg & 2-arg (scriptId, ...) overloads on Script Buttons APIs
+    assert.match(
+      bridgeSrc62,
+      /const resolveScriptTarget = \([\s\S]*?args\.length >= 2 && typeof args\[0\] === "string"/,
+      "tavernBridge must support 1-arg and 2-arg (scriptId, ...) overloads via resolveScriptTarget",
+    );
+    assert.match(
+      bridgeSrc62,
+      /const appendInexistentScriptButtons = \(\.\.\.args: unknown\[\]\) => \{[\s\S]*?resolveScriptTarget\(/,
+      "appendInexistentScriptButtons must support both (buttons) and (scriptId, buttons)",
+    );
+    assert.match(
+      bridgeSrc62,
+      /const scopedAppendInexistentScriptButtons = \(\.\.\.args: unknown\[\]\) => \{[\s\S]*?resolveScriptTarget\(sid, sname, args\)/,
+      "scopedAppendInexistentScriptButtons must support both (buttons) and (scriptId, buttons)",
+    );
+    assert.match(
+      bridgeSrc62,
+      /const scopedReplaceScriptButtons = \(\.\.\.args: unknown\[\]\) => \{[\s\S]*?resolveScriptTarget\(sid, sname, args\)/,
+      "scopedReplaceScriptButtons must support both (buttons) and (scriptId, buttons)",
+    );
+    assert.match(
+      bridgeSrc62,
+      /const scopedUpdateScriptButtonsWith = \(\.\.\.args: unknown\[\]\) => \{[\s\S]*?resolveScriptTarget\(sid, sname, args\)/,
+      "scopedUpdateScriptButtonsWith must support both (updater) and (scriptId, updater)",
+    );
+
+    // 62.4 updateLorebookEntriesWith alias -> updateWorldbookWith
+    assert.match(
+      bridgeSrc62,
+      /updateLorebookEntriesWith: updateWorldbookWith,/,
+      "rawTavernHelper must expose updateLorebookEntriesWith alias to updateWorldbookWith",
+    );
+    assert.match(
+      bridgeSrc62,
+      /win\.updateLorebookEntriesWith = updateWorldbookWith;/,
+      "tavernBridge must expose win.updateLorebookEntriesWith alias globally",
+    );
+
+    // 62.5 Default SillyTavern.extensionSettings.character_allowed_regex = []
+    assert.match(
+      bridgeSrc62,
+      /const ensureDefaultExtensionSettings = \(\) => \{\s*if \(!Array\.isArray\(extensionSettingsCache\.character_allowed_regex\)\) \{\s*extensionSettingsCache\.character_allowed_regex = \[\];\s*\}/,
+      "ensureDefaultExtensionSettings must default extensionSettingsCache.character_allowed_regex to [] before early returns",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

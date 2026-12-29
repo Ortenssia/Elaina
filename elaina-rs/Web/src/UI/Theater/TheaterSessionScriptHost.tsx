@@ -936,20 +936,25 @@ function buildSessionScriptHostHtml(scripts: TheaterTavernHelperScript[]): strin
       const safeId = JSON.stringify(sc.id);
       const safeName = JSON.stringify(sc.name);
       const initialButtons = JSON.stringify(sc.buttons ?? []);
+      const initialInfo = JSON.stringify(typeof sc.info === "string" ? sc.info : "");
       const attrId = sc.id.replace(/[^A-Za-z0-9_-]/g, "_");
       return `<script data-elaina-session-script="${attrId}">
         (function () {
           if (typeof window.__elainaSeedScriptButtons === "function") {
             window.__elainaSeedScriptButtons(${safeId}, ${initialButtons});
           }
+          if (typeof window.__elainaSeedScriptInfo === "function") {
+            window.__elainaSeedScriptInfo(${safeId}, ${initialInfo});
+          }
           var __scoped = typeof window.__elainaCreateScopedScriptBridge === "function"
-            ? window.__elainaCreateScopedScriptBridge(${safeId}, ${safeName})
+            ? window.__elainaCreateScopedScriptBridge(${safeId}, ${safeName}, ${initialInfo})
             : null;
           var TavernHelper = __scoped ? __scoped.TavernHelper : window.TavernHelper;
           var tavernHelper = TavernHelper;
           var getScriptId = __scoped ? __scoped.getScriptId : window.getScriptId;
           var getScriptName = __scoped ? __scoped.getScriptName : window.getScriptName;
           var getScriptInfo = __scoped ? __scoped.getScriptInfo : window.getScriptInfo;
+          var replaceScriptInfo = __scoped ? __scoped.replaceScriptInfo : window.replaceScriptInfo;
           var getScriptButtons = __scoped ? __scoped.getScriptButtons : window.getScriptButtons;
           var replaceScriptButtons = __scoped ? __scoped.replaceScriptButtons : window.replaceScriptButtons;
           var appendInexistentScriptButtons = __scoped ? __scoped.appendInexistentScriptButtons : window.appendInexistentScriptButtons;
@@ -986,6 +991,24 @@ function buildSessionScriptHostHtml(scripts: TheaterTavernHelperScript[]): strin
 </head>
 <body>
 <div id="elaina-script-host-slot"></div>
+<div id="elaina-st-wi-stub" style="display:none" aria-hidden="true"><div id="wiActivationSettings"></div></div>
+<script>
+(function () {
+  var stub = document.getElementById("elaina-st-wi-stub");
+  if (stub && !document.getElementById("world_info_sort_order")) {
+    var sel = document.createElement("select");
+    sel.id = "world_info_sort_order";
+    var opt0 = document.createElement("option");
+    opt0.value = "0";
+    var opt13 = document.createElement("option");
+    opt13.value = "13";
+    opt13.selected = true;
+    sel.appendChild(opt0);
+    sel.appendChild(opt13);
+    stub.insertBefore(sel, stub.firstChild);
+  }
+})();
+</script>
 ${buildSafeDynamicImportBootstrapScript()}
 ${perScriptTags}
 </body>
@@ -1070,6 +1093,7 @@ export function buildHostStatusScriptWidgetHtml(
   const safeName = JSON.stringify(script.name || script.id || "host-status");
   const safeId = JSON.stringify(script.id || "host-status");
   const initialButtons = JSON.stringify(script.buttons ?? []);
+  const initialInfo = JSON.stringify(typeof script.info === "string" ? script.info : "");
   const needsNtrPreviewHost = script.content.includes("ntr-hud-preview-host");
   const safeSource = transformSessionScriptForScopedAsync(script.content).replace(
     /<\/script/gi,
@@ -1104,14 +1128,18 @@ ${buildSafeDynamicImportBootstrapScript()}
   if (typeof window.__elainaSeedScriptButtons === "function") {
     window.__elainaSeedScriptButtons(${safeId}, ${initialButtons});
   }
+  if (typeof window.__elainaSeedScriptInfo === "function") {
+    window.__elainaSeedScriptInfo(${safeId}, ${initialInfo});
+  }
   var __scoped = typeof window.__elainaCreateScopedScriptBridge === "function"
-    ? window.__elainaCreateScopedScriptBridge(${safeId}, ${safeName})
+    ? window.__elainaCreateScopedScriptBridge(${safeId}, ${safeName}, ${initialInfo})
     : null;
   var TavernHelper = __scoped ? __scoped.TavernHelper : window.TavernHelper;
   var tavernHelper = TavernHelper;
   var getScriptId = __scoped ? __scoped.getScriptId : window.getScriptId;
   var getScriptName = __scoped ? __scoped.getScriptName : window.getScriptName;
   var getScriptInfo = __scoped ? __scoped.getScriptInfo : window.getScriptInfo;
+  var replaceScriptInfo = __scoped ? __scoped.replaceScriptInfo : window.replaceScriptInfo;
   var getScriptButtons = __scoped ? __scoped.getScriptButtons : window.getScriptButtons;
   var replaceScriptButtons = __scoped ? __scoped.replaceScriptButtons : window.replaceScriptButtons;
   var appendInexistentScriptButtons = __scoped ? __scoped.appendInexistentScriptButtons : window.appendInexistentScriptButtons;

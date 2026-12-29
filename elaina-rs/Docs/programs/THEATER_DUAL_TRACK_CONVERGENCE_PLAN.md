@@ -69,3 +69,23 @@ Converge the shared frontend infrastructure beneath TavernCompat (`tavern_compat
 - **Problems encountered**: Caught and resolved 4 regressions during Playwright/gate runs: `.grimoire-sheet:not(.th-popover-surface)` cascade override, adaptive dark `#1b1d22` token value, `TheaterReaderBar.tsx:316` Tailwind v4 `oklab` `/95` modifier, and Scenario Q `theaterPortal.mjs` transpilation stub; all 4 verified green.
 - **Remaining risks/follow-up**: Manual desktop visual verification across all 4 themes and Codex/Card Workshop subpanels remains pending; incremental retirement of legacy `!important` rules in `TheaterFolio.css` preserved subpanel contrast.
 - **Commit**: `refactor(theater): converge dual-track tokens, chrome primitives, portal root, and rendering pipeline`
+
+### Hotfix Note (Native Options Strictly in Sparks & StageDog Script-Host Compatibility)
+
+- **Scope**:
+  1. **Native `<options>` strictly in Sparks (`Web/src/UI/Theater/renderers/{TavernCompatRenderer.tsx,GrimoirePageRenderer.tsx,theaterTurnBlocks.tsx}`)**: Remove the redundant inline `<TheaterNativeOptionsCard>` from both TavernCompat and Grimoire stage renderers and prune unused `TheaterNativeOptionsCard` from `theaterTurnBlocks.tsx` so native `<options>` live strictly in the composer toolbar Sparks popover without cluttering the reading stage.
+  2. **StageDog / JS-Slash-Runner script-host compatibility (`Web/src/Sandbox/tavernBridge.ts`, `Web/src/UI/Theater/TheaterSessionScriptHost.tsx`)**:
+     - Add hidden World Info UI DOM stubs (`#world_info_sort_order` with `<option value="13">` and `#wiActivationSettings`) inside `buildSessionScriptHostHtml`.
+     - Add `replaceScriptInfo` and per-script `scriptInfoById` string `getScriptInfo` across `rawTavernHelper`, `createScopedScriptBridge`, `window`, and `TheaterSessionScriptHost.tsx`.
+     - Support both 1-arg and 2-arg `(scriptId, ...)` overloads on `*ScriptButtons*` and `*ScriptInfo*` APIs.
+     - Expose `updateLorebookEntriesWith` as an alias to `updateWorldbookWith` on `rawTavernHelper` and `window`.
+     - Initialize `SillyTavern.extensionSettings.character_allowed_regex = []` by default in `ensureDefaultExtensionSettings()`.
+- **Verification & Startup sync**: Run `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` & `check:theater-unit`), `check:theater-worldinfo`, `check:theater-compat` (Playwright), and Debug `cargo build -p elaina-tauri`; deploy Debug-only atomically to `Startup/elaina-tauri-debug.exe` (never `--release`; Release `Startup/elaina-tauri.exe` untouched).
+### Hotfix Result Record
+
+- **Changed**: Removed inline `<TheaterNativeOptionsCard>` from `TavernCompatRenderer.tsx` and `GrimoirePageRenderer.tsx` and pruned unused `TheaterNativeOptionsCard` from `theaterTurnBlocks.tsx` so native `<options>` live strictly in the composer Sparks popover; added 5 StageDog / JS-Slash-Runner script-host compatibility layers in `Sandbox/tavernBridge.ts` and `TheaterSessionScriptHost.tsx` (`#world_info_sort_order`/`#wiActivationSettings` DOM stubs, `replaceScriptInfo` + per-script `scriptInfoById`, 1-arg/2-arg `*ScriptButtons*`/`*ScriptInfo*` overloads, `updateLorebookEntriesWith` alias, and `SillyTavern.extensionSettings.character_allowed_regex = []`), plus Block 62 regression tests in `Web/scripts/check-theater-stage.mjs`.
+- **Verified**: Web `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [0 debt, 0 violations], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [incl. Block 62], fresh `dist/sandbox/bridge.js` `205.16 kB`, `TheaterWindow` `1,162.55 kB`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), and Debug-only `cargo build -p elaina-tauri` (`46.70s`) — **PASS**.
+- **Real-run result**: Automated Web build, Block 62 unit assertions, Playwright compat suite, and Windows Debug compilation passed; live desktop verification on the target StageDog card (`"仙侠雌竞-我是炉鼎体质"`) remains pending user interactive confirmation.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.23 MB, SHA-256 `BC0C07F318F097DECE19791B62920DED6E4E2664656EE267FF009B317174D7A7`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` intentionally untouched per user direction).
+- **Problems encountered**: None.
+- **Commit**: `fix(theater): keep native options in sparks and add StageDog script-host compatibility`
