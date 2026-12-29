@@ -1862,7 +1862,10 @@ pub fn assemble_theater_prompt_with_extras(
             DraftMessage::new(
                 PromptRole::System,
                 "前情提要 (Story Summary)".into(),
-                format!("# 前情提要（长期剧情摘要）\n{}", expanded_story_summary.trim()),
+                format!(
+                    "# 前情提要（长期剧情摘要）\n> 时序规则：以下卷宗小结与阶段大总结仅代表各自对应幕区间结束时的历史快照；其中的“未决伏笔/未查验/未兑现/待办”若在较晚卷宗、记忆表或后续对话原文中已有新进展或已核销，一律以较晚发生的剧情为准，严禁将已完结事项当作仍未发生重演。\n{}",
+                    expanded_story_summary.trim()
+                ),
             ),
         );
     }
@@ -12033,6 +12036,97 @@ mod tests {
         assert!(
             !joined_without.contains("[选项防全知纪律]"),
             "guardrail must stay silent when <options> is not requested"
+        );
+    }
+
+    #[test]
+    fn story_summary_timeline_precedence_directive_is_present_when_non_empty_absent_when_empty_and_kv_stable() {
+        let card = sample_card();
+        let preset = default_direct_narrative_preset();
+
+        let assemble_with_summary = |summary: &str, user_msg: &str, turn_idx: usize| {
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: user_msg,
+                last_char_message: "客厅灯火温暖。",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "",
+            };
+            let ctx = CbsContext {
+                char_name: &card.name,
+                user_name: "林澈",
+                session_id: "s_timeline_prec",
+                turn_index: turn_idx,
+            };
+            assemble_theater_prompt(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history: &[],
+                    current_user_text: user_msg,
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[],
+                    user_persona_name: "林澈",
+                    user_persona_description: "",
+                    story_summary: summary,
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                &ctx,
+                &mut state,
+            )
+        };
+
+        let chronicle = "## 【卷宗小结 · 第 1–10 幕】第 1–10 幕小结\n5. 未决伏笔：浴室带锁小柜实物与钥匙未查验。";
+        let turn14 = assemble_with_summary(chronicle, "打开浴室小柜查看里面的物品", 14);
+        let turn15 = assemble_with_summary(chronicle, "合上小柜回到客厅", 15);
+        let empty = assemble_with_summary("", "直接对话", 1);
+
+        let sys14 = turn14.messages[0]["content"].as_str().unwrap_or("");
+        let sys15 = turn15.messages[0]["content"].as_str().unwrap_or("");
+        let sys_empty = empty.messages[0]["content"].as_str().unwrap_or("");
+
+        assert!(
+            sys14.contains("# 前情提要（长期剧情摘要）\n> 时序规则：以下卷宗小结与阶段大总结仅代表各自对应幕区间结束时的历史快照"),
+            "non-empty story_summary must include static timeline-precedence directive"
+        );
+        assert!(
+            sys14.contains("严禁将已完结事项当作仍未发生重演"),
+            "directive must warn against replaying resolved hooks"
+        );
+        assert_eq!(
+            sys14, sys15,
+            "static pre-history system message containing timeline-precedence directive must stay byte-identical across turns (KV-cache prefix stability)"
+        );
+        assert!(
+            !sys_empty.contains("时序规则：") && !sys_empty.contains("# 前情提要（长期剧情摘要）"),
+            "empty story_summary must emit neither heading nor timeline-precedence directive"
         );
     }
 }

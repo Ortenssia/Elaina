@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–14 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–15 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -431,3 +431,26 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.36 MB, SHA-256 `675404F3D779F6A7902A571332A957D3288F5DC50320C2FE316945CC5A3F426E`, stopped locked PID 32696, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Problems encountered**: None.
 - **Commit**: `polish(theater): overhaul popover, status ledger, and consciousness drawer readability and copy`
+
+---
+
+### Track 15 Planning Record: Chronicle Timeline Precedence & Resolved-Hook Reconciliation
+
+- **Problem**: Immutable historical chronicles freeze pending hooks as of the end of each archived batch, causing stale hooks from earlier chapters to conflict with later turns once injected into main-turn system prompts or persona/memory sidecars (especially after later resolving turns leave raw history). Zero extra LLM calls; 100% KV-cache prefix preserving; zero schema changes.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/crates/core/src/service/performance/prompt_assembler.rs`: Add a static, KV-cache-preserving timeline-precedence directive directly beneath the long-term story summary heading stating that pending hooks in older chronicles are superseded whenever later chronicles, memory ledgers, or raw turns resolve them.
+  2. `elaina-rs/crates/core/src/runtime/theater/persona_analyzer.rs`: Add timeline-precedence framing to `build_story_memory_context` and analyzer context across all 4 pipelines (single RUBY, unified ontology, combined deep, `living_mind_four`) so resolved earlier hooks are never resurrected.
+  3. `elaina-rs/crates/core/src/runtime/theater/memory_ops.rs`: In `archive_chronicle_batch_for_leaf`, pass compact read-only prior branch chronicles (`end_chapter < start_chapter`, capped `<= 1,500` chars) before the batch transcript and update `default_sys_prompt` to time-bound pending hooks to batch end and explicitly record settled prior hooks; update `consolidate_chronicles_for_leaf` and `summarize_story_for_leaf` prompts to reconcile/drop resolved hooks from the pending ledger into settled plot overview; add compact timeline-precedence note in `compose_branch_chronicles_for_memory_backfill`.
+- **Path/OS compatibility check**: Pure Rust prompt formatting and in-memory branch filtering; zero OS-specific APIs or hard-coded paths; identical across desktop and Android.
+- **Verification**: Targeted `cargo test -p elaina-core` unit tests across `prompt_assembler`, `persona_analyzer`, and `memory_ops`, `npm --prefix elaina-rs/Web run check:docs`, and Debug-only `cargo build -p elaina-tauri`.
+- **Real-run & Startup sync plan**: Deterministic Rust unit tests verifying KV-cache-static precedence framing, prior-chronicle injection cap (`<= 1,500` chars), and prompt reconciliation instructions, followed by atomic Debug-only deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Keep existing test anchor substrings (`prompt_assembler.rs` & `persona_analyzer.rs`) intact; rollback is a clean revert commit with zero data migration.
+
+### Track 15 Result Record
+
+- **Changed**: Added static, KV-cache-preserving timeline-precedence directive beneath long-term story summary heading (`service/performance/prompt_assembler.rs`); added chronicle timeline-precedence framing to `build_story_memory_context` across all 4 analyzer pipelines (`runtime/theater/persona_analyzer.rs`); injected compact read-only prior branch chronicles (`<= 1,500` chars) and resolved-hook reconciliation rules into `archive_chronicle_batch_for_leaf`, `consolidate_chronicles_for_leaf`, `summarize_story_for_leaf`, and `compose_branch_chronicles_for_memory_backfill` (`runtime/theater/memory_ops.rs`), with new unit tests across all three modules.
+- **Verified**: **105 targeted Rust tests PASS** (`service::performance::prompt_assembler` 64/64, `runtime::theater::persona_analyzer` 20/20, `runtime::theater::memory_ops` 13/13, `--test theater_memory_audit` 8/8), `npm --prefix E:\Elaina\elaina-rs\Web run check:docs` (`254 links in 58 files`), and Debug-only `cargo build -p elaina-tauri` (`27.97s`, 0 warnings in `elaina-core` lib) — **PASS**.
+- **Real-run result**: Deterministic Rust unit/integration tests verifying KV-static precedence framing, `<= 1,500`-char prior-chronicle filtering, and reconciliation prompts passed; live multi-chapter LLM hook-retirement behavior remains pending user desktop playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.38 MB, SHA-256 `8C89FBADD24EB96FAC4E65E42DBA2E5F928E4A9AE5F49D6C091D8F57E4A933F0`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Commit**: `fix(theater): enforce chronicle timeline precedence and resolved-hook reconciliation`

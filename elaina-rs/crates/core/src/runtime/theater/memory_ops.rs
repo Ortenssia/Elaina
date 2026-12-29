@@ -963,6 +963,90 @@ pub(crate) fn tables_need_chronicle_backfill(tables: &[TheaterMemoryTable]) -> b
     !sheet_has_rows("tbl_quests") || !sheet_has_rows("tbl_events")
 }
 
+const CHRONICLE_BACKFILL_TIMELINE_NOTE: &str = "> 时序规则：以下编年史按幕区间记录历史快照；若较晚卷宗或最新对话已核销、查验或推进前序未决伏笔/待办，一律以较晚发生的剧情为准。";
+
+const PRIOR_CHRONICLES_REFERENCE_HEADER: &str =
+    "## 前序卷宗背景（只读参考，仅用于核对并核销前文未决伏笔，严禁重复复述前序剧情）";
+
+const SUMMARIZE_STORY_SYS_PROMPT: &str = "你是资深的互动小说剧情书记官。请根据既有编年史、前情提要与最新对话记录，提炼一份高保真、客观、结构化的「前情提要」（控制在 400~800 字），用于长期剧情记忆维持。\n请分成两部分输出：\n【剧情脉络】\n按时间线列出核心剧情进展、人物关系与态度转折；\n【硬事实与未决账本】\n只保留截至最新一幕仍未解决的金额/借款/交易/筹码、限时约定与地点、关键道具归属、角色信息差/隐秘身份与未解伏笔（严禁省略具体数字、人名与截止时间）；前序编年史中已被最新对话核销、查验、揭穿或推进完结的伏笔与待办，必须归入【剧情脉络】并从未决账本中移除，严禁把已完结事项继续列为未决。\n严格客观事实要求：只记录中立、可核验的事件与状态事实，严禁照搬或复述正文中的感官形容词、比喻、修辞意象或文学抒情描写（防止记忆回声循环）。\n只输出纯中文摘要正文，不要输出任何客套话、不要输出 <think> 或多余标记。";
+
+const ARCHIVE_CHRONICLE_BATCH_SYS_PROMPT: &str = "你是互动小说长篇卷宗书记官。请将下面这一阶段连续剧情压制成一份高保真、客观准确的「卷宗小结」（控制在 450~800 字），供后续对话在隐藏该阶段原文后维持无损长期记忆。\n请严格分成两部分输出：\n【剧情脉络】\n按时间先后交代核心事件、场景推进与人物态度/关系的关键转折；\n【硬事实与未决账本】\n逐条精确锁定：\n1. 具体金额/债务/转账/筹码/关键数值变动（严禁省略具体数字与对象，如“转给某人30万、次日需凑28万保证金”）；\n2. 重要承诺、约会/截止期限与具体地点；\n3. 关键道具归属与去向；\n4. 人物信息差、隐秘身份（谁知道/谁不知情）以及截至本阶段末仍未解决的伏笔与待办；\n5. 已核销前文伏笔：若本阶段剧情已查验、揭穿、履约、结清或推进了前序卷宗中的未决事项/道具/疑问，务必简明写清“已查验/已解决/已核销”的最终结果，供后续卷宗覆盖旧待办。\n严格客观事实要求：仅记录简洁、中立、可核验的状态与事件事实，严禁照搬正文中的感官形容词、比喻、修辞意象或抒情描写（防止记忆回声循环）；严禁脑补未发生的情节，严禁重复复述前序卷宗已有剧情，只输出纯中文正文，不要输出客套话或 <think> 标签。";
+
+const CONSOLIDATE_CHRONICLES_SYS_PROMPT: &str = "你是互动小说总编纂官。请将下面多段「阶段小总结」通盘合并、去重并梳理成一份高保真的「阶段大总结」（控制在 800~1400 字）。\n请严格分成两部分输出：\n【阶段剧情总览】\n保留所有不可逆的关键剧情节点、人物关系定型与因果链，只压缩已经完结的日常过渡细节；\n【未决硬事实账本（严禁压缩蒸发）】\n凡在前文小总结中截至末幕仍未结清或了结的：具体债务/转账金额、限时截止期限与约定地点、关键道具归属、尚未揭穿的身份秘密与信息差、以及未收束的伏笔暗线，必须 100% 保留具体人名与数字，严禁在合并过程中抹平或省略。\n时序核销规则：合并多段小总结时，凡早期小总结中标注为“未查验/未决/待办”的事项，只要在较晚小总结中已被查验、解决、揭穿或结清，必须把最终结果归入【阶段剧情总览】并从【未决硬事实账本】中剔除，严禁把已核销的旧待办继续保留为未决。\n严格客观事实要求：仅保留简洁客观的事实记录，严禁照搬正文感官形容词、比喻或修辞意象；严禁编造，只输出纯中文大总结正文，不要输出客套话或 <think> 标签。";
+
+/// Compose a compact, read-only reference of active-branch chronicles strictly preceding
+/// `start_chapter` (`0 < end_chapter < start_chapter`), capped at `max_chars` (newest-first
+/// selection restored to chronological order), so a new archive batch can explicitly record
+/// when an earlier pending hook/item/debt was resolved.
+pub(crate) fn compose_prior_chronicles_reference(
+    session: &TheaterSession,
+    path_set: &std::collections::HashSet<&str>,
+    start_chapter: usize,
+    max_chars: usize,
+) -> String {
+    if start_chapter <= 1 || max_chars == 0 {
+        return String::new();
+    }
+    let header_len = PRIOR_CHRONICLES_REFERENCE_HEADER.chars().count();
+    if max_chars <= header_len + 2 {
+        return String::new();
+    }
+    let body_budget = max_chars - header_len - 2;
+
+    let mut prior: Vec<&TheaterChronicleEntry> = session
+        .active_chronicles_for_nodes(path_set)
+        .into_iter()
+        .filter(|c| c.end_chapter > 0 && c.end_chapter < start_chapter)
+        .collect();
+    if prior.is_empty() {
+        return String::new();
+    }
+    prior.sort_by_key(|c| (c.end_chapter, c.start_chapter));
+
+    let mut rev_blocks = Vec::new();
+    let mut used = 0usize;
+    for entry in prior.into_iter().rev() {
+        let badge = if entry.tier == "grand" {
+            "阶段大总结"
+        } else {
+            "卷宗小结"
+        };
+        let range = if entry.start_chapter > 0 && entry.end_chapter >= entry.start_chapter {
+            format!("第 {}–{} 幕", entry.start_chapter, entry.end_chapter)
+        } else {
+            entry.title.clone()
+        };
+        let block = format!(
+            "### 【{badge} · {range}】{}\n{}",
+            entry.title.trim(),
+            entry.content.trim()
+        );
+        let sep_len = if rev_blocks.is_empty() { 0 } else { 2 };
+        let block_len = block.chars().count();
+        if used + sep_len + block_len <= body_budget {
+            used += sep_len + block_len;
+            rev_blocks.push(block);
+        } else if rev_blocks.is_empty() {
+            let truncated = if body_budget >= 2 {
+                let mut s: String = block.chars().take(body_budget - 1).collect();
+                s.push('…');
+                s
+            } else {
+                block.chars().take(body_budget).collect()
+            };
+            rev_blocks.push(truncated);
+            break;
+        } else {
+            break;
+        }
+    }
+    if rev_blocks.is_empty() {
+        return String::new();
+    }
+    rev_blocks.reverse();
+    format!("{PRIOR_CHRONICLES_REFERENCE_HEADER}\n\n{}", rev_blocks.join("\n\n"))
+}
+
 /// Compose active-branch Chronicles (prioritizing newest entries when capped) plus active
 /// branch summary for Memory Ledger backfill and session summarization.
 pub(crate) fn compose_branch_chronicles_for_memory_backfill(
@@ -980,6 +1064,7 @@ pub(crate) fn compose_branch_chronicles_for_memory_backfill(
 
     let mut rev_blocks = Vec::new();
     let mut used = 0usize;
+    let mut has_chronicle_block = false;
 
     let branch_summary = session.resolve_branch_story_summary(leaf_id);
     if !branch_summary.trim().is_empty() {
@@ -1012,10 +1097,18 @@ pub(crate) fn compose_branch_chronicles_for_memory_backfill(
             break;
         }
         used += len;
+        has_chronicle_block = true;
         rev_blocks.push(block);
     }
     rev_blocks.reverse();
-    rev_blocks.join("\n\n")
+    let body = rev_blocks.join("\n\n");
+    if has_chronicle_block {
+        let note_len = CHRONICLE_BACKFILL_TIMELINE_NOTE.chars().count();
+        if note_len + 2 + body.chars().count() <= max_chars {
+            return format!("{CHRONICLE_BACKFILL_TIMELINE_NOTE}\n\n{body}");
+        }
+    }
+    body
 }
 
 /// Build sidecar/backfill memory-ledger messages for a branch, automatically injecting a
@@ -1991,7 +2084,7 @@ impl TheaterManager {
         }
         transcript_parts.reverse();
 
-        let sys_prompt = "你是资深的互动小说剧情书记官。请根据既有编年史、前情提要与最新对话记录，提炼一份高保真、客观、结构化的「前情提要」（控制在 400~800 字），用于长期剧情记忆维持。\n请分成两部分输出：\n【剧情脉络】\n按时间线列出核心剧情进展、人物关系与态度转折；\n【硬事实与未决账本】\n逐条锁定尚未完结的金额/借款/交易/筹码、限时约定与地点、关键道具归属、角色信息差/隐秘身份与未解伏笔（严禁省略具体数字、人名与截止时间）。\n严格客观事实要求：只记录中立、可核验的事件与状态事实，严禁照搬或复述正文中的感官形容词、比喻、修辞意象或文学抒情描写（防止记忆回声循环）。\n只输出纯中文摘要正文，不要输出任何客套话、不要输出 <think> 或多余标记。";
+        let sys_prompt = SUMMARIZE_STORY_SYS_PROMPT;
         let mut user_payload = String::new();
         let existing_chronicles = compose_branch_chronicles_for_memory_backfill(
             &session,
@@ -2353,7 +2446,7 @@ impl TheaterManager {
         }
         let transcript = transcript_parts.join("\n\n");
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
-        let default_sys_prompt = "你是互动小说长篇卷宗书记官。请将下面这一阶段连续剧情压制成一份高保真、客观准确的「卷宗小结」（控制在 450~800 字），供后续对话在隐藏该阶段原文后维持无损长期记忆。\n请严格分成两部分输出：\n【剧情脉络】\n按时间先后交代核心事件、场景推进与人物态度/关系的关键转折；\n【硬事实与未决账本】\n逐条精确锁定：\n1. 具体金额/债务/转账/筹码/关键数值变动（严禁省略具体数字与对象，如“转给某人30万、次日需凑28万保证金”）；\n2. 重要承诺、约会/截止期限与具体地点；\n3. 关键道具归属与去向；\n4. 人物信息差、隐秘身份（谁知道/谁不知情）与所有尚未解决的伏笔。\n严格客观事实要求：仅记录简洁、中立、可核验的状态与事件事实，严禁照搬正文中的感官形容词、比喻、修辞意象或抒情描写（防止记忆回声循环）；严禁脑补未发生的情节，只输出纯中文正文，不要输出客套话或 <think> 标签。";
+        let default_sys_prompt = ARCHIVE_CHRONICLE_BATCH_SYS_PROMPT;
         let sys_prompt = session
             .compaction
             .custom_summary_prompt
@@ -2361,9 +2454,18 @@ impl TheaterManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(default_sys_prompt);
-        let user_payload = format!(
-            "待归档区间：第 {start_chapter}–{end_chapter} 幕（共 {take_count} 幕）\n\n{transcript}"
-        );
+        let path_set: std::collections::HashSet<&str> = ordered_ids.iter().copied().collect();
+        let prior_reference =
+            compose_prior_chronicles_reference(&session, &path_set, start_chapter, 1_500);
+        let user_payload = if prior_reference.is_empty() {
+            format!(
+                "待归档区间：第 {start_chapter}–{end_chapter} 幕（共 {take_count} 幕）\n\n## 本阶段原始剧情记录\n{transcript}"
+            )
+        } else {
+            format!(
+                "待归档区间：第 {start_chapter}–{end_chapter} 幕（共 {take_count} 幕）\n\n{prior_reference}\n\n## 本阶段原始剧情记录\n{transcript}"
+            )
+        };
         let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut archive_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
@@ -2573,7 +2675,7 @@ impl TheaterManager {
             .join("\n\n");
 
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
-        let sys_prompt = "你是互动小说总编纂官。请将下面多段「阶段小总结」通盘合并、去重并梳理成一份高保真的「阶段大总结」（控制在 800~1400 字）。\n请严格分成两部分输出：\n【阶段剧情总览】\n保留所有不可逆的关键剧情节点、人物关系定型与因果链，只压缩已经完结的日常过渡细节；\n【未决硬事实账本（严禁压缩蒸发）】\n凡在前文小总结中尚未结清或了结的：具体债务/转账金额、限时截止期限与约定地点、关键道具归属、尚未揭穿的身份秘密与信息差、以及未收束的伏笔暗线，必须 100% 保留具体人名与数字，严禁在合并过程中抹平或省略。\n严格客观事实要求：仅保留简洁客观的事实记录，严禁照搬正文感官形容词、比喻或修辞意象；严禁编造，只输出纯中文大总结正文，不要输出客套话或 <think> 标签。";
+        let sys_prompt = CONSOLIDATE_CHRONICLES_SYS_PROMPT;
         let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut consolidate_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
@@ -3616,8 +3718,144 @@ mod chronicle_backfill_tests {
             compose_branch_chronicles_for_memory_backfill(&sess, Some(&root_id), 8000);
         assert!(composed.contains("三十万"));
         assert!(composed.contains("二十八万保证金"));
+        assert!(composed.contains("时序规则"));
         assert!(!composed.contains("OTHER_BRANCH_LEAK"));
+
+        // Tight budget preserves the newest chronicle without starving it for the timeline header.
+        let tight = compose_branch_chronicles_for_memory_backfill(&sess, Some(&root_id), 80);
+        assert!(tight.contains("三十万"));
+        assert!(!tight.contains("时序规则"));
+
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compose_prior_chronicles_reference_filters_active_branch_strictly_before_start_and_caps_chars() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_prior_chron_ref_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        let root_id = sess.active_leaf_id.clone().unwrap();
+        let mut path_set = std::collections::HashSet::new();
+        path_set.insert(root_id.as_str());
+
+        // Empty when no chronicles exist.
+        assert!(compose_prior_chronicles_reference(&sess, &path_set, 11, 1_500).is_empty());
+
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_sibling".into(),
+            title: "平行分支卷宗".into(),
+            tier: "small".into(),
+            covered_node_ids: vec!["sibling_node_99".into()],
+            start_chapter: 1,
+            end_chapter: 10,
+            content: "SIBLING_BRANCH_MUST_NOT_APPEAR".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_zero_end".into(),
+            title: "无效区间".into(),
+            tier: "small".into(),
+            covered_node_ids: vec![root_id.clone()],
+            start_chapter: 0,
+            end_chapter: 0,
+            content: "ZERO_END_MUST_NOT_APPEAR".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_1_10".into(),
+            title: "第 1–10 幕小结".into(),
+            tier: "small".into(),
+            covered_node_ids: vec![root_id.clone()],
+            start_chapter: 1,
+            end_chapter: 10,
+            content: "未决伏笔：浴室带锁小柜实物与钥匙未查验。".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_11_18".into(),
+            title: "第 11–18 幕小结".into(),
+            tier: "small".into(),
+            covered_node_ids: vec![root_id.clone()],
+            start_chapter: 11,
+            end_chapter: 18,
+            content: "已核销前文伏笔：第 14 幕已打开浴室带锁小柜并取走密信。".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_19_24".into(),
+            title: "第 19–24 幕小结".into(),
+            tier: "small".into(),
+            covered_node_ids: vec![root_id.clone()],
+            start_chapter: 19,
+            end_chapter: 24,
+            content: "CURRENT_OR_FUTURE_BATCH_MUST_NOT_APPEAR".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+
+        // Batch starting at chapter 1 has no prior chronicles.
+        assert!(compose_prior_chronicles_reference(&sess, &path_set, 1, 1_500).is_empty());
+
+        // Batch starting at chapter 19 sees 1..=10 and 11..=18 in chronological order, and nothing else.
+        let ref_19 = compose_prior_chronicles_reference(&sess, &path_set, 19, 1_500);
+        assert!(ref_19.starts_with(PRIOR_CHRONICLES_REFERENCE_HEADER));
+        assert!(ref_19.contains("浴室带锁小柜实物与钥匙未查验"));
+        assert!(ref_19.contains("第 14 幕已打开浴室带锁小柜"));
+        assert!(
+            ref_19.find("第 1–10 幕").unwrap() < ref_19.find("第 11–18 幕").unwrap(),
+            "prior chronicles must be ordered chronologically"
+        );
+        assert!(!ref_19.contains("SIBLING_BRANCH_MUST_NOT_APPEAR"));
+        assert!(!ref_19.contains("ZERO_END_MUST_NOT_APPEAR"));
+        assert!(!ref_19.contains("CURRENT_OR_FUTURE_BATCH_MUST_NOT_APPEAR"));
+        assert!(ref_19.chars().count() <= 1_500);
+
+        // Strict 1,500-char cap prioritizes the newest prior chronicle when older ones overflow.
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_old_huge".into(),
+            title: "超长早期卷宗".into(),
+            tier: "small".into(),
+            covered_node_ids: vec![root_id.clone()],
+            start_chapter: 1,
+            end_chapter: 5,
+            content: "早期旧详情。".repeat(350),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+        let capped = compose_prior_chronicles_reference(&sess, &path_set, 19, 1_500);
+        assert!(capped.chars().count() <= 1_500);
+        assert!(capped.contains("第 14 幕已打开浴室带锁小柜"));
+        assert!(!capped.contains("超长早期卷宗"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn chronicle_and_summary_prompts_enforce_resolved_hook_reconciliation() {
+        assert!(ARCHIVE_CHRONICLE_BATCH_SYS_PROMPT.contains("截至本阶段末仍未解决"));
+        assert!(ARCHIVE_CHRONICLE_BATCH_SYS_PROMPT.contains("5. 已核销前文伏笔"));
+        assert!(ARCHIVE_CHRONICLE_BATCH_SYS_PROMPT.contains("已查验/已解决/已核销"));
+
+        assert!(CONSOLIDATE_CHRONICLES_SYS_PROMPT.contains("阶段剧情总览"));
+        assert!(CONSOLIDATE_CHRONICLES_SYS_PROMPT.contains("未决硬事实账本"));
+        assert!(CONSOLIDATE_CHRONICLES_SYS_PROMPT.contains("剔除"));
+        assert!(CONSOLIDATE_CHRONICLES_SYS_PROMPT.contains("严禁把已核销的旧待办继续保留为未决"));
+
+        assert!(SUMMARIZE_STORY_SYS_PROMPT.contains("只保留截至最新一幕仍未解决"));
+        assert!(SUMMARIZE_STORY_SYS_PROMPT.contains("从未决账本中移除"));
     }
 
     #[test]

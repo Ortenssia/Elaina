@@ -2119,7 +2119,10 @@ pub(crate) fn build_story_memory_context<N: std::borrow::Borrow<TheaterStoryNode
     }
     chronicle_lines.reverse();
     if !chronicle_lines.is_empty() {
-        let block = format!("【编年史前情】\n{}", chronicle_lines.join("\n"));
+        let block = format!(
+            "【编年史前情】\n（以下编年史条目按幕区间记录历史快照；若较晚卷宗、记忆表或最新正文已核销/推进旧卷宗中的未决事项，一律以最新进展为准，禁止复原旧待办。）\n{}",
+            chronicle_lines.join("\n")
+        );
         let capped: String = block.chars().take(max_chars / 2).collect();
         used += capped.chars().count();
         sections.push(capped);
@@ -9547,5 +9550,75 @@ mod proxy_guard_tests {
             super::resolve_single_ruby_task_for_card(&session, &card, "顾海棠_改造状态")
                 .expect("must resolve surname-prefixed alias");
         assert_eq!(task3.id, "ruby_task_10");
+    }
+
+    #[test]
+    fn build_story_memory_context_includes_timeline_precedence_only_when_chronicles_exist() {
+        use crate::runtime::theater::{TheaterChronicleEntry, TheaterSession};
+        use serde_json::json;
+
+        let mut session: TheaterSession = serde_json::from_value(json!({
+            "id": "sess_chron_prec",
+            "title": "编年史时序测试",
+            "cardId": "card_test",
+            "memoryScope": "isolated",
+            "presetId": "default",
+            "activeLeafId": "n14",
+            "storyNodes": [
+                {
+                    "id": "n1",
+                    "parentId": null,
+                    "stageTurn": { "id": "t1", "role": "stage", "beats": [], "createdAt": "" },
+                    "createdAt": ""
+                },
+                {
+                    "id": "n14",
+                    "parentId": "n1",
+                    "stageTurn": { "id": "t14", "role": "stage", "beats": [], "createdAt": "" },
+                    "createdAt": ""
+                }
+            ],
+            "createdAt": "",
+            "updatedAt": ""
+        }))
+        .unwrap();
+
+        // 1. Without chronicles -> no `【编年史前情】` and no timeline-precedence note
+        {
+            let branch_nodes = session.path_node_refs(Some("n14"));
+            let empty_ctx =
+                super::build_story_memory_context(&session, Some("n14"), &branch_nodes, 4000);
+            assert!(
+                !empty_ctx.contains("【编年史前情】") && !empty_ctx.contains("禁止复原旧待办"),
+                "no chronicles -> timeline-precedence note must be omitted, got: {empty_ctx}"
+            );
+        }
+
+        // 2. With an active branch chronicle -> includes timeline-precedence note directly under `【编年史前情】`
+        session.chronicles.push(TheaterChronicleEntry {
+            id: "chron_1_10".into(),
+            title: "第 1–10 幕小结".into(),
+            tier: "small".into(),
+            covered_node_ids: vec!["n1".into()],
+            start_chapter: 1,
+            end_chapter: 10,
+            content: "5. 未决伏笔：浴室带锁小柜实物与钥匙未查验。".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+
+        let branch_nodes = session.path_node_refs(Some("n14"));
+        let with_chron_ctx =
+            super::build_story_memory_context(&session, Some("n14"), &branch_nodes, 4000);
+        assert!(
+            with_chron_ctx.contains("【编年史前情】\n（以下编年史条目按幕区间记录历史快照"),
+            "chronicle context must include timeline-precedence framing directly under 【编年史前情】: {with_chron_ctx}"
+        );
+        assert!(
+            with_chron_ctx.contains("禁止复原旧待办")
+                && with_chron_ctx.contains("第1~10幕 · 第 1–10 幕小结"),
+            "chronicle context must preserve chronological entry alongside precedence note: {with_chron_ctx}"
+        );
     }
 }
