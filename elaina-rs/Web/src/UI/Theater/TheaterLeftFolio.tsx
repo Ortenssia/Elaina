@@ -138,6 +138,7 @@ export interface TheaterLeftFolioProps {
   audioPlaying: boolean;
   mouthSignal: MouthSignal;
   isDarkSurface?: boolean;
+  isModernTavernSurface?: boolean;
   frontispieceStatusBlocks?: TheaterStatusBlock[];
   chapterIndexEntries?: TheaterChapterIndexEntry[];
   activePageIndex?: number;
@@ -174,6 +175,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
   audioPlaying,
   mouthSignal,
   isDarkSurface = false,
+  isModernTavernSurface = false,
   frontispieceStatusBlocks = [],
   chapterIndexEntries = [],
   activePageIndex = 0,
@@ -474,28 +476,22 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
     window.dispatchEvent(new CustomEvent(THEATER_OPEN_GLOSS_TARGET_EVENT, { detail }));
   };
 
-  const surfaceBg = isDarkSurface ? "bg-[#1D1917]" : "bg-[#F7F1E5]";
-  const cardBg = isDarkSurface
-    ? "border-[rgba(205,174,122,0.22)] bg-[#24201C]/92 text-[#E5DED3]"
-    : "border-[#C5A265]/42 bg-[#FBF6EB]/92 text-[#3B2E24]";
-  const mutedText = isDarkSurface ? "text-[#B5A99B]" : "text-[#7D6850]";
-  const headingText = isDarkSurface ? "text-[#F2ECE2]" : "text-[#2B231E]";
-  const dividerBorder = isDarkSurface ? "border-[rgba(205,174,122,0.20)]" : "border-[#C5A265]/34";
-  const accentLinkClass = isDarkSurface
-    ? "text-[#93B4F5] hover:text-[#BFD4FF]"
-    : "text-[#38487E] hover:text-[#233262]";
-  const crimsonLinkClass = isDarkSurface
-    ? "text-[#F6C8CE] hover:text-white"
-    : "text-[#8B2A38] hover:text-[#6B1C28]";
-  const crimsonActiveClass = isDarkSurface
-    ? "border-[#E08A95]/50 bg-[#9E3B49]/25 text-[#F6C8CE]"
-    : "border-[#9E3B49]/50 bg-[#9E3B49]/12 text-[#8B2A38]";
-  const amberActiveClass = isDarkSurface
-    ? "bg-[#C5A265]/25 font-medium text-[#E5C489]"
-    : "bg-[#C5A265]/25 font-medium text-[#7A5424]";
-  const guestChipClass = isDarkSurface
-    ? "border-[#93B4F5]/35 bg-[#93B4F5]/14 text-[#C4D8FF]"
-    : "border-[#38487E]/28 bg-[#38487E]/10 text-[#38487E]";
+  const surfaceBg = "bg-[var(--th-bg-surface)]";
+  const cardBg =
+    "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-primary)]";
+  const mutedText = "text-[var(--th-ink-muted)]";
+  const headingText = "text-[var(--th-ink-primary)]";
+  const dividerBorder = "border-[var(--th-border)]";
+  const accentLinkClass = "text-[var(--th-accent)] hover:opacity-80";
+  const crimsonLinkClass = "text-[var(--th-accent)] hover:opacity-80";
+  const crimsonActiveClass =
+    "border-[var(--th-accent)] bg-[var(--th-accent-soft)] text-[var(--th-accent)]";
+  const amberActiveClass =
+    "bg-[var(--th-accent-soft)] font-medium text-[var(--th-accent)]";
+  const guestChipClass =
+    "border-[var(--th-border-strong)] bg-[var(--th-bg-subtle)] text-[var(--th-ink-secondary)]";
+  const headerControlBtnClass =
+    "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]";
 
   const speakerDisplayName = currentBeat?.speakerId ?? activeCard?.name ?? "伊蕾娜";
   const activeExternalWorldbooks = useMemo(() => {
@@ -521,12 +517,16 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
       className="theater-folio-left relative flex flex-col min-h-0 p-2"
     >
       <div
-        className={`relative flex-1 min-h-0 flex flex-col rounded-[10px] border border-[#C5A265]/52 ${surfaceBg} shadow-[inset_0_0_0_1px_rgba(255,253,246,0.72),0_4px_14px_rgba(72,54,34,0.06)] overflow-hidden`}
+        className={`relative flex-1 min-h-0 flex flex-col rounded-[10px] border border-[var(--th-border)] ${surfaceBg} ${
+          !isDarkSurface && !isModernTavernSurface
+            ? "shadow-[inset_0_0_0_1px_rgba(255,253,246,0.72),0_4px_14px_rgba(72,54,34,0.06)]"
+            : "shadow-xs"
+        } overflow-hidden`}
       >
-        {!isDarkSurface && (
+        {!isDarkSurface && !isModernTavernSurface && (
           <div
             aria-hidden="true"
-            className="theater-folio-inner-frame pointer-events-none absolute inset-[4px] z-30 rounded-[7px] border border-[#C5A265]/30"
+            className="theater-folio-inner-frame pointer-events-none absolute inset-[4px] z-30 rounded-[7px] border border-[var(--th-border)]"
           />
         )}
 
@@ -546,11 +546,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               type="button"
               onClick={togglePortraitFit}
               title={`切换立绘缩放（当前：${prefs.portraitFit === "contain" ? "原比例满宽" : "定高裁切"}）`}
-              className={`flex h-6 items-center justify-center rounded-md border px-2 text-[11.5px] font-medium transition cursor-pointer ${
-                isDarkSurface
-                  ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
-                  : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
-              }`}
+              className={`flex h-6 items-center justify-center rounded-md border px-2 text-[11.5px] font-medium transition cursor-pointer ${headerControlBtnClass}`}
             >
               {prefs.portraitFit === "contain" ? "原比" : "定高"}
             </button>
@@ -565,11 +561,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     : "标准"
               }）`}
               aria-label="切换立绘高度"
-              className={`flex h-6 w-6 items-center justify-center rounded-md border transition cursor-pointer ${
-                isDarkSurface
-                  ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
-                  : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
-              }`}
+              className={`flex h-6 w-6 items-center justify-center rounded-md border transition cursor-pointer ${headerControlBtnClass}`}
             >
               <Maximize2Icon className="h-3 w-3" />
             </button>
@@ -582,11 +574,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                 }}
                 title="收起左侧扉页（正文拉宽）"
                 aria-label="收起左侧扉页"
-                className={`flex h-6 w-6 items-center justify-center rounded-md border leading-none transition cursor-pointer ${
-                  isDarkSurface
-                    ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
-                    : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
-                }`}
+                className={`flex h-6 w-6 items-center justify-center rounded-md border leading-none transition cursor-pointer ${headerControlBtnClass}`}
               >
                 <ChevronsLeftIcon className="h-3.5 w-3.5" />
               </button>
@@ -596,9 +584,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
         {/* UNOBSTRUCTED EDGE-TO-EDGE PORTRAIT FRAME (zero blank bars, zero overlays, zero arch clipping) */}
         <div
-          className={`relative z-10 mx-2.5 shrink-0 ${portraitHeightClass} overflow-hidden rounded-[8px] border border-[#C5A265]/42 ${
-            isDarkSurface ? "bg-[#151210]" : "bg-[#EFE6D5]/40"
-          }`}
+          className={`relative z-10 mx-2.5 shrink-0 ${portraitHeightClass} overflow-hidden rounded-[8px] border border-[var(--th-border)] bg-[var(--th-bg-subtle)]`}
         >
           {/* Weather / Backdrop Canvas only needed for live rig or fallback card */}
           {(isLiveRigCard || (!spriteSrc && !avatarSrc)) && (
@@ -658,7 +644,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               />
             ) : (
               <div className="flex flex-col items-center justify-center gap-1.5 px-4 text-center">
-                <div className="h-12 w-12 overflow-hidden rounded-full border border-[#C5A265]/70 bg-[#FBF7EE]">
+                <div className="h-12 w-12 overflow-hidden rounded-full border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)]">
                   <img
                     src={elainaLineartFace}
                     alt=""
@@ -704,7 +690,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               {guestCards.slice(0, 3).map((guest) => (
                 <span
                   key={guest.id}
-                  className="flex h-6 w-6 items-center justify-center rounded-full border border-[#F7F1E5] bg-[#38487E] text-[11px] font-semibold text-[#FBF6EB] shadow-xs"
+                  className="flex h-6 w-6 items-center justify-center rounded-full border border-[var(--th-bg-surface)] bg-[var(--th-accent)] text-[11px] font-semibold text-[var(--th-accent-ink)] shadow-xs"
                 >
                   {guest.name.slice(0, 1)}
                 </span>
@@ -738,10 +724,8 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     }}
                     className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
                       active
-                        ? isDarkSurface
-                          ? "bg-[#9E3B49]/28 font-semibold text-[#F6C8CE]"
-                          : "bg-[#9E3B49]/12 font-semibold text-[#8B2A38]"
-                        : `${mutedText} hover:bg-[#C5A265]/15`
+                        ? "bg-[var(--th-accent-soft)] font-semibold text-[var(--th-accent)]"
+                        : `${mutedText} hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]`
                     }`}
                   >
                     {tab.label}
@@ -761,7 +745,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
                 customizeOpen
                   ? amberActiveClass
-                  : `${mutedText} hover:bg-[#C5A265]/15`
+                  : `${mutedText} hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]`
               }`}
             >
               <SettingsIcon className="h-3.5 w-3.5" />
@@ -790,8 +774,8 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                       onClick={() => patchPrefs({ portraitSize: val })}
                       className={`rounded px-2 py-0.5 text-[11.5px] cursor-pointer ${
                         prefs.portraitSize === val
-                          ? "bg-[#9E3B49] font-medium text-[#FDF8EE]"
-                          : "border border-[#C5A265]/40 opacity-85 hover:opacity-100"
+                          ? "bg-[var(--th-accent)] font-medium text-[var(--th-accent-ink)]"
+                          : "border border-[var(--th-border)] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)]"
                       }`}
                     >
                       {lbl}
@@ -802,7 +786,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     onClick={() =>
                       patchPrefs({ portraitFit: prefs.portraitFit === "cover" ? "contain" : "cover" })
                     }
-                    className="rounded border border-[#C5A265]/45 px-2 py-0.5 text-[11.5px] cursor-pointer hover:bg-[#C5A265]/15"
+                    className="rounded border border-[var(--th-border)] px-2 py-0.5 text-[11.5px] text-[var(--th-ink-secondary)] cursor-pointer hover:bg-[var(--th-bg-hover)]"
                     title="切换满幅裁切或等比完整显示"
                   >
                     {prefs.portraitFit === "cover" ? "裁切" : "完整"}
@@ -825,7 +809,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] transition cursor-pointer ${
                       prefs[key]
                         ? `${crimsonActiveClass} font-medium`
-                        : "border-[#C5A265]/35 opacity-65 hover:opacity-95"
+                        : "border-[var(--th-border)] text-[var(--th-ink-muted)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]"
                     }`}
                   >
                     {prefs[key] ? (
@@ -848,7 +832,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                 <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
                   <div className="flex items-center justify-between gap-1 text-[12px]">
                     <span className="inline-flex items-center gap-1 font-semibold">
-                      <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                      <SparklesIcon className="h-3 w-3 text-[var(--th-accent)] opacity-80" />
                       <span>状态速览</span>
                       <span className={`font-normal ${mutedText}`}>({totalStatusFields})</span>
                     </span>
@@ -896,7 +880,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                                       {f.value}
                                     </span>
                                   </div>
-                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#C5A265]/22">
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--th-bg-subtle)]">
                                     <div
                                       className="h-full rounded-full"
                                       style={{
@@ -954,7 +938,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                           ) : f.kind === "badge" ? (
                             <div className="flex items-center justify-between gap-1.5">
                               <span className={`truncate ${mutedText}`}>{f.key}</span>
-                              <span className="shrink-0 max-w-[130px] truncate rounded-full border border-[#C5A265]/45 bg-[#C5A265]/12 px-2 py-0.5 text-[11.5px] font-medium">
+                              <span className="shrink-0 max-w-[130px] truncate rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--th-ink-secondary)]">
                                 {f.value}
                               </span>
                             </div>
@@ -976,7 +960,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                 <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
                   <div className="flex items-center justify-between text-[12px]">
                     <span className="inline-flex items-center gap-1 font-semibold">
-                      <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                      <SparklesIcon className="h-3 w-3 text-[var(--th-accent)] opacity-80" />
                       <span>剧场账本速览</span>
                     </span>
                     {onOpenMemoryLedger && (
@@ -996,7 +980,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                   <div className="space-y-1">
                     {memorySnapshotRows.map((row, idx) => (
                       <div key={`${row.tableName}-${idx}`} className="text-[12px] leading-snug">
-                        <span className="mr-1.5 rounded bg-[#C5A265]/18 px-1.5 py-0.5 text-[11px] font-medium">
+                        <span className="mr-1.5 rounded bg-[var(--th-bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--th-ink-secondary)]">
                           {row.tableName}
                         </span>
                         <span className="opacity-90 break-words">{row.summary}</span>
@@ -1011,7 +995,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                 <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
                   <div className="flex items-center justify-between gap-1 text-[12px]">
                     <span className="inline-flex items-center gap-1 font-semibold">
-                      <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                      <SparklesIcon className="h-3 w-3 text-[var(--th-accent)] opacity-80" />
                       <span>
                         {resolvedLoreHits.length > 0
                           ? `本幕命中词条 (${resolvedLoreHits.length})`
@@ -1048,9 +1032,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                               className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition cursor-pointer ${
                                 selected
                                   ? `${crimsonActiveClass} font-medium`
-                                  : isDarkSurface
-                                    ? "border-[rgba(148,163,184,0.28)] bg-white/6 text-[#CBD5E1] hover:bg-white/12"
-                                    : "border-[#38487E]/25 bg-[#38487E]/8 text-[#2F4073] hover:bg-[#38487E]/15"
+                                  : "border-[var(--th-border)] bg-[var(--th-bg-subtle)] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]"
                               }`}
                             >
                               <span className="truncate max-w-[140px]">{item.entryName}</span>
@@ -1064,13 +1046,9 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
                       {activeSelectedLore && (
                         <div
-                          className={`mt-1.5 rounded-md border p-2.5 text-[12px] leading-relaxed space-y-1.5 ${
-                            isDarkSurface
-                              ? "border-[rgba(205,174,122,0.28)] bg-[#171412] text-[#E5DED3]"
-                              : "border-[#C5A265]/55 bg-[#FFFDF8] text-[#3C2F23]"
-                          }`}
+                          className="mt-1.5 rounded-md border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] p-2.5 text-[12px] leading-relaxed text-[var(--th-ink-primary)] space-y-1.5"
                         >
-                          <div className="flex items-center justify-between gap-1.5 border-b border-[#C5A265]/28 pb-1">
+                          <div className="flex items-center justify-between gap-1.5 border-b border-[var(--th-border)] pb-1">
                             <span className={`truncate font-semibold ${accentLinkClass}`}>
                               {activeSelectedLore.entryName}
                             </span>
@@ -1104,7 +1082,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                   <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
                     <div className="flex items-center justify-between text-[12px]">
                       <span className="inline-flex items-center gap-1 font-semibold">
-                        <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                        <SparklesIcon className="h-3 w-3 text-[var(--th-accent)] opacity-80" />
                         <span>近期章回</span>
                       </span>
                       <button
@@ -1135,10 +1113,8 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                               }}
                               className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[12px] transition cursor-pointer ${
                                 isCurrent
-                                  ? isDarkSurface
-                                    ? "bg-[#9E3B49]/22 font-medium text-[#F5E8EA]"
-                                    : "bg-[#9E3B49]/12 font-medium text-[#6F1E2A]"
-                                  : "hover:bg-[#C5A265]/14"
+                                  ? "bg-[var(--th-accent-soft)] font-medium text-[var(--th-accent)]"
+                                  : "hover:bg-[var(--th-bg-hover)]"
                               }`}
                             >
                               <span className="shrink-0 font-mono text-[11px] opacity-75">
@@ -1158,7 +1134,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               {prefs.showBioNote && (activeCard?.personality || activeCard?.description) && (
                 <div className={`rounded-lg border p-2.5 text-[12px] leading-relaxed ${cardBg}`}>
                   <div className="mb-1 inline-flex items-center gap-1 font-semibold">
-                    <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                    <SparklesIcon className="h-3 w-3 text-[var(--th-accent)] opacity-80" />
                     <span>设定提要</span>
                   </div>
                   <div className="line-clamp-4 opacity-85 whitespace-pre-line">
@@ -1185,10 +1161,8 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                       }}
                       className={`w-full rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${
                         isCurrent
-                          ? isDarkSurface
-                            ? "border-[#D47A86]/55 bg-[#9E3B49]/22 text-[#F5E8EA]"
-                            : "border-[#9E3B49]/45 bg-[#9E3B49]/10 text-[#6F1E2A]"
-                          : `${cardBg} hover:border-[#C5A265]/75`
+                          ? "border-[var(--th-accent)] bg-[var(--th-accent-soft)] text-[var(--th-ink-primary)]"
+                          : `${cardBg} hover:border-[var(--th-border-strong)] hover:bg-[var(--th-bg-hover)]`
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 text-[12px]">
@@ -1233,7 +1207,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     {activeCard!.tags.slice(0, 8).map((tag) => (
                       <span
                         key={tag}
-                        className="rounded-full border border-[#C5A265]/38 bg-[#C5A265]/10 px-2 py-0.5 text-[11px]"
+                        className="rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--th-ink-secondary)]"
                       >
                         {tag}
                       </span>

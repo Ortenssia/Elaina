@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { adaptAuthorColorForSurface, type TheaterTextRun } from "./theaterRichText";
+import { getTheaterPortalContainer } from "./theaterPortal";
 import type { TheaterTypographyConfig } from "./theaterTypography";
 import {
   dispatchAutoCacheGalleryImage,
@@ -644,42 +645,37 @@ const WorldbookGlossSpan: React.FC<{
               role="dialog"
               aria-label={`词条详情：${gloss.entryName}`}
               onClick={(e) => e.stopPropagation()}
-              className={`pointer-events-auto fixed z-[95] flex w-[392px] max-w-[calc(100vw-24px)] flex-col rounded-[11px] border p-3 text-left not-italic font-normal leading-relaxed shadow-[0_16px_38px_rgba(24,18,12,0.30)] ${
-                isDarkSurface
-                  ? "border-[rgba(148,163,184,0.34)] bg-[#1B1D22]/98 text-[#E5E7EB]"
-                  : "border-[#C8B289] bg-[#FBF6EA]/99 text-[#2F2418]"
-              }`}
+              className="pointer-events-auto fixed z-[var(--th-z-gloss,85)] flex w-[392px] max-w-[calc(100vw-24px)] flex-col rounded-[11px] border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] p-3 text-left not-italic font-normal leading-relaxed text-[var(--th-ink-primary)]"
               style={{
                 fontSize: "12px",
+                fontFamily: "var(--th-font-sans)",
+                boxShadow: "var(--th-shadow-popover)",
                 left: `${tipPos.left}px`,
                 ...(tipPos.top !== undefined ? { top: `${tipPos.top}px` } : {}),
                 ...(tipPos.bottom !== undefined ? { bottom: `${tipPos.bottom}px` } : {}),
               }}
             >
-              <div
-                className={`mb-2 flex items-center justify-between gap-2 border-b pb-1.5 ${
-                  isDarkSurface ? "border-white/12" : "border-[#E3D3B3]"
-                }`}
-              >
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--th-border)] pb-1.5">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span
                     className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-medium"
-                    style={{ backgroundColor: `${glossColor}20`, color: glossColor }}
+                    style={{
+                      backgroundColor: `${glossColor}${isDarkSurface ? "28" : "20"}`,
+                      color: isDarkSurface ? "var(--th-ink-primary)" : glossColor,
+                    }}
                   >
                     {categoryBadge}
                   </span>
                   <span
                     className="truncate text-[12.5px] font-semibold"
-                    style={{ color: isDarkSurface ? "#F3F4F6" : glossColor }}
+                    style={{ color: isDarkSurface ? "var(--th-ink-primary)" : glossColor }}
                   >
                     {gloss.entryName}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <span
-                    className={`max-w-[128px] truncate text-[10px] ${
-                      isDarkSurface ? "text-[#9CA3AF]" : "text-[#8E7757]"
-                    }`}
+                    className="max-w-[128px] truncate text-[10px] text-[var(--th-ink-muted)]"
                     title={gloss.worldbookName}
                   >
                     {gloss.worldbookName}
@@ -691,49 +687,29 @@ const WorldbookGlossSpan: React.FC<{
                       setTipPos(null);
                     }}
                     aria-label="关闭词条详情"
-                    className={`rounded px-1 text-[12px] leading-none transition-colors cursor-pointer ${
-                      isDarkSurface
-                        ? "text-[#9CA3AF] hover:bg-white/10 hover:text-white"
-                        : "text-[#8E7757] hover:bg-[#EBDDC2] hover:text-[#3B2B1C]"
-                    }`}
+                    className="rounded px-1 text-[12px] leading-none text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
                   >
                     ×
                   </button>
                 </div>
               </div>
 
-              <div
-                className={`max-h-[min(56vh,360px)] overflow-y-auto pr-1 whitespace-pre-line break-words select-text text-[12px] leading-[1.68] ${
-                  isDarkSurface ? "text-[#D1D5DB]" : "text-[#403224]"
-                }`}
-              >
+              <div className="max-h-[min(56vh,360px)] overflow-y-auto pr-1 whitespace-pre-line break-words select-text text-[12px] leading-[1.68] text-[var(--th-ink-secondary)]">
                 {fullText || "（该世界书条目暂无纯文本内容）"}
               </div>
 
-              <div
-                className={`mt-2.5 flex items-center justify-between gap-2 border-t pt-2 ${
-                  isDarkSurface ? "border-white/12" : "border-[#E3D3B3]"
-                }`}
-              >
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--th-border)] pt-2">
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                    isDarkSurface
-                      ? "border-white/15 bg-white/5 text-[#D1D5DB] hover:bg-white/12"
-                      : "border-[#D4C09B] bg-[#F4EAD6] text-[#5D4933] hover:bg-[#EBDCBE]"
-                  }`}
+                  className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
                 >
                   {copied ? "已复制" : "复制全文"}
                 </button>
                 <button
                   type="button"
                   onClick={handleJump}
-                  className={`rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                    isDarkSurface
-                      ? "border-white/20 bg-white/10 text-[#F3F4F6] hover:bg-white/18"
-                      : "border-[#C5A265]/80 bg-[#9E3B49]/10 text-[#8B2A38] hover:bg-[#9E3B49]/18"
-                  }`}
+                  className="rounded-md border border-[var(--th-border-strong)] bg-[var(--th-accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--th-accent)] transition-colors hover:bg-[var(--th-accent)] hover:text-[var(--th-accent-ink)] cursor-pointer"
                 >
                   {jumpLabel}
                 </button>
@@ -742,68 +718,48 @@ const WorldbookGlossSpan: React.FC<{
           ) : (
             <span
               role="tooltip"
-              className={`pointer-events-none fixed z-[92] w-[292px] max-w-[calc(100vw-24px)] rounded-[9px] border p-2.5 text-left not-italic font-normal leading-relaxed ${
-                isDarkSurface
-                  ? "border-[rgba(148,163,184,0.34)] bg-[#1B1D22]/98 text-[#E4E2DC] shadow-[0_14px_32px_rgba(0,0,0,0.52)]"
-                  : "border-[#C8B289] bg-[#FBF6EA]/98 text-[#2F2418] shadow-[0_12px_28px_rgba(52,36,18,0.24)]"
-              }`}
+              className="pointer-events-none fixed z-[var(--th-z-gloss,85)] w-[292px] max-w-[calc(100vw-24px)] rounded-[9px] border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] p-2.5 text-left not-italic font-normal leading-relaxed text-[var(--th-ink-primary)]"
               style={{
                 fontSize: "12px",
+                fontFamily: "var(--th-font-sans)",
+                boxShadow: "var(--th-shadow-popover)",
                 left: `${tipPos.left}px`,
                 ...(tipPos.top !== undefined ? { top: `${tipPos.top}px` } : {}),
                 ...(tipPos.bottom !== undefined ? { bottom: `${tipPos.bottom}px` } : {}),
               }}
             >
-              <span
-                className={`mb-1 flex items-center justify-between gap-2 border-b pb-1 ${
-                  isDarkSurface ? "border-white/12" : "border-[#E3D3B3]"
-                }`}
-              >
+              <span className="mb-1 flex items-center justify-between gap-2 border-b border-[var(--th-border)] pb-1">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span
                     className="shrink-0 rounded px-1 py-[1px] text-[9.5px] font-medium"
                     style={{
                       backgroundColor: `${glossColor}${isDarkSurface ? "28" : "18"}`,
-                      color: isDarkSurface ? "#F3F4F6" : glossColor,
+                      color: isDarkSurface ? "var(--th-ink-primary)" : glossColor,
                     }}
                   >
                     {categoryBadge}
                   </span>
                   <span
                     className="truncate font-semibold"
-                    style={{ color: isDarkSurface ? "#F3F4F6" : glossColor }}
+                    style={{ color: isDarkSurface ? "var(--th-ink-primary)" : glossColor }}
                   >
                     {gloss.entryName}
                   </span>
                 </span>
-                <span
-                  className={`max-w-[116px] shrink-0 truncate text-[10px] ${
-                    isDarkSurface ? "text-[#9CA3AF]" : "text-[#8E7757]"
-                  }`}
-                >
+                <span className="max-w-[116px] shrink-0 truncate text-[10px] text-[var(--th-ink-muted)]">
                   {gloss.worldbookName}
                 </span>
               </span>
-              <span
-                className={`block max-h-[120px] overflow-hidden whitespace-pre-line break-words text-[11.5px] leading-[1.55] ${
-                  isDarkSurface ? "text-[#E4E2DC]" : "text-[#473828]"
-                }`}
-              >
+              <span className="block max-h-[120px] overflow-hidden whitespace-pre-line break-words text-[11.5px] leading-[1.55] text-[var(--th-ink-secondary)]">
                 {snippet || "（该世界书条目暂无纯文本摘要）"}
               </span>
-              <span
-                className={`mt-1.5 flex items-center justify-between border-t pt-1 text-[10px] ${
-                  isDarkSurface
-                    ? "border-white/12 text-[#B8B5AD]"
-                    : "border-[#E3D3B3]/70 text-[#8E7757]"
-                }`}
-              >
+              <span className="mt-1.5 flex items-center justify-between border-t border-[var(--th-border)] pt-1 text-[10px] text-[var(--th-ink-muted)]">
                 <span>{isTruncated ? "点击展开全文" : "点击固定查看"}</span>
                 <span>{jumpLabel}</span>
               </span>
             </span>
           ),
-          document.body,
+          getTheaterPortalContainer(),
         )}
     </span>
   );

@@ -8,6 +8,7 @@ import {
   type TheaterLorebookEntry,
 } from "../../../Service/theaterApi";
 import { theaterFoley } from "../theaterFoley";
+import { getTheaterPortalContainer } from "../theaterPortal";
 import { TheaterLightShadowWidget } from "../renderers/TheaterLightShadowWidget";
 import { BookOpenIcon, CheckIcon, FileTextIcon, XIcon } from "../TheaterIcons";
 
@@ -217,13 +218,7 @@ function renderRichOrPlainSection(
   const trimmed = (rawText || "").trim();
   if (!trimmed) {
     return (
-      <div
-        className={`rounded-xl border border-dashed px-4 py-8 text-center text-[13px] ${
-          isDark
-            ? "border-white/12 bg-white/[0.02] text-[#8E96A4]"
-            : "border-[#D7C4A2] bg-[#FAF4E8]/60 text-[#8A7557]"
-        }`}
-      >
+      <div className="rounded-xl border border-dashed border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-8 text-center text-[13px] text-[var(--th-ink-muted)]">
         {emptyLabel}
       </div>
     );
@@ -232,13 +227,7 @@ function renderRichOrPlainSection(
   if (hasRichMarkup(trimmed)) {
     const useBlockLayout = hasBlockMarkup(trimmed);
     return (
-      <div
-        className={`min-w-0 max-w-full overflow-x-hidden rounded-xl border px-3.5 py-3 text-[13.5px] leading-[1.72] select-text ${
-          isDark
-            ? "border-white/10 bg-[#14171D]/85 text-[#E5E7EB]"
-            : "border-[#E3D3B5] bg-[#FFFDF8] text-[#2F251E]"
-        }`}
-      >
+      <div className="min-w-0 max-w-full overflow-x-hidden rounded-xl border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3.5 py-3 text-[13.5px] leading-[1.72] text-[var(--th-ink-primary)] select-text">
         <TheaterLightShadowWidget
           html={trimmed}
           title={title}
@@ -250,13 +239,7 @@ function renderRichOrPlainSection(
   }
 
   return (
-    <div
-      className={`min-w-0 max-w-full overflow-x-hidden rounded-xl border px-4 py-3.5 font-serif text-[13.5px] leading-[1.76] whitespace-pre-wrap break-words select-text ${
-        isDark
-          ? "border-white/10 bg-[#14171D]/85 text-[#E5E7EB]"
-          : "border-[#E3D3B5] bg-[#FFFDF8] text-[#2F251E]"
-      }`}
-    >
+    <div className="min-w-0 max-w-full overflow-x-hidden rounded-xl border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-4 py-3.5 font-serif text-[13.5px] leading-[1.76] text-[var(--th-ink-primary)] whitespace-pre-wrap break-words select-text">
       {trimmed}
     </div>
   );
@@ -531,47 +514,28 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
         theaterFoley.playClick("soft");
         onClose();
       }}
-      className={`fixed inset-0 z-[90] flex items-center justify-center overflow-x-hidden p-2 sm:p-4 ${
-        isDark
-          ? "bg-[#0D0F14]/76 backdrop-blur-[2px]"
-          : "bg-[#231912]/48 backdrop-blur-[2px]"
-      }`}
+      className="fixed inset-0 z-[var(--th-z-modal,80)] flex items-center justify-center overflow-x-hidden bg-[var(--th-bg-overlay)] p-2 backdrop-blur-[2px] sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`flex w-full max-w-[860px] max-h-[90vh] min-w-0 flex-col overflow-hidden rounded-2xl border shadow-[0_22px_54px_rgba(24,16,10,0.38)] ${
-          isDark
-            ? "border-[rgba(148,163,184,0.26)] bg-[#191C22] text-[#E5E7EB]"
-            : "border-[#C5A265]/75 bg-[#FAF4E8] text-[#2F251E]"
-        }`}
+        style={{ boxShadow: "var(--th-shadow-popover)" }}
+        className="flex w-full max-w-[860px] max-h-[90vh] min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] text-[var(--th-ink-primary)]"
       >
         {/* Header */}
-        <div
-          className={`flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3 sm:px-5 ${
-            isDark
-              ? "border-white/10 bg-[#14171D]"
-              : "border-[#DFC9A1] bg-[#F4EBD7]"
-          }`}
-        >
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-3 sm:px-5">
           <div className="flex min-w-0 flex-1 items-start gap-3">
             {resolvedAvatar && !avatarFailed ? (
               <img
                 src={resolvedAvatar}
                 alt={effectiveCard.name}
                 onError={() => setAvatarFailed(true)}
-                className={`h-12 w-12 shrink-0 rounded-xl border object-cover object-top ${
-                  isDark ? "border-white/15" : "border-[#C9B186]/75"
-                }`}
+                className="h-12 w-12 shrink-0 rounded-xl border border-[var(--th-border-strong)] object-cover object-top"
               />
             ) : (
               <div
                 aria-hidden="true"
                 style={{ fontFamily: "var(--font-display)" }}
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border text-[18px] font-semibold select-none ${
-                  isDark
-                    ? "border-white/15 bg-white/[0.06] text-[#E2C287]"
-                    : "border-[#C9B186]/80 bg-[#EDE2CC] text-[#6B4E2B]"
-                }`}
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] text-[18px] font-semibold text-[var(--th-accent)] select-none"
               >
                 {cardInitial}
               </div>
@@ -580,30 +544,18 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <h2
                   style={{ fontFamily: "var(--font-display)" }}
-                  className={`truncate text-[16px] font-semibold tracking-[0.02em] ${
-                    isDark ? "text-[#F3ECE0]" : "text-[#2B2019]"
-                  }`}
+                  className="truncate text-[16px] font-semibold tracking-[0.02em] text-[var(--th-ink-primary)]"
                 >
                   {effectiveCard.name}
                 </h2>
                 {effectiveCard.characterVersion?.trim() && (
-                  <span
-                    className={`rounded-full border px-2 py-0 text-[11px] font-mono ${
-                      isDark
-                        ? "border-white/15 bg-white/5 text-[#C4B8A5]"
-                        : "border-[#D4BE96] bg-[#FFFDF8] text-[#7A6142]"
-                    }`}
-                  >
+                  <span className="rounded-full border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0 text-[11px] font-mono text-[var(--th-ink-muted)]">
                     v{effectiveCard.characterVersion.trim()}
                   </span>
                 )}
               </div>
 
-              <div
-                className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] ${
-                  isDark ? "text-[#9CA3AF]" : "text-[#7A654D]"
-                }`}
-              >
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--th-ink-muted)]">
                 <span>世界书 {lorebookCount}</span>
                 <span>·</span>
                 <span>开场白 {greetingCount}</span>
@@ -619,11 +571,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                     return (
                       <span
                         key={t}
-                        className={`rounded-full border px-2 py-0 text-[10.5px] ${
-                          isDark
-                            ? "border-white/12 bg-white/[0.05] text-[#D1C4AD]"
-                            : "border-[#D7C29B] bg-[#FFFDF8] text-[#6B5439]"
-                        }`}
+                        className="rounded-full border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0 text-[10.5px] text-[var(--th-ink-secondary)]"
                       >
                         #{t}
                       </span>
@@ -640,11 +588,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
               disabled={!activeCopyText.trim()}
               onClick={() => void handleCopyCurrent()}
               data-testid="card-bio-copy-btn"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                isDark
-                  ? "border-white/15 bg-white/[0.06] text-[#E5E7EB] hover:bg-white/12"
-                  : "border-[#CFB88E] bg-[#FFFDF8] text-[#5B452E] hover:bg-[#EFE4CE]"
-              }`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               title="复制当前标签页文本"
             >
               {copied ? <CheckIcon size={13} /> : <CopyGlyph size={13} />}
@@ -657,11 +601,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                 onClose();
               }}
               data-testid="card-bio-close-btn"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-                isDark
-                  ? "border-white/15 bg-white/[0.06] text-[#D1D5DB] hover:bg-white/12"
-                  : "border-[#CFB88E] bg-[#FFFDF8] text-[#5B452E] hover:bg-[#EFE4CE]"
-              }`}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
               title="关闭 (Esc)"
             >
               <XIcon size={13} />
@@ -671,13 +611,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
         </div>
 
         {/* Tab Strip */}
-        <div
-          className={`flex flex-wrap items-center gap-1.5 border-b px-4 py-2 sm:px-5 ${
-            isDark
-              ? "border-white/10 bg-[#161920]"
-              : "border-[#E5D5B6] bg-[#F7F0E0]"
-          }`}
-        >
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--th-border)] bg-[var(--th-bg-canvas)] px-4 py-2 sm:px-5">
           {tabs.map((tab) => {
             const active = activeTab === tab.key;
             return (
@@ -694,12 +628,8 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-[12.5px] transition-colors cursor-pointer ${
                   active
-                    ? isDark
-                      ? "border-[#D8B986]/60 bg-[#D8B986]/18 font-semibold text-[#F4E6C8]"
-                      : "border-[#9E3B49]/55 bg-[#3B2E24] font-semibold text-[#FBF5E8]"
-                    : isDark
-                      ? "border-white/10 bg-transparent text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#E5E7EB]"
-                      : "border-[#DFCFAF] bg-[#FFFDF8]/75 text-[#68533B] hover:bg-[#EFE4CE]"
+                    ? "border-[var(--th-accent)] bg-[var(--th-accent)] font-semibold text-[var(--th-accent-ink)]"
+                    : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]"
                 }`}
               >
                 {tab.key === "creatorNotes" || tab.key === "lorebook" ? (
@@ -720,23 +650,13 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3.5 sm:px-5">
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-2.5 py-12 text-[13px]">
-              <span
-                className={`h-5 w-5 animate-spin rounded-full border-2 border-t-transparent ${
-                  isDark ? "border-[#D8B986]" : "border-[#8E3535]"
-                }`}
-              />
-              <span className={isDark ? "text-[#9CA3AF]" : "text-[#7A654D]"}>
+              <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--th-accent)] border-t-transparent" />
+              <span className="text-[var(--th-ink-muted)]">
                 正在按需读取完整角色卡设定与作者备注……
               </span>
             </div>
           ) : loadError ? (
-            <div
-              className={`rounded-xl border px-4 py-3 text-[12.5px] ${
-                isDark
-                  ? "border-rose-400/35 bg-rose-950/35 text-rose-200"
-                  : "border-[#C67B5C]/50 bg-[#FBF0EA] text-[#7E3422]"
-              }`}
-            >
+            <div className="rounded-xl border border-[var(--th-danger)]/45 bg-[var(--th-danger-soft)] px-4 py-3 text-[12.5px] text-[var(--th-danger)]">
               加载完整角色卡失败：{loadError}
             </div>
           ) : (
@@ -760,11 +680,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
               {activeTab === "persona" && (
                 <div className="space-y-4">
                   <section className="space-y-1.5">
-                    <h3
-                      className={`text-[12.5px] font-semibold tracking-[0.04em] ${
-                        isDark ? "text-[#E2C287]" : "text-[#7A5730]"
-                      }`}
-                    >
+                    <h3 className="text-[12.5px] font-semibold tracking-[0.04em] text-[var(--th-accent)]">
                       性格设定（Personality）
                     </h3>
                     {renderRichOrPlainSection(
@@ -776,11 +692,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                   </section>
 
                   <section className="space-y-1.5">
-                    <h3
-                      className={`text-[12.5px] font-semibold tracking-[0.04em] ${
-                        isDark ? "text-[#E2C287]" : "text-[#7A5730]"
-                      }`}
-                    >
+                    <h3 className="text-[12.5px] font-semibold tracking-[0.04em] text-[var(--th-accent)]">
                       场景设定（Scenario）
                     </h3>
                     {renderRichOrPlainSection(
@@ -809,12 +721,8 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                             }}
                             className={`rounded-lg border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
                               active
-                                ? isDark
-                                  ? "border-[#D8B986]/60 bg-[#D8B986]/20 font-medium text-[#F4E6C8]"
-                                  : "border-[#9E3B49]/55 bg-[#3B2E24] font-medium text-[#FBF5E8]"
-                                : isDark
-                                  ? "border-white/12 bg-white/[0.04] text-[#B8C0CC] hover:bg-white/10"
-                                  : "border-[#DFCFAF] bg-[#FFFDF8] text-[#68533B] hover:bg-[#EFE4CE]"
+                                ? "border-[var(--th-accent)] bg-[var(--th-accent)] font-medium text-[var(--th-accent-ink)]"
+                                : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]"
                             }`}
                           >
                             {op.label}
@@ -835,19 +743,13 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
               {activeTab === "lorebook" && (
                 <div className="space-y-2.5">
                   {readableLorebookEntries.length === 0 ? (
-                    <div
-                      className={`rounded-xl border border-dashed px-4 py-8 text-center text-[13px] ${
-                        isDark
-                          ? "border-white/12 bg-white/[0.02] text-[#8E96A4]"
-                          : "border-[#D7C4A2] bg-[#FAF4E8]/60 text-[#8A7557]"
-                      }`}
-                    >
+                    <div className="rounded-xl border border-dashed border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-8 text-center text-[13px] text-[var(--th-ink-muted)]">
                       该角色卡暂无可展示的内嵌世界书词条。
                     </div>
                   ) : (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                        <span className={isDark ? "text-[#9CA3AF]" : "text-[#7A654D]"}>
+                        <span className="text-[var(--th-ink-muted)]">
                           共 {readableLorebookEntries.length} 条设定词条（已自动隐藏 [InitVar] 与空词条）
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -861,11 +763,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                               });
                               setExpandedLoreIds(next);
                             }}
-                            className={`rounded-md border px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
-                              isDark
-                                ? "border-white/12 bg-white/[0.04] text-[#D1D5DB] hover:bg-white/10"
-                                : "border-[#DFCFAF] bg-[#FFFDF8] text-[#68533B] hover:bg-[#EFE4CE]"
-                            }`}
+                            className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
                           >
                             全部展开
                           </button>
@@ -875,11 +773,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                               theaterFoley.playClick("soft");
                               setExpandedLoreIds({});
                             }}
-                            className={`rounded-md border px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
-                              isDark
-                                ? "border-white/12 bg-white/[0.04] text-[#D1D5DB] hover:bg-white/10"
-                                : "border-[#DFCFAF] bg-[#FFFDF8] text-[#68533B] hover:bg-[#EFE4CE]"
-                            }`}
+                            className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
                           >
                             全部收起
                           </button>
@@ -896,11 +790,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                           return (
                             <div
                               key={keyId}
-                              className={`overflow-hidden rounded-xl border ${
-                                isDark
-                                  ? "border-white/10 bg-[#14171D]/85"
-                                  : "border-[#E3D3B5] bg-[#FFFDF8]"
-                              }`}
+                              className="overflow-hidden rounded-xl border border-[var(--th-border)] bg-[var(--th-bg-elevated)]"
                             >
                               <button
                                 type="button"
@@ -912,9 +802,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                                     [keyId]: !prev[keyId],
                                   }));
                                 }}
-                                className={`flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors cursor-pointer ${
-                                  isDark ? "hover:bg-white/[0.04]" : "hover:bg-[#F7EFE0]"
-                                }`}
+                                className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-[var(--th-bg-hover)] cursor-pointer"
                               >
                                 <div className="flex min-w-0 flex-1 items-center gap-2">
                                   <span className="shrink-0 text-[10px] opacity-70">
@@ -930,33 +818,15 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-1">
                                   {isDisabled ? (
-                                    <span
-                                      className={`rounded-full border px-2 py-0 text-[10.5px] ${
-                                        isDark
-                                          ? "border-white/12 bg-white/5 text-[#9CA3AF]"
-                                          : "border-[#D7C6AA] bg-[#F3ECE0] text-[#8A7557]"
-                                      }`}
-                                    >
+                                    <span className="rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0 text-[10.5px] text-[var(--th-ink-muted)]">
                                       已禁用
                                     </span>
                                   ) : isConstant ? (
-                                    <span
-                                      className={`rounded-full border px-2 py-0 text-[10.5px] font-medium ${
-                                        isDark
-                                          ? "border-[#D8B986]/45 bg-[#D8B986]/15 text-[#F0D9AC]"
-                                          : "border-[#C5A265]/60 bg-[#F7ECD6] text-[#7A5730]"
-                                      }`}
-                                    >
+                                    <span className="rounded-full border border-[var(--th-border-strong)] bg-[var(--th-accent-soft)] px-2 py-0 text-[10.5px] font-medium text-[var(--th-accent)]">
                                       常驻
                                     </span>
                                   ) : (
-                                    <span
-                                      className={`rounded-full border px-2 py-0 text-[10.5px] ${
-                                        isDark
-                                          ? "border-sky-400/30 bg-sky-400/10 text-sky-200"
-                                          : "border-[#B9CBE0] bg-[#EEF4FA] text-[#355A82]"
-                                      }`}
-                                    >
+                                    <span className="rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0 text-[10.5px] text-[var(--th-ink-secondary)]">
                                       触发
                                     </span>
                                   )}
@@ -967,21 +837,13 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                               </button>
 
                               {isOpen && (
-                                <div
-                                  className={`space-y-2 border-t px-3.5 py-2.5 ${
-                                    isDark ? "border-white/10" : "border-[#EAE0CC]"
-                                  }`}
-                                >
+                                <div className="space-y-2 border-t border-[var(--th-border)] px-3.5 py-2.5">
                                   {keys.length > 0 && (
                                     <div className="flex flex-wrap gap-1">
                                       {keys.slice(0, 6).map((kw) => (
                                         <span
                                           key={kw}
-                                          className={`rounded border px-1.5 py-0 text-[10.5px] ${
-                                            isDark
-                                              ? "border-white/12 bg-white/[0.04] text-[#B8C0CC]"
-                                              : "border-[#DFCFAF] bg-[#FAF4E8] text-[#6B5439]"
-                                          }`}
+                                          className="rounded border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-1.5 py-0 text-[10.5px] text-[var(--th-ink-secondary)]"
                                         >
                                           {kw}
                                         </span>
@@ -1019,11 +881,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                     .filter((sec) => Boolean(sec.text))
                     .map((sec) => (
                       <section key={sec.key} className="space-y-1.5">
-                        <h3
-                          className={`text-[12.5px] font-semibold tracking-[0.04em] ${
-                            isDark ? "text-[#E2C287]" : "text-[#7A5730]"
-                          }`}
-                        >
+                        <h3 className="text-[12.5px] font-semibold tracking-[0.04em] text-[var(--th-accent)]">
                           {sec.heading}
                         </h3>
                         {renderRichOrPlainSection(
@@ -1037,11 +895,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
 
                   {!overviewHasPrimaryBio && openings[0]?.text && (
                     <section className="space-y-1.5">
-                      <h3
-                        className={`text-[12.5px] font-semibold tracking-[0.04em] ${
-                          isDark ? "text-[#E2C287]" : "text-[#7A5730]"
-                        }`}
-                      >
+                      <h3 className="text-[12.5px] font-semibold tracking-[0.04em] text-[var(--th-accent)]">
                         主开场白（First Message）
                       </h3>
                       {renderRichOrPlainSection(
@@ -1056,11 +910,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                   {!overviewHasPrimaryBio && enabledReadableLorebookEntries.length > 0 && (
                     <section className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <h3
-                          className={`text-[12.5px] font-semibold tracking-[0.04em] ${
-                            isDark ? "text-[#E2C287]" : "text-[#7A5730]"
-                          }`}
-                        >
+                        <h3 className="text-[12.5px] font-semibold tracking-[0.04em] text-[var(--th-accent)]">
                           世界书设定概览（启用 {enabledReadableLorebookEntries.length} 条）
                         </h3>
                         <button
@@ -1070,9 +920,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                             setUserPickedTab(true);
                             setActiveTab("lorebook");
                           }}
-                          className={`text-[11.5px] underline-offset-2 hover:underline cursor-pointer ${
-                            isDark ? "text-[#D8B986]" : "text-[#8E3535]"
-                          }`}
+                          className="text-[11.5px] text-[var(--th-accent)] underline-offset-2 hover:underline cursor-pointer"
                         >
                           查看全部词条 →
                         </button>
@@ -1081,24 +929,14 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                         {enabledReadableLorebookEntries.slice(0, 8).map((entry, idx) => (
                           <div
                             key={entry.id || `ov_lore_${idx}`}
-                            className={`rounded-xl border px-3.5 py-2.5 ${
-                              isDark
-                                ? "border-white/10 bg-[#14171D]/85"
-                                : "border-[#E3D3B5] bg-[#FFFDF8]"
-                            }`}
+                            className="rounded-xl border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3.5 py-2.5"
                           >
                             <div className="mb-1 flex items-center justify-between gap-2">
                               <span className="text-[12.5px] font-semibold">
                                 {entry.name?.trim() || `词条 #${idx + 1}`}
                               </span>
                               {entry.constant && (
-                                <span
-                                  className={`rounded-full border px-2 py-0 text-[10px] ${
-                                    isDark
-                                      ? "border-[#D8B986]/45 bg-[#D8B986]/15 text-[#F0D9AC]"
-                                      : "border-[#C5A265]/60 bg-[#F7ECD6] text-[#7A5730]"
-                                  }`}
-                                >
+                                <span className="rounded-full border border-[var(--th-border-strong)] bg-[var(--th-accent-soft)] px-2 py-0 text-[10px] text-[var(--th-accent)]">
                                   常驻
                                 </span>
                               )}
@@ -1113,13 +951,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                   )}
 
                   {!overviewHasAnyContent && (
-                    <div
-                      className={`rounded-xl border border-dashed px-4 py-8 text-center text-[13px] ${
-                        isDark
-                          ? "border-white/12 bg-white/[0.02] text-[#8E96A4]"
-                          : "border-[#D7C4A2] bg-[#FAF4E8]/60 text-[#8A7557]"
-                      }`}
-                    >
+                    <div className="rounded-xl border border-dashed border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-8 text-center text-[13px] text-[var(--th-ink-muted)]">
                       该角色卡暂无可展示的简介、备注、开场白或世界书内容。
                     </div>
                   )}
@@ -1132,5 +964,5 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
     </div>
   );
 
-  return createPortal(modal, document.body);
+  return createPortal(modal, getTheaterPortalContainer());
 };

@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–11 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Tracks 1–11 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 

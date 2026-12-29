@@ -1849,15 +1849,24 @@ try {
     /<ReaderWaveformIcon/,
     "TheaterChapterBar must render bespoke linear ReaderWaveformIcon on 朗读 button",
   );
+  const turnBlocksSrc = readFileSync(
+    join(webRoot, "src", "UI", "Theater", "renderers", "theaterTurnBlocks.tsx"),
+    "utf8",
+  );
   assert.match(
     tavernSrc,
-    /data-reader-para=\{globalParaIdx\}[\s\S]*?<ReaderWaveformIcon/,
-    "TavernCompatRenderer must decorate paragraphs with data-reader-para and linear ReaderWaveformIcon hover trigger",
+    /<TheaterReaderParagraphShell/,
+    "TavernCompatRenderer must delegate paragraph shell (data-reader-para + ReaderWaveformIcon) to TheaterReaderParagraphShell",
   );
   assert.match(
     grimoireSrc,
-    /data-reader-para=\{globalParaIdx\}[\s\S]*?<ReaderWaveformIcon/,
-    "GrimoirePageRenderer must decorate paragraphs with data-reader-para and linear ReaderWaveformIcon hover trigger",
+    /<TheaterReaderParagraphShell/,
+    "GrimoirePageRenderer must delegate paragraph shell (data-reader-para + ReaderWaveformIcon) to TheaterReaderParagraphShell",
+  );
+  assert.match(
+    turnBlocksSrc,
+    /data-reader-para=\{paragraphIndex\}[\s\S]*?<ReaderWaveformIcon/,
+    "TheaterReaderParagraphShell in theaterTurnBlocks.tsx must decorate paragraphs with data-reader-para and linear ReaderWaveformIcon hover trigger",
   );
   assert.match(
     readerHookSrc,
@@ -2448,10 +2457,19 @@ try {
       /思绪折页 · \$\{p\.effectiveThinkingText!\.length\} 字/,
       "TheaterManuscriptStage must render compact pill for collapsed thinking foldout",
     );
+    const turnBlocksSrc40 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "renderers", "theaterTurnBlocks.tsx"),
+      "utf8",
+    );
     assert.match(
       grimoireSrc,
-      /<div\s+data-reader-para=\{globalParaIdx\}[\s\S]*?theater-para-read-btn[\s\S]*?<p\s+className=\{`theater-manuscript-para/,
-      "GrimoirePageRenderer must place .theater-para-read-btn outside <p> so ::first-letter drop-cap is unaffected",
+      /<TheaterReaderParagraphShell[\s\S]*?paragraphClassName=\{`theater-manuscript-para/,
+      "GrimoirePageRenderer must pass theater-manuscript-para into TheaterReaderParagraphShell",
+    );
+    assert.match(
+      turnBlocksSrc40,
+      /<div\s+data-reader-para=\{paragraphIndex\}[\s\S]*?theater-para-read-btn[\s\S]*?<p\s+className=\{paragraphClassName\}>/,
+      "TheaterReaderParagraphShell must place .theater-para-read-btn outside <p> so ::first-letter drop-cap is unaffected",
     );
   }
 
@@ -2588,6 +2606,25 @@ try {
       "export function isTheaterProxyUrl(){return false;} export function isTheaterSandboxAssetUrl(){return false;} export function resolveTheaterImageUrl(u){return u;} export function rewriteCssUrlsForTheaterMedia(c){return c;} export function stripInternalRetryParams(u){return u;}\n",
       "utf8",
     );
+    const sharedMarkdownCssPath = join(
+      webRoot,
+      "src",
+      "UI",
+      "Theater",
+      "renderers",
+      "sharedMarkdownCss.ts",
+    );
+    const sharedMarkdownCssTranspiled = ts.transpileModule(
+      readFileSync(sharedMarkdownCssPath, "utf8"),
+      {
+        compilerOptions: {
+          module: ts.ModuleKind.ES2022,
+          target: ts.ScriptTarget.ES2022,
+          importsNotUsedAsValues: ts.ImportsNotUsedAsValues.Remove,
+        },
+      },
+    ).outputText;
+    writeFileSync(join(tempDir, "sharedMarkdownCss.mjs"), sharedMarkdownCssTranspiled, "utf8");
     const shadowTranspiled = ts
       .transpileModule(shadowExportedSrc, {
         compilerOptions: {
@@ -2602,7 +2639,8 @@ try {
       .replaceAll('from "../../../Sandbox/themeTokens"', 'from "./themeTokens.mjs"')
       .replaceAll('from "../cardGallery"', 'from "./cardGallery.mjs"')
       .replaceAll('from "../../../Service/theaterMediaProxy"', 'from "./theaterMediaProxy.mjs"')
-      .replaceAll('from "./tavernCompatPipeline"', 'from "./tavernCompatPipeline.mjs"');
+      .replaceAll('from "./tavernCompatPipeline"', 'from "./tavernCompatPipeline.mjs"')
+      .replaceAll('from "./sharedMarkdownCss"', 'from "./sharedMarkdownCss.mjs"');
     const outShadowPath = join(tempDir, "TheaterLightShadowWidget.mjs");
     writeFileSync(outShadowPath, shadowTranspiled, "utf8");
     const shadowMod = await import(`${pathToFileURL(outShadowPath).href}?t=${Date.now()}`);
@@ -2735,7 +2773,16 @@ try {
       "她轻声吟诵梵文与卢恩。",
       `parseTheaterInlineRuns must suppress <rp>/<rt> fallback noise in plain runs, got: ${plainJoined}`,
     );
-    assert.match(grimoireSrc, /<ruby\b[\s\S]*?<rp>\(<\/rp>[\s\S]*?<rt\b/, "GrimoirePageRenderer must render real <ruby>/<rp>/<rt> markup");
+    assert.match(
+      grimoireSrc,
+      /<TheaterParagraphRichContent\b/,
+      "GrimoirePageRenderer must delegate inline ruby/spoiler rich rendering to TheaterParagraphRichContent",
+    );
+    assert.match(
+      turnBlocksSrc,
+      /<ruby\b[\s\S]*?<rp>\(<\/rp>[\s\S]*?<rt\b/,
+      "TheaterParagraphRichContent in theaterTurnBlocks.tsx must render real <ruby>/<rp>/<rt> markup",
+    );
 
     // 43b. Executable <tableEdit> stripping (closed & streaming unclosed) in theaterRichText.ts
     const tableEditClosed = "钟楼下风声渐止。\n<tableEdit>\n<!--\ninsertRow(0, {0: '伊蕾娜', 1: '88'})\n-->\n</tableEdit>\n她收起了魔杖。";
@@ -5144,7 +5191,7 @@ try {
     assert.match(
       sessionHostSrc,
       /createPortal\([\s\S]*?data-testid="theater-session-script-overlay"[\s\S]*?viewportOverlayMode/,
-      "TheaterSessionScriptHost must mount its persistent iframe in a document.body portal with viewportOverlayMode",
+      "TheaterSessionScriptHost must mount its persistent iframe in an in-stage portal with viewportOverlayMode",
     );
     assert.match(
       sandboxHostSrc,
@@ -5254,6 +5301,203 @@ try {
       /flex flex-wrap items-center justify-between gap-x-2 gap-y-1|flex-wrap items-center justify-between gap-x-2 gap-y-1/,
       "TheaterQuillComposer footer row must allow flex-wrap with gap-y-1 to prevent left/right overlap",
     );
+  }
+
+  // 61. Dual-Track Convergence Parity Assertions (Tracks F1/F2/C1/C2/C3/C4)
+  {
+    // 61a. Runtime parity: normalizePlainProseAtxHeadings (#..######, no **** double-wrap, fenced code preserved)
+    const displayRegexMod61 = await import(
+      `${pathToFileURL(join(tempDir, "theaterDisplayRegex.mjs")).href}?v61=${Date.now()}`
+    );
+    const atxSample = [
+      "# 一级标题",
+      "## 二级标题",
+      "### **三级加粗标题**",
+      "#### 四级标题",
+      "##### 五级小节",
+      "###### 六级注记",
+      "```markdown",
+      "### 代码块内原样保留",
+      "###### 也原样保留",
+      "```",
+    ].join("\n");
+    const normalizedAtx = displayRegexMod61.normalizePlainProseAtxHeadings(atxSample);
+    assert.ok(
+      normalizedAtx.includes("**一级标题**") &&
+        normalizedAtx.includes("**二级标题**") &&
+        normalizedAtx.includes("**三级加粗标题**") &&
+        normalizedAtx.includes("**四级标题**") &&
+        normalizedAtx.includes("**五级小节**") &&
+        normalizedAtx.includes("**六级注记**"),
+      `normalizePlainProseAtxHeadings must convert #..###### headings cleanly, got:\n${normalizedAtx}`,
+    );
+    assert.ok(
+      !normalizedAtx.includes("****"),
+      `normalizePlainProseAtxHeadings must NEVER double-wrap ### **标题** into ****标题****, got:\n${normalizedAtx}`,
+    );
+    assert.ok(
+      normalizedAtx.includes("### 代码块内原样保留") &&
+        normalizedAtx.includes("###### 也原样保留"),
+      `normalizePlainProseAtxHeadings must preserve fenced code blocks verbatim, got:\n${normalizedAtx}`,
+    );
+
+    // 61b. Runtime parity: buildSharedMarkdownCss (shadow + main emit matching .elaina-md-* selectors & metrics)
+    const sharedMdMod61 = await import(
+      `${pathToFileURL(join(tempDir, "sharedMarkdownCss.mjs")).href}?v61=${Date.now()}`
+    );
+    const shadowLightCss = sharedMdMod61.buildSharedMarkdownCss(":host", "shadow", { isDark: false });
+    const shadowDarkCss = sharedMdMod61.buildSharedMarkdownCss(":host", "shadow", { isDark: true });
+    const mainCss = sharedMdMod61.buildSharedMarkdownCss(".theater-grimoire-foldout-md", "main");
+    for (const [label, css] of [
+      ["shadow-light", shadowLightCss],
+      ["shadow-dark", shadowDarkCss],
+      ["main", mainCss],
+    ]) {
+      for (const sel of [
+        ".elaina-md-h1 { font-size: 1.22em; }",
+        ".elaina-md-h2 { font-size: 1.14em; }",
+        ".elaina-md-h3 { font-size: 1.08em; }",
+        ".elaina-md-h4 { font-size: 1.02em; }",
+        ".elaina-md-h5 { font-size: 0.96em;",
+        ".elaina-md-h6 { font-size: 0.92em;",
+        ".elaina-md-blockquote",
+        "border-left: 3px solid",
+        ".elaina-md-code",
+        "pre.elaina-md-codeblock",
+      ]) {
+        assert.ok(
+          css.includes(sel),
+          `buildSharedMarkdownCss (${label}) missing canonical rule/metric: ${sel}`,
+        );
+      }
+    }
+    assert.ok(
+      shadowLightCss.includes("--SmartThemeBodyColor") &&
+        shadowDarkCss.includes("--SmartThemeBodyColor") &&
+        mainCss.includes("--th-ink-primary") &&
+        mainCss.includes("--th-font-mono"),
+      "buildSharedMarkdownCss must bind --SmartTheme* in shadow mode and --th-* in main mode",
+    );
+
+    // 61c. Source invariants: unified toolbar pills/popovers, ReaderBar dark surface, ChapterBar CAPUT guard
+    const toolbarSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterComposerToolbar.tsx"),
+      "utf8",
+    );
+    assert.match(toolbarSrc61, /<TheaterActionPill\b/);
+    assert.match(toolbarSrc61, /<TheaterPopoverSurface\b/);
+    assert.ok(
+      !/isModernTavernSurface\s*\?\s*\(\s*<button\b/.test(toolbarSrc61),
+      "TheaterComposerToolbar must have 0 remaining `isModernTavernSurface ? (<button ...)` raw pill forks",
+    );
+
+    const readerBarSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterReaderBar.tsx"),
+      "utf8",
+    );
+    assert.match(
+      readerBarSrc61,
+      /\bconst\s+isDark\s*=\s*isDarkResolvedSurface\s*;/,
+      "TheaterReaderBar must bind `const isDark = isDarkResolvedSurface;` so grimoire + nocturne renders dark",
+    );
+
+    const chapterBarSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterChapterBar.tsx"),
+      "utf8",
+    );
+    assert.match(
+      chapterBarSrc61,
+      /isZeroChromeCanvas\s*\|\|\s*isModernTavernSurface/,
+      "TheaterChapterBar must guard CAPUT label with `isZeroChromeCanvas || isModernTavernSurface`",
+    );
+
+    // 61d. Source invariants: in-stage portal root, getTheaterPortalContainer(), & canonical --th-z-* ladder
+    const windowSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterWindow.tsx"),
+      "utf8",
+    );
+    const scriptHostSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterSessionScriptHost.tsx"),
+      "utf8",
+    );
+    const bioModalSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "overlays", "TheaterCardBioModal.tsx"),
+      "utf8",
+    );
+    const styledRunSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterStyledRun.tsx"),
+      "utf8",
+    );
+    const collapsibleSheetSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterCollapsibleSheet.tsx"),
+      "utf8",
+    );
+    const confirmDialogSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "overlays", "TheaterConfirmDialogHost.tsx"),
+      "utf8",
+    );
+    const interactionOverlaysSrc61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterInteractionOverlays.tsx"),
+      "utf8",
+    );
+    const tokensCss61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "theaterTokens.css"),
+      "utf8",
+    );
+    const folioCss61 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterFolio.css"),
+      "utf8",
+    );
+
+    assert.match(
+      windowSrc61,
+      /data-theater-portal-root=""/,
+      "TheaterWindow must mount in-stage [data-theater-portal-root] container",
+    );
+    for (const [name, src] of [
+      ["TheaterSessionScriptHost.tsx", scriptHostSrc61],
+      ["overlays/TheaterCardBioModal.tsx", bioModalSrc61],
+      ["TheaterStyledRun.tsx", styledRunSrc61],
+      ["TheaterCollapsibleSheet.tsx", collapsibleSheetSrc61],
+      ["TheaterChapterBar.tsx", chapterBarSrc61],
+    ]) {
+      assert.match(
+        src,
+        /getTheaterPortalContainer\(\)/,
+        `${name} must portal overlays via getTheaterPortalContainer()`,
+      );
+    }
+
+    // Verify canonical --th-z-* ladder definitions and strict monotonic order:
+    // confirm(120) > toast(105) > contextmenu(100) > lightbox(95) > gloss(85) > modal(80) > popover(60) > drawer(45) > dock(35)
+    const parseZToken = (tokenName) => {
+      const m = tokensCss61.match(new RegExp(`--th-z-${tokenName}:\\s*(\\d+)\\s*;`));
+      assert.ok(m, `theaterTokens.css missing --th-z-${tokenName}`);
+      return Number(m[1]);
+    };
+    const zConfirm = parseZToken("confirm");
+    const zToast = parseZToken("toast");
+    const zContextMenu = parseZToken("contextmenu");
+    const zLightbox = parseZToken("lightbox");
+    const zGloss = parseZToken("gloss");
+    const zModal = parseZToken("modal");
+    const zPopover = parseZToken("popover");
+    const zDrawer = parseZToken("drawer");
+    const zDock = parseZToken("dock");
+    assert.deepEqual(
+      [zConfirm, zToast, zContextMenu, zLightbox, zGloss, zModal, zPopover, zDrawer, zDock],
+      [120, 105, 100, 95, 85, 80, 60, 45, 35],
+      "theaterTokens.css --th-z-* ladder must match canonical 120 > 105 > 100 > 95 > 85 > 80 > 60 > 45 > 35 values",
+    );
+    assert.match(confirmDialogSrc61, /z-\[var\(--th-z-confirm,120\)\]/);
+    assert.match(windowSrc61, /z-\[var\(--th-z-toast,105\)\]/);
+    assert.match(interactionOverlaysSrc61, /z-\[var\(--th-z-contextmenu,100\)\]/);
+    assert.match(styledRunSrc61, /z-\[var\(--th-z-gloss,85\)\]/);
+    assert.match(bioModalSrc61, /z-\[var\(--th-z-modal,80\)\]/);
+    assert.match(collapsibleSheetSrc61, /z-\[var\(--th-z-modal,80\)\]/);
+    assert.match(chapterBarSrc61, /z-\[var\(--th-z-popover,60\)\]/);
+    assert.match(scriptHostSrc61, /z-\[var\(--th-z-drawer,45\)\]/);
+    assert.match(folioCss61, /z-index:\s*var\(--th-z-dock,\s*35\)/);
   }
 
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");

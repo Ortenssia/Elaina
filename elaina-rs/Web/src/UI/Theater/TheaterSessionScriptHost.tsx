@@ -19,6 +19,7 @@ import {
   subscribeTheaterHostEvents,
 } from "../../Service/theaterBridgeHost";
 import { TheaterHtmlWidget, type ExtractedCardHtmlWidget } from "./TheaterHtmlWidget";
+import { getTheaterPortalContainer } from "./theaterPortal";
 
 export interface TheaterScriptShortcutItem {
   scriptId: string;
@@ -1372,12 +1373,12 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
               data-overlay-active={panelExpanded || overlayActive ? "1" : "0"}
               className={
                 panelExpanded
-                  ? "fixed right-4 bottom-16 z-[38] flex h-[min(640px,calc(100vh-120px))] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[#C8B289] bg-[#FBF7EE]/96 shadow-[0_18px_46px_rgba(32,22,12,0.28)] backdrop-blur-md"
-                  : "fixed inset-0 z-[36]"
+                  ? "fixed right-4 bottom-16 z-[var(--th-z-drawer,45)] flex h-[min(640px,calc(100vh-120px))] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] text-[var(--th-ink-primary)] backdrop-blur-md"
+                  : "fixed inset-0 z-[var(--th-z-drawer,45)]"
               }
               style={
                 panelExpanded
-                  ? undefined
+                  ? { boxShadow: "var(--th-shadow-popover)" }
                   : {
                       opacity: overlayActive ? 1 : 0,
                       pointerEvents: overlayActive ? "auto" : "none",
@@ -1387,12 +1388,12 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
               }
             >
               {panelExpanded && (
-                <div className="flex shrink-0 items-center justify-between border-b border-[#D8C29B]/80 bg-[#F6EFE0]/95 px-3 py-1.5 text-[11.5px] font-medium text-[#4D3B28]">
+                <div className="flex shrink-0 items-center justify-between border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--th-ink-primary)]">
                   <span>⚙ 会话脚本视口（{enabledScripts.length} 项）</span>
                   <button
                     type="button"
                     onClick={() => setPanelExpanded(false)}
-                    className="rounded px-1.5 py-0.5 text-[11px] text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
+                    className="rounded px-1.5 py-0.5 text-[11px] text-[var(--th-ink-muted)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer transition-colors"
                   >
                     收起 ✕
                   </button>
@@ -1429,7 +1430,7 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
                 />
               </div>
             </div>,
-            document.body,
+            getTheaterPortalContainer(),
           )
         : null;
 
@@ -1440,8 +1441,8 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
         {((!hideInlineBar && visibleButtons.length > 0) || showDiagPill) && (
           <div className="mb-2.5">
             {!hideInlineBar && visibleButtons.length > 0 && (
-              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#D4C09B]/75 bg-[#FBF6EB]/85 px-2.5 py-1.5 text-[11px]">
-                <span className="text-[10.5px] font-medium text-[#7A5E36]">
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1.5 text-[11px]">
+                <span className="text-[10.5px] font-medium text-[var(--th-ink-muted)]">
                   ⚙ 卡内脚本快捷栏 ({Math.max(enabledScripts.length, visibleButtons.length)})
                 </span>
                 {visibleButtons.map((btn) => (
@@ -1460,7 +1461,7 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
                         sessionId,
                       });
                     }}
-                    className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF8] px-2 py-0.5 text-[10.5px] font-medium text-[#4D3B28] hover:border-[#38487E] hover:text-[#2F3D6E] cursor-pointer transition-colors"
+                    className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--th-ink-primary)] hover:border-[var(--th-border-strong)] hover:bg-[var(--th-bg-hover)] cursor-pointer transition-colors"
                     title={`触发脚本「${btn.scriptName}」按钮：${btn.buttonName}`}
                   >
                     {btn.buttonName}
@@ -1470,7 +1471,7 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
                   <button
                     type="button"
                     onClick={() => setPanelExpanded((v) => !v)}
-                    className="ml-auto text-[10px] text-[#85725C] hover:text-[#3B2E24] cursor-pointer"
+                    className="ml-auto text-[10px] text-[var(--th-ink-muted)] hover:text-[var(--th-ink-primary)] cursor-pointer"
                   >
                     {panelExpanded ? "隐藏脚本视口 ▴" : "展开脚本视口 ▾"}
                   </button>
@@ -1478,7 +1479,7 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
               </div>
             )}
             {showDiagPill && (
-              <div className="mb-1.5 rounded-md border border-[#D4B68C]/80 bg-[#FAF2E2]/95 px-2.5 py-1 text-[11px] text-[#6E3822]">
+              <div className="mb-1.5 rounded-md border border-[var(--th-danger)]/45 bg-[var(--th-danger-soft)] px-2.5 py-1 text-[11px] text-[var(--th-danger)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span aria-hidden="true">▲</span>
@@ -1488,7 +1489,7 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
                     <button
                       type="button"
                       onClick={() => setDiagDetailsOpen((v) => !v)}
-                      className="shrink-0 text-[#7A2A34] hover:underline cursor-pointer"
+                      className="shrink-0 font-medium hover:underline cursor-pointer"
                     >
                       {diagDetailsOpen ? "收起 ▴" : "详情 ▾"}
                     </button>
@@ -1496,14 +1497,14 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
                   <button
                     type="button"
                     onClick={() => setDiagDismissed(true)}
-                    className="shrink-0 text-[10px] text-[#85725C] hover:text-[#3B2E24] cursor-pointer"
+                    className="shrink-0 text-[10px] opacity-80 hover:opacity-100 cursor-pointer"
                     title="暂时隐藏此异常提示"
                   >
                     忽略
                   </button>
                 </div>
                 {diagDetailsOpen && (
-                  <div className="mt-1 space-y-0.5 border-t border-[#E4D1B1]/80 pt-1 font-mono text-[10px] leading-[1.45] break-all select-text">
+                  <div className="mt-1 space-y-0.5 border-t border-[var(--th-danger)]/25 pt-1 font-mono text-[10px] leading-[1.45] break-all select-text">
                     {hostScriptErrors.map((err, idx) => (
                       <div key={idx}>{err}</div>
                     ))}

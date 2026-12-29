@@ -10,6 +10,8 @@ import {
 import type { TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import { Select } from "../ui/select";
+import { TheaterActionPill } from "./components/TheaterActionPill";
+import { TheaterPopoverSurface } from "./components/TheaterPopoverSurface";
 import {
   THEATER_AMBIENT_PRESETS,
   theaterAmbientAudio,
@@ -427,87 +429,41 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
     >
       {/* Settings Button (`设定`) */}
       <div className="relative shrink-0">
-        {isModernTavernSurface ? (
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onCloseTopBarPopovers?.();
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setDirectorPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              setToolkitMenuOpen((v) => !v);
-            }}
-            aria-label="打开剧场设定"
-            title="剧场设定（语音 / 音效 / 自动翻页 / 绘插画 / 版式快捷开关）"
-            className={`theater-modern-pill ${toolkitMenuOpen ? "is-active" : ""}`}
-          >
-            <SlidersIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>设定</span>
-            {(voiceOn || cgGenerating) && (
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${
-                  cgGenerating ? "bg-amber-400 animate-pulse" : "bg-current opacity-85"
-                }`}
-              />
-            )}
-          </button>
-        ) : (
-          <GrimoireButton
-            variant={toolkitMenuOpen ? "seal" : "parchment"}
-            size="xs"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onCloseTopBarPopovers?.();
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setDirectorPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              setToolkitMenuOpen((v) => !v);
-            }}
-            aria-label="打开剧场设定"
-            title="剧场设定（语音 / 音效 / 自动翻页 / 绘插画 / 版式快捷开关）"
-          >
-            <SlidersIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>设定</span>
-            {(voiceOn || cgGenerating) && (
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${
-                  cgGenerating
-                    ? "bg-[#E2BA74] animate-pulse"
-                    : toolkitMenuOpen
-                      ? "bg-[#F5E0B5]"
-                      : "bg-[#9E3B49]"
-                }`}
-              />
-            )}
-          </GrimoireButton>
-        )}
+        <TheaterActionPill
+          isModernTavernSurface={isModernTavernSurface}
+          active={toolkitMenuOpen}
+          icon={<SlidersIcon className="h-3.5 w-3.5 shrink-0" />}
+          label="设定"
+          dot={cgGenerating ? "pulse-amber" : voiceOn ? "accent" : "none"}
+          ariaLabel="打开剧场设定"
+          title="剧场设定（语音 / 音效 / 自动翻页 / 绘插画 / 版式快捷开关）"
+          onClick={() => {
+            onCloseTopBarPopovers?.();
+            setSparksPopoverOpen(false);
+            setMetricsPopoverOpen(false);
+            setDirectorPopoverOpen(false);
+            setScriptPopoverOpen(false);
+            setAmbientPopoverOpen(false);
+            setToolkitMenuOpen((v) => !v);
+          }}
+        />
 
         {toolkitMenuOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[392px] max-w-[92vw] p-3.5 text-left text-[12.5px] text-[#2F2418]">
-            <div className="mb-2.5 flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
-              <span
-                style={{ fontFamily: "var(--font-display)" }}
-                className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold tracking-[0.06em] text-[#3B2C1D]"
-              >
-                <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
-                <span>剧场设定</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setToolkitMenuOpen(false)}
-                aria-label="关闭剧场设定"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
-              >
-                <XIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <TheaterPopoverSurface
+            placement="top"
+            widthClassName="w-[392px]"
+            maxHeightClassName="max-h-[min(76vh,580px)]"
+            bodyClassName="p-3.5"
+            className="grimoire-sheet theater-subpanel"
+            title={
+              <>
+                <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#B08A4E)]" />
+                <span style={{ fontFamily: "var(--font-display)" }}>剧场设定</span>
+              </>
+            }
+            onClose={() => setToolkitMenuOpen(false)}
+            closeAriaLabel="关闭剧场设定"
+          >
 
             <div className="grid grid-cols-2 gap-3.5">
               {/* Column 1: Audio & Stage */}
@@ -1194,7 +1150,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 拼装透视
               </button>
             </div>
-          </div>
+          </TheaterPopoverSurface>
         )}
       </div>
 
@@ -1207,12 +1163,23 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             pinnedConstraints.length > 0
               ? `单次导演引导、本场硬约束（已钉选 ${pinnedConstraints.length} 条，跨预设生效）、快捷指令签与 AI 替我发言`
               : "单次导演引导（OOC 发完自动清空）、本场硬约束（Pin）、快捷指令签与 AI 替我发言（Impersonate）";
-          return isModernTavernSurface ? (
-            <button
-              type="button"
+          return (
+            <TheaterActionPill
+              isModernTavernSurface={isModernTavernSurface}
+              active={directorPopoverOpen}
               data-testid="director-popover-trigger"
+              icon={<PencilIcon className="h-3.5 w-3.5 shrink-0" />}
+              label="导戏"
+              badge={
+                pinnedConstraints.length > 0 ? (
+                  <span className="font-mono text-[10.5px] opacity-85">
+                    {pinnedConstraints.length}
+                  </span>
+                ) : undefined
+              }
+              dot={hasActiveDirectorRule ? "accent" : "none"}
+              title={directorTooltip}
               onClick={() => {
-                theaterFoley.playClick("soft");
                 onCloseTopBarPopovers?.();
                 setToolkitMenuOpen(false);
                 setSparksPopoverOpen(false);
@@ -1221,75 +1188,28 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 setAmbientPopoverOpen(false);
                 setDirectorPopoverOpen((v) => !v);
               }}
-              title={directorTooltip}
-              className={`theater-modern-pill ${directorPopoverOpen ? "is-active" : ""}`}
-            >
-              <PencilIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>导戏</span>
-              {pinnedConstraints.length > 0 && (
-                <span className="font-mono text-[10.5px] opacity-85">
-                  {pinnedConstraints.length}
-                </span>
-              )}
-              {hasActiveDirectorRule && (
-                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current opacity-85" />
-              )}
-            </button>
-          ) : (
-            <GrimoireButton
-              variant={directorPopoverOpen ? "seal" : "parchment"}
-              size="xs"
-              data-testid="director-popover-trigger"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                onCloseTopBarPopovers?.();
-                setToolkitMenuOpen(false);
-                setSparksPopoverOpen(false);
-                setMetricsPopoverOpen(false);
-                setScriptPopoverOpen(false);
-                setAmbientPopoverOpen(false);
-                setDirectorPopoverOpen((v) => !v);
-              }}
-              title={directorTooltip}
-            >
-              <PencilIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>导戏</span>
-              {pinnedConstraints.length > 0 && (
-                <span className="font-mono text-[10.5px] opacity-85">
-                  {pinnedConstraints.length}
-                </span>
-              )}
-              {hasActiveDirectorRule && (
-                <span
-                  aria-hidden="true"
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    directorPopoverOpen ? "bg-[#F5E0B5]" : "bg-[#9E3B49]"
-                  }`}
-                />
-              )}
-            </GrimoireButton>
+            />
           );
         })()}
 
         {directorPopoverOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[424px] max-w-[88vw] max-h-[78vh] overflow-y-auto p-3.5 text-left text-[12.5px] text-[#2F2418] space-y-2.5">
-            <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
-              <span
-                style={{ fontFamily: "var(--font-display)" }}
-                className="inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]"
-              >
-                <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
-                <span>导戏引导 · 本场硬约束 · 替我发言</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setDirectorPopoverOpen(false)}
-                aria-label="关闭导戏面板"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
-              >
-                <XIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <TheaterPopoverSurface
+            placement="top"
+            widthClassName="w-[424px]"
+            maxHeightClassName="max-h-[min(78vh,620px)]"
+            bodyClassName="p-3.5 space-y-2.5"
+            className="grimoire-sheet theater-subpanel"
+            title={
+              <>
+                <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#B08A4E)]" />
+                <span style={{ fontFamily: "var(--font-display)" }}>
+                  导戏引导 · 本场硬约束 · 替我发言
+                </span>
+              </>
+            }
+            onClose={() => setDirectorPopoverOpen(false)}
+            closeAriaLabel="关闭导戏面板"
+          >
 
             {/* Single-Turn OOC Guided Instruction */}
             <div className="space-y-1">
@@ -1634,67 +1554,41 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 </div>
               )}
             </div>
-          </div>
+          </TheaterPopoverSurface>
         )}
       </div>
 
       {scriptShortcuts.length > 0 && (
         <div className="relative shrink-0">
-          {isModernTavernSurface ? (
-            <button
-              type="button"
-              data-testid="composer-script-shortcuts-btn"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                onCloseTopBarPopovers?.();
-                setToolkitMenuOpen(false);
-                setDirectorPopoverOpen(false);
-                setMetricsPopoverOpen(false);
-                setSparksPopoverOpen(false);
-                setAmbientPopoverOpen(false);
-                setScriptPopoverOpen((v) => !v);
-              }}
-              title="卡内助手脚本快捷操作（变量重算/初始化等）"
-              className={`theater-modern-pill ${scriptPopoverOpen ? "is-active" : ""}`}
-            >
-              <span>脚本 ({scriptShortcuts.length})</span>
-              <ChevronDownIcon className="h-3.5 w-3.5 opacity-75" />
-            </button>
-          ) : (
-            <GrimoireButton
-              variant={scriptPopoverOpen ? "seal" : "parchment"}
-              size="xs"
-              data-testid="composer-script-shortcuts-btn"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                onCloseTopBarPopovers?.();
-                setToolkitMenuOpen(false);
-                setDirectorPopoverOpen(false);
-                setMetricsPopoverOpen(false);
-                setSparksPopoverOpen(false);
-                setAmbientPopoverOpen(false);
-                setScriptPopoverOpen((v) => !v);
-              }}
-              title="卡内助手脚本快捷操作（变量重算/初始化等）"
-            >
-              <span>脚本 ({scriptShortcuts.length})</span>
-              <ChevronDownIcon className="h-3.5 w-3.5 opacity-75" />
-            </GrimoireButton>
-          )}
+          <TheaterActionPill
+            isModernTavernSurface={isModernTavernSurface}
+            active={scriptPopoverOpen}
+            data-testid="composer-script-shortcuts-btn"
+            label={`脚本 (${scriptShortcuts.length})`}
+            trailing={<ChevronDownIcon className="h-3.5 w-3.5 opacity-75" />}
+            title="卡内助手脚本快捷操作（变量重算/初始化等）"
+            onClick={() => {
+              onCloseTopBarPopovers?.();
+              setToolkitMenuOpen(false);
+              setDirectorPopoverOpen(false);
+              setMetricsPopoverOpen(false);
+              setSparksPopoverOpen(false);
+              setAmbientPopoverOpen(false);
+              setScriptPopoverOpen((v) => !v);
+            }}
+          />
 
           {scriptPopoverOpen && (
-            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[280px] max-w-[82vw] p-3 text-left">
-              <div className="mb-2 flex items-center justify-between border-b border-[#D8C29B] pb-1.5 text-[13px] font-semibold text-[#3B2C1D]">
-                <span>卡内脚本快捷操作</span>
-                <button
-                  type="button"
-                  onClick={() => setScriptPopoverOpen(false)}
-                  aria-label="关闭脚本快捷操作"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
-                >
-                  <XIcon className="h-3.5 w-3.5" />
-                </button>
-              </div>
+            <TheaterPopoverSurface
+              placement="top"
+              widthClassName="w-[280px]"
+              maxHeightClassName="max-h-[min(70vh,480px)]"
+              bodyClassName="p-3"
+              className="grimoire-sheet theater-subpanel"
+              title="卡内脚本快捷操作"
+              onClose={() => setScriptPopoverOpen(false)}
+              closeAriaLabel="关闭脚本快捷操作"
+            >
               <div className="flex flex-col gap-1">
                 {scriptShortcuts.map((btn) => (
                   <button
@@ -1714,7 +1608,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 ))}
               </div>
               {hasScriptHostWidget && onToggleScriptViewport && (
-                <div className="mt-2 border-t border-[#D8C29B]/70 pt-1.5 flex items-center justify-between text-[12px]">
+                <div className="mt-2 border-t border-[var(--th-border,#D8C29B)] pt-1.5 flex items-center justify-between text-[12px]">
                   <span className="opacity-70">调试视口</span>
                   <button
                     type="button"
@@ -1723,7 +1617,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       onToggleScriptViewport();
                       setScriptPopoverOpen(false);
                     }}
-                    className="inline-flex items-center gap-1 font-medium text-[#862D3A] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 font-medium text-[var(--th-accent,#862D3A)] hover:underline cursor-pointer"
                   >
                     <span>{scriptViewportExpanded ? "隐藏脚本视口" : "展开脚本视口"}</span>
                     <ChevronDownIcon
@@ -1732,128 +1626,71 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   </button>
                 </div>
               )}
-            </div>
+            </TheaterPopoverSurface>
           )}
         </div>
       )}
 
-      {showWideFooterStatusBar &&
-        (isModernTavernSurface ? (
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              setToolkitMenuOpen(false);
-              setDirectorPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setSparksPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              onOpenWideStatusModal();
-            }}
-            title="打开宽幅状态档案视窗"
-            className={`theater-modern-pill ${wideWidgetModalOpen ? "is-active" : ""}`}
-          >
-            <FileTextIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              状态档案
-              {totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}
-            </span>
-          </button>
-        ) : (
-          <GrimoireButton
-            variant={wideWidgetModalOpen ? "seal" : "parchment"}
-            size="xs"
-            onClick={() => {
-              theaterFoley.playClick("brass");
-              setToolkitMenuOpen(false);
-              setDirectorPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setSparksPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              onOpenWideStatusModal();
-            }}
-            title="打开宽幅状态档案视窗（支持羊皮纸多栏总览与卡内原版交互面板）"
-          >
-            <FileTextIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              状态档案
-              {totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}
-            </span>
-          </GrimoireButton>
-        ))}
+      {showWideFooterStatusBar && (
+        <TheaterActionPill
+          isModernTavernSurface={isModernTavernSurface}
+          active={wideWidgetModalOpen}
+          foley="soft"
+          icon={<FileTextIcon className="h-3.5 w-3.5 shrink-0" />}
+          label={`状态档案${totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}`}
+          title="打开宽幅状态档案视窗（支持羊皮纸多栏总览与卡内原版交互面板）"
+          onClick={() => {
+            setToolkitMenuOpen(false);
+            setDirectorPopoverOpen(false);
+            setMetricsPopoverOpen(false);
+            setSparksPopoverOpen(false);
+            setScriptPopoverOpen(false);
+            setAmbientPopoverOpen(false);
+            onOpenWideStatusModal();
+          }}
+        />
+      )}
 
       {showSparksButton && (
         <div className="relative shrink-0">
-          {isModernTavernSurface ? (
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                onCloseTopBarPopovers?.();
-                setToolkitMenuOpen(false);
-                setDirectorPopoverOpen(false);
-                setMetricsPopoverOpen(false);
-                setScriptPopoverOpen(false);
-                setAmbientPopoverOpen(false);
-                setSparksPopoverOpen((v) => !v);
-              }}
-              title={
-                isViewingHistory
-                  ? "查看本历史页附带的剧情选项（点击可填入输入框）"
-                  : "查看或由副模型实时生成紧扣当前剧情的续写灵感（支持填入微调、AI 扩写或一键直发）"
-              }
-              className={`theater-modern-pill ${sparksPopoverOpen ? "is-active" : ""}`}
-            >
-              <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {isViewingHistory ? "本页选项" : "续写灵感"}
-                {displayedSparksList.length > 0 ? ` (${displayedSparksList.length})` : ""}
-              </span>
-            </button>
-          ) : (
-            <GrimoireButton
-              variant={sparksPopoverOpen ? "seal" : "parchment"}
-              size="xs"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                onCloseTopBarPopovers?.();
-                setToolkitMenuOpen(false);
-                setDirectorPopoverOpen(false);
-                setMetricsPopoverOpen(false);
-                setScriptPopoverOpen(false);
-                setAmbientPopoverOpen(false);
-                setSparksPopoverOpen((v) => !v);
-              }}
-              title={
-                isViewingHistory
-                  ? "查看本历史页附带的剧情选项（点击可填入输入框）"
-                  : "查看或由副模型实时生成紧扣当前剧情的续写灵感（支持填入微调、AI 扩写或一键直发）"
-              }
-            >
-              <SparklesIcon
-                className={`h-3.5 w-3.5 shrink-0 ${sparksPopoverOpen ? "text-[#F2D9A6]" : "text-[#B08A4E]"}`}
-              />
-              <span>
-                {isViewingHistory ? "本页选项" : "续写灵感"}
-                {displayedSparksList.length > 0 ? ` (${displayedSparksList.length})` : ""}
-              </span>
-            </GrimoireButton>
-          )}
+          <TheaterActionPill
+            isModernTavernSurface={isModernTavernSurface}
+            active={sparksPopoverOpen}
+            icon={<SparklesIcon className="h-3.5 w-3.5 shrink-0" />}
+            label={`${isViewingHistory ? "本页选项" : "续写灵感"}${displayedSparksList.length > 0 ? ` (${displayedSparksList.length})` : ""}`}
+            title={
+              isViewingHistory
+                ? "查看本历史页附带的剧情选项（点击可填入输入框）"
+                : "查看或由副模型实时生成紧扣当前剧情的续写灵感（支持填入微调、AI 扩写或一键直发）"
+            }
+            onClick={() => {
+              onCloseTopBarPopovers?.();
+              setToolkitMenuOpen(false);
+              setDirectorPopoverOpen(false);
+              setMetricsPopoverOpen(false);
+              setScriptPopoverOpen(false);
+              setAmbientPopoverOpen(false);
+              setSparksPopoverOpen((v) => !v);
+            }}
+          />
 
           {sparksPopoverOpen && (
-            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[448px] max-w-[86vw] p-3.5 text-left">
-              <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#D8C29B] pb-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]">
+            <TheaterPopoverSurface
+              placement="top"
+              widthClassName="w-[448px]"
+              maxHeightClassName="max-h-[min(76vh,580px)]"
+              bodyClassName="p-3.5"
+              className="grimoire-sheet theater-subpanel"
+              title={
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     style={{ fontFamily: "var(--font-display)" }}
                     className="inline-flex shrink-0 items-center gap-1"
                   >
-                    <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
+                    <SparklesIcon className="h-3.5 w-3.5 text-[var(--th-accent,#B08A4E)]" />
                     <span>{isViewingHistory ? "本页历史选项" : "续写灵感"}</span>
                   </span>
-                  <span className="truncate font-normal text-[11.5px] tracking-normal text-[#856F52]">
+                  <span className="truncate font-normal text-[11.5px] tracking-normal text-[var(--th-ink-muted,#856F52)]">
                     {isViewingHistory
                       ? "点选填入输入框参考"
                       : generatingSparks
@@ -1869,31 +1706,26 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                                 : "点击生成剧情分支"}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {!isViewingHistory && (
-                    <button
-                      type="button"
-                      disabled={generatingSparks || sending}
-                      onClick={() => onGenerateSparks(sparksStyleHint)}
-                      title="调用轻量化副模型（不污染主对话 Prompt Cache），基于最近几幕实时生成 3-4 条剧情续写灵感"
-                      className="inline-flex items-center gap-1 rounded-full border border-[#B08A4E]/60 bg-[#F9F0DD] px-2.5 py-0.5 text-[12px] font-medium text-[#6B4A23] hover:border-[#8E3535] hover:text-[#7D2828] disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCwIcon
-                        className={`h-3 w-3 ${generatingSparks ? "animate-spin" : ""}`}
-                      />
-                      <span>{generatingSparks ? "构思中…" : "换一批"}</span>
-                    </button>
-                  )}
+              }
+              headerExtra={
+                !isViewingHistory ? (
                   <button
                     type="button"
-                    onClick={() => setSparksPopoverOpen(false)}
-                    aria-label="关闭续写灵感"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
+                    disabled={generatingSparks || sending}
+                    onClick={() => onGenerateSparks(sparksStyleHint)}
+                    title="调用轻量化副模型（不污染主对话 Prompt Cache），基于最近几幕实时生成 3-4 条剧情续写灵感"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--th-border-strong,#B08A4E)] bg-[var(--th-bg-subtle,#F9F0DD)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary,#6B4A23)] hover:border-[var(--th-accent,#8E3535)] hover:text-[var(--th-accent,#7D2828)] disabled:opacity-50 cursor-pointer"
                   >
-                    <XIcon className="h-3.5 w-3.5" />
+                    <RefreshCwIcon
+                      className={`h-3 w-3 ${generatingSparks ? "animate-spin" : ""}`}
+                    />
+                    <span>{generatingSparks ? "构思中…" : "换一批"}</span>
                   </button>
-                </div>
-              </div>
+                ) : undefined
+              }
+              onClose={() => setSparksPopoverOpen(false)}
+              closeAriaLabel="关闭续写灵感"
+            >
 
               {/* Direction Style Chips (live page only) */}
               {!isViewingHistory && (
@@ -2056,96 +1888,55 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   </>
                 )}
               </div>
-            </div>
+            </TheaterPopoverSurface>
           )}
         </div>
       )}
 
       {/* Compact Ambient Soundscape Popover */}
       <div className="relative shrink-0">
-        {isModernTavernSurface ? (
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              theaterAmbientAudio.unlockFromUserGesture();
-              onCloseTopBarPopovers?.();
-              setToolkitMenuOpen(false);
-              setDirectorPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setAmbientPopoverOpen((v) => !v);
-            }}
-            aria-label="环境声景控制"
-            title={`环境声景：${ambientSnap.enabled ? (ambientSnap.mutedForCardBgm ? "已为卡内 BGM 静音" : "已开启") : "已关闭"}`}
-            className={`theater-modern-pill ${ambientPopoverOpen || (ambientSnap.enabled && !ambientSnap.mutedForCardBgm) ? "is-active" : ""}`}
-          >
-            <MusicIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>声景</span>
-            {ambientSnap.enabled && !ambientSnap.mutedForCardBgm && (
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${
-                  ambientSnap.ducked ? "bg-amber-400" : "bg-current opacity-85"
-                }`}
-              />
-            )}
-          </button>
-        ) : (
-          <GrimoireButton
-            variant={ambientPopoverOpen ? "seal" : "parchment"}
-            size="xs"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              theaterAmbientAudio.unlockFromUserGesture();
-              onCloseTopBarPopovers?.();
-              setToolkitMenuOpen(false);
-              setDirectorPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen(false);
-              setAmbientPopoverOpen((v) => !v);
-            }}
-            aria-label="环境声景控制"
-            title={`环境声景：${ambientSnap.enabled ? (ambientSnap.mutedForCardBgm ? "已为卡内 BGM 静音" : "已开启") : "已关闭"}`}
-          >
-            <MusicIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>声景</span>
-            {ambientSnap.enabled && !ambientSnap.mutedForCardBgm && (
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${
-                  ambientSnap.ducked
-                    ? "bg-[#D9A74A]"
-                    : ambientPopoverOpen
-                      ? "bg-[#F5E0B5]"
-                      : "bg-[#2E6B4E]"
-                }`}
-              />
-            )}
-          </GrimoireButton>
-        )}
+        <TheaterActionPill
+          isModernTavernSurface={isModernTavernSurface}
+          active={ambientPopoverOpen || (ambientSnap.enabled && !ambientSnap.mutedForCardBgm)}
+          icon={<MusicIcon className="h-3.5 w-3.5 shrink-0" />}
+          label="声景"
+          dot={
+            ambientSnap.enabled && !ambientSnap.mutedForCardBgm
+              ? ambientSnap.ducked
+                ? "pulse-amber"
+                : "green"
+              : "none"
+          }
+          ariaLabel="环境声景控制"
+          title={`环境声景：${ambientSnap.enabled ? (ambientSnap.mutedForCardBgm ? "已为卡内 BGM 静音" : "已开启") : "已关闭"}`}
+          onClick={() => {
+            theaterAmbientAudio.unlockFromUserGesture();
+            onCloseTopBarPopovers?.();
+            setToolkitMenuOpen(false);
+            setDirectorPopoverOpen(false);
+            setScriptPopoverOpen(false);
+            setSparksPopoverOpen(false);
+            setMetricsPopoverOpen(false);
+            setAmbientPopoverOpen((v) => !v);
+          }}
+        />
 
         {ambientPopoverOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[308px] max-w-[88vw] p-3.5 text-left text-[12.5px] text-[#2F2418] space-y-2.5">
-            <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
-              <span
-                style={{ fontFamily: "var(--font-display)" }}
-                className="inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]"
-              >
-                <MusicIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
-                <span>环境声景</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setAmbientPopoverOpen(false)}
-                aria-label="关闭环境声景面板"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
-              >
-                <XIcon className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <TheaterPopoverSurface
+            placement="top"
+            widthClassName="w-[308px]"
+            maxHeightClassName="max-h-[min(76vh,540px)]"
+            bodyClassName="p-3.5 space-y-2.5"
+            className="grimoire-sheet theater-subpanel"
+            title={
+              <>
+                <MusicIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#B08A4E)]" />
+                <span style={{ fontFamily: "var(--font-display)" }}>环境声景</span>
+              </>
+            }
+            onClose={() => setAmbientPopoverOpen(false)}
+            closeAriaLabel="关闭环境声景面板"
+          >
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12.5px] text-[#4E3E2E]">启用环境声景铺底</span>
@@ -2266,85 +2057,42 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             </button>
 
             {(ambientSnap.ducked || ambientSnap.awaitingGesture) && (
-              <div className="text-[11.5px] text-[#856F52]">
+              <div className="text-[11.5px] text-[var(--th-ink-muted,#856F52)]">
                 {ambientSnap.ducked
                   ? "语音朗读中：环境音已自动压低 (-12dB)"
                   : "点击页面任意位置即可解锁浏览器音频输出"}
               </div>
             )}
-          </div>
+          </TheaterPopoverSurface>
         )}
       </div>
 
       {/* Compact Multi-Speaker Voice Casting Toggle Pill */}
-      {!isTheaterMobileRuntime() &&
-        onToggleMultiSpeaker &&
-        (isModernTavernSurface ? (
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onToggleMultiSpeaker();
-            }}
-            title="切换多角色自动配音（依据说话人/客串卡/声线映射自动分声线朗读）"
-            className={`theater-modern-pill shrink-0 ${multiSpeakerEnabled ? "is-active" : ""}`}
-          >
-            <MicIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>多角色配音</span>
-            {multiSpeakerEnabled && (
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current opacity-85" />
-            )}
-          </button>
-        ) : (
-          <GrimoireButton
-            variant={multiSpeakerEnabled ? "seal" : "parchment"}
-            size="xs"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onToggleMultiSpeaker();
-            }}
-            title="切换多角色自动配音（依据说话人/客串卡/声线映射自动分声线朗读）"
-          >
-            <MicIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>多角色配音</span>
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${
-                multiSpeakerEnabled ? "bg-[#F5E0B5]" : "bg-[#B8A587]/65"
-              }`}
-            />
-          </GrimoireButton>
-        ))}
+      {!isTheaterMobileRuntime() && onToggleMultiSpeaker && (
+        <TheaterActionPill
+          isModernTavernSurface={isModernTavernSurface}
+          active={Boolean(multiSpeakerEnabled)}
+          icon={<MicIcon className="h-3.5 w-3.5 shrink-0" />}
+          label="多角色配音"
+          dot={multiSpeakerEnabled ? "accent" : "none"}
+          title="切换多角色自动配音（依据说话人/客串卡/声线映射自动分声线朗读）"
+          className="shrink-0"
+          onClick={() => onToggleMultiSpeaker()}
+        />
+      )}
 
       {onToggleQuickReplyBar &&
-        (quickReplyCount > 0 || quickReplyBarOpen) &&
-        (isModernTavernSurface ? (
-          <button
-            type="button"
+        (quickReplyCount > 0 || quickReplyBarOpen) && (
+          <TheaterActionPill
+            isModernTavernSurface={isModernTavernSurface}
+            active={Boolean(quickReplyBarOpen)}
             data-testid="composer-quick-reply-btn"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onToggleQuickReplyBar();
-            }}
+            label={`快捷指令${quickReplyCount > 0 ? ` (${quickReplyCount})` : ""}`}
             title="打开或收起酒馆 Quick Reply（.json）快捷指令栏"
-            className={`theater-modern-pill shrink-0 ${quickReplyBarOpen ? "is-active" : ""}`}
-          >
-            <span>快捷指令{quickReplyCount > 0 ? ` (${quickReplyCount})` : ""}</span>
-          </button>
-        ) : (
-          <GrimoireButton
-            variant={quickReplyBarOpen ? "seal" : "parchment"}
-            size="xs"
-            data-testid="composer-quick-reply-btn"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onToggleQuickReplyBar();
-            }}
-            title="打开或收起酒馆 Quick Reply（.json）快捷指令栏"
-          >
-            <span>快捷指令{quickReplyCount > 0 ? ` (${quickReplyCount})` : ""}</span>
-          </GrimoireButton>
-        ))}
+            className="shrink-0"
+            onClick={() => onToggleQuickReplyBar()}
+          />
+        )}
 
       {typography.showMetricsFooter && currentTurnMetrics && (() => {
         const formatMsCompact = (ms: number): string =>
@@ -2421,9 +2169,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             </button>
 
             {metricsPopoverOpen && (
-              <div className="theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[328px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3.5 text-left text-[12.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
-                <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                  <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+              <TheaterPopoverSurface
+                placement="top"
+                widthClassName="w-[328px]"
+                maxHeightClassName="max-h-[min(76vh,540px)]"
+                bodyClassName="p-3.5"
+                className="theater-subpanel"
+                title={
+                  <>
                     {typography.showModelLogo && (
                       <TheaterVendorLogo
                         provider={currentTurnMetrics.provider}
@@ -2434,16 +2187,11 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     <span className="truncate max-w-[200px]">
                       {currentTurnModelProfile?.displayName || currentTurnMetrics.model}
                     </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setMetricsPopoverOpen(false)}
-                    aria-label="关闭用量账本"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
-                  >
-                    <XIcon className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  </>
+                }
+                onClose={() => setMetricsPopoverOpen(false)}
+                closeAriaLabel="关闭用量账本"
+              >
                 <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
                   <span className="text-[#7B674E]">本轮输入 Token</span>
                   <span className="text-right font-mono">
@@ -2634,7 +2382,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     </button>
                   </div>
                 </div>
-              </div>
+              </TheaterPopoverSurface>
             )}
           </div>
         );

@@ -19,12 +19,12 @@ import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import { Select } from "../ui/select";
 import { SyncArrowsIcon } from "./overlays/TheaterSyncModal";
+import { TheaterPopoverSurface } from "./components/TheaterPopoverSurface";
 import {
   ChevronDownIcon,
   SettingsIcon,
   SlidersIcon,
   SparklesIcon,
-  XIcon,
 } from "./TheaterIcons";
 
 export interface TheaterTopBarProps {
@@ -451,41 +451,37 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
             </button>
 
             {modelMenuOpen && (
-              <div
+              <TheaterPopoverSurface
+                placement="bottom"
+                widthClassName={isCompactBar ? "w-[min(376px,calc(100vw-16px))]" : "w-[368px]"}
+                maxHeightClassName={isCompactBar ? "max-h-[76dvh]" : "max-h-[min(78vh,600px)]"}
+                bodyClassName="p-3"
                 className={
                   isCompactBar
-                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[376px] max-h-[76dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
-                    : "theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[368px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    ? "theater-subpanel !fixed !left-2 !right-2 !top-[calc(env(safe-area-inset-top,0px)+54px)] !mt-0 mx-auto"
+                    : "theater-subpanel !left-2.5 !mt-1.5"
                 }
-              >
-                <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                  <span className="text-[13px] font-semibold">本篇推理模型</span>
-                  <div className="flex items-center gap-2">
-                    {effectiveModel && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          setModelMenuOpen(false);
-                          onOpenCodexModelConfig(effectiveProvider, effectiveModel);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[12px] text-[#6B5233] hover:border-[#A88652] hover:text-[#2B231E] cursor-pointer"
-                        title="为当前模型单独设置 max_tokens / 温度 / 协议兼容 / 单价"
-                      >
-                        <SettingsIcon className="h-3.5 w-3.5" />
-                        <span>专属配置</span>
-                      </button>
-                    )}
+                title="本篇推理模型"
+                headerExtra={
+                  effectiveModel ? (
                     <button
                       type="button"
-                      onClick={() => setModelMenuOpen(false)}
-                      aria-label="关闭模型切换菜单"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        setModelMenuOpen(false);
+                        onOpenCodexModelConfig(effectiveProvider, effectiveModel);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--th-border-strong,#D4BD95)] bg-[var(--th-bg-subtle,#FAF2E2)] px-2 py-0.5 text-[12px] text-[var(--th-ink-secondary,#6B5233)] hover:border-[var(--th-accent,#A88652)] hover:text-[var(--th-ink-primary,#2B231E)] cursor-pointer"
+                      title="为当前模型单独设置 max_tokens / 温度 / 协议兼容 / 单价"
                     >
-                      <XIcon className="h-3.5 w-3.5" />
+                      <SettingsIcon className="h-3.5 w-3.5" />
+                      <span>专属配置</span>
                     </button>
-                  </div>
-                </div>
+                  ) : undefined
+                }
+                onClose={() => setModelMenuOpen(false)}
+                closeAriaLabel="关闭模型切换菜单"
+              >
 
                 <button
                   type="button"
@@ -625,7 +621,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     )}
                   </div>
                 </div>
-              </div>
+              </TheaterPopoverSurface>
             )}
           </div>
         )}
@@ -684,24 +680,20 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
             )}
 
             {viewMenuOpen && (
-              <div
+              <TheaterPopoverSurface
+                placement="bottom"
+                widthClassName={isCompactBar ? "w-[min(360px,calc(100vw-16px))]" : "w-[304px]"}
+                maxHeightClassName={isCompactBar ? "max-h-[78dvh]" : "max-h-[min(78vh,620px)]"}
+                bodyClassName="p-3"
                 className={
                   isCompactBar
-                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[78dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
-                    : "theater-subpanel absolute left-0 top-full z-50 mt-1.5 w-[304px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    ? "theater-subpanel !fixed !left-2 !right-2 !top-[calc(env(safe-area-inset-top,0px)+54px)] !mt-0 mx-auto"
+                    : "theater-subpanel !mt-1.5"
                 }
+                title="舞台与视觉偏好"
+                onClose={() => setViewMenuOpen(false)}
+                closeAriaLabel="关闭视图偏好菜单"
               >
-                <div className="mb-2.5 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                  <span className="text-[13px] font-semibold">舞台与视觉偏好</span>
-                  <button
-                    type="button"
-                    onClick={() => setViewMenuOpen(false)}
-                    aria-label="关闭视图偏好菜单"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
-                  >
-                    <XIcon className="h-3.5 w-3.5" />
-                  </button>
-                </div>
 
                 {/* 1. Render Pipeline */}
                 <div className="mb-3">
@@ -1087,7 +1079,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     </span>
                   </button>
                 </div>
-              </div>
+              </TheaterPopoverSurface>
             )}
 
             {!isCompactBar && activePreset && (
@@ -1274,9 +1266,14 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           )}
 
           {mobileMenuOpen && (
-            <div
+            <TheaterPopoverSurface
+              placement="bottom"
+              align="right"
+              widthClassName="w-[210px]"
+              maxHeightClassName="max-h-[78dvh]"
+              bodyClassName="p-2"
               data-testid="mobile-menu-sheet"
-              className="theater-subpanel fixed right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] w-[210px] max-w-[calc(100vw-16px)] rounded-[12px] border border-[#C8B289] bg-[#FBF6EA] p-2 shadow-[0_14px_34px_rgba(46,32,16,0.26)] text-[#2F2418]"
+              className="theater-subpanel !fixed !left-auto !right-2 !top-[calc(env(safe-area-inset-top,0px)+54px)] !mt-0 !max-w-[calc(100vw-16px)]"
             >
               <div className="grid grid-cols-1 gap-1 text-[13px]">
                 {activeSession && activeCard && (
@@ -1413,7 +1410,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   <SyncArrowsIcon className="h-3.5 w-3.5" />
                 </button>
               </div>
-            </div>
+            </TheaterPopoverSurface>
           )}
         </div>
       ) : (

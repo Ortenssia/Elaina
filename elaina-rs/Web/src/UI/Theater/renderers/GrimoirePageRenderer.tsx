@@ -7,13 +7,16 @@ import type { TheaterStageSurfaceTheme } from "../../../Sandbox/themeTokens";
 import { matchInlineIllustrationsToParagraphs } from "./TheaterInlineIllustrationCard";
 import {
   resolveIllustrationFrameStyle,
-  resolveIllustrationLayout,
   useIllustrationLayoutOverrides,
 } from "./illustratedNovelStyle";
 import { useTheaterSessionStore } from "../stores/theaterSessionStore";
 import {
+  hasLeadingFloatIllustration,
   TheaterEmptyOpeningGuard,
+  TheaterNativeOptionsCard,
   TheaterParagraphInlineMedia,
+  TheaterParagraphRichContent,
+  TheaterReaderParagraphShell,
   TheaterStatusDossierFooter,
   type TheaterEmptyOpeningGuardConfig,
 } from "./theaterTurnBlocks";
@@ -21,8 +24,6 @@ import {
   TheaterUniversalStatusBar,
   type TheaterUniversalStatusBarHostProps,
 } from "./TheaterUniversalStatusBar";
-import { theaterFoley } from "../theaterFoley";
-import { ReaderWaveformIcon } from "../TheaterReaderBar";
 import type {
   ExtractedTheaterContent,
   TheaterPresetMetaNote,
@@ -33,11 +34,7 @@ import {
   resolveEffectiveTavernTypography,
   type TheaterTypographyConfig,
 } from "../theaterTypography";
-import {
-  canUseDropCap,
-  TheaterInkBleedText,
-  TheaterStaticRichText,
-} from "./theaterRenderPrimitives";
+import { canUseDropCap } from "./theaterRenderPrimitives";
 import { renderFoldoutMarkdownToSafeHtml } from "./theaterDisplayRegex";
 
 function shouldRenderFoldoutAsMarkdown(body: string, isTruncated?: boolean): boolean {
@@ -100,245 +97,6 @@ export interface GrimoirePageRendererProps {
   universalStatusBar?: TheaterUniversalStatusBarHostProps | null;
   showUniversalStatusBar?: boolean;
 }
-
-const ELAINA_INLINE_SPECIAL_RE =
-  /<span data-elaina-spoiler="1">([\s\S]*?)<\/span>|<ruby\b[^>]*>([\s\S]*?)<\/ruby\s*>/gi;
-
-interface ParsedRubySegment {
-  base: string;
-  rt: string;
-}
-
-function parseRubyInnerSegments(rawInner: string): ParsedRubySegment[] {
-  const withoutRp = rawInner.replace(/<rp\b[^>]*>[\s\S]*?<\/rp\s*>/gi, "");
-  const stripInlineTags = (s: string) => s.replace(/<\/?[a-zA-Z][^>]*>/g, "");
-  const rtRe = /<rt\b[^>]*>([\s\S]*?)<\/rt\s*>/gi;
-  const pairs: ParsedRubySegment[] = [];
-  let cursor = 0;
-  let m: RegExpExecArray | null;
-  while ((m = rtRe.exec(withoutRp)) !== null) {
-    const base = stripInlineTags(withoutRp.slice(cursor, m.index));
-    const rt = stripInlineTags(m[1] ?? "").trim();
-    if (base || rt) {
-      pairs.push({ base, rt });
-    }
-    cursor = m.index + m[0].length;
-  }
-  const tail = stripInlineTags(withoutRp.slice(cursor));
-  if (tail) {
-    pairs.push({ base: tail, rt: "" });
-  }
-  return pairs;
-}
-
-const GrimoireInlineRuby: React.FC<{
-  rawInner: string;
-  isDarkSurface: boolean;
-}> = ({ rawInner, isDarkSurface }) => {
-  const segments = useMemo(() => parseRubyInnerSegments(rawInner), [rawInner]);
-  if (segments.length === 0) return null;
-  return (
-    <ruby className="mx-[0.5px]">
-      {segments.map((seg, idx) => (
-        <React.Fragment key={idx}>
-          {seg.base}
-          {seg.rt ? (
-            <>
-              <rp>(</rp>
-              <rt
-                className={`text-[0.64em] leading-none font-normal select-none ${
-                  isDarkSurface ? "text-[#C7BEB0]" : "text-[#7A664F]"
-                }`}
-              >
-                {seg.rt}
-              </rt>
-              <rp>)</rp>
-            </>
-          ) : null}
-        </React.Fragment>
-      ))}
-    </ruby>
-  );
-};
-
-const GrimoireInlineSpoiler: React.FC<{
-  text: string;
-  isDarkSurface: boolean;
-}> = ({ text, isDarkSurface }) => {
-  const [revealed, setRevealed] = useState(false);
-  const toggle = (e: React.SyntheticEvent) => {
-    e.stopPropagation();
-    theaterFoley.playClick("soft");
-    setRevealed((v) => !v);
-  };
-  return (
-    <span
-      role="button"
-      tabIndex={0}
-      aria-expanded={revealed}
-      title={revealed ? "点击重新遮盖人物心声" : "点击查看隐藏的人物心声"}
-      onClick={toggle}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          toggle(e);
-        }
-      }}
-      className={`mx-0.5 inline rounded-[4px] px-1.5 py-[1px] transition-colors cursor-pointer ${
-        revealed
-          ? isDarkSurface
-            ? "bg-white/10 text-[#E5DFD3] italic select-text"
-            : "bg-[#EFE4CF]/85 text-[#5E4835] italic select-text"
-          : isDarkSurface
-            ? "border border-white/15 bg-[#3A4150]/85 text-transparent select-none hover:bg-[#495264]"
-            : "border border-[#BFA374]/55 bg-[#6E5B47]/28 text-transparent select-none hover:bg-[#6E5B47]/38"
-      }`}
-    >
-      {text}
-    </span>
-  );
-};
-
-const GrimoireRevealDoneNotifier: React.FC<{
-  onDoneChange: (done: boolean) => void;
-}> = ({ onDoneChange }) => {
-  useEffect(() => {
-    onDoneChange(true);
-  }, [onDoneChange]);
-  return null;
-};
-
-const GrimoireParagraphContent: React.FC<{
-  text: string;
-  beatKey: string;
-  useInkBleed: boolean;
-  isStreaming: boolean;
-  revealNonce: number;
-  onDoneChange: (done: boolean) => void;
-  typography: TheaterTypographyConfig;
-  worldbookTerms: TheaterWorldbookGlossTerm[];
-  isDarkSurface: boolean;
-}> = ({
-  text,
-  beatKey,
-  useInkBleed,
-  isStreaming,
-  revealNonce,
-  onDoneChange,
-  typography,
-  worldbookTerms,
-  isDarkSurface,
-}) => {
-  const hasSpecialInline =
-    text.includes('data-elaina-spoiler="1"') || /<ruby\b/i.test(text);
-  if (!hasSpecialInline) {
-    return useInkBleed ? (
-      <TheaterInkBleedText
-        text={text}
-        beatKey={beatKey}
-        isStreaming={isStreaming}
-        revealNonce={revealNonce}
-        onDoneChange={onDoneChange}
-        typography={typography}
-        worldbookTerms={worldbookTerms}
-        isDarkSurface={isDarkSurface}
-      />
-    ) : (
-      <TheaterStaticRichText
-        text={text}
-        typography={typography}
-        worldbookTerms={worldbookTerms}
-        isDarkSurface={isDarkSurface}
-      />
-    );
-  }
-
-  const parts: Array<{ kind: "text" | "spoiler" | "ruby"; value: string }> = [];
-  ELAINA_INLINE_SPECIAL_RE.lastIndex = 0;
-  let lastIdx = 0;
-  let m: RegExpExecArray | null;
-  while ((m = ELAINA_INLINE_SPECIAL_RE.exec(text)) !== null) {
-    if (m.index > lastIdx) {
-      parts.push({ kind: "text", value: text.slice(lastIdx, m.index) });
-    }
-    if (m[1] !== undefined) {
-      const inner = m[1].trim();
-      if (inner) {
-        parts.push({ kind: "spoiler", value: inner });
-      }
-    } else if (m[2] !== undefined) {
-      if (m[2].trim()) {
-        parts.push({ kind: "ruby", value: m[2] });
-      }
-    }
-    lastIdx = m.index + m[0].length;
-  }
-  if (lastIdx < text.length) {
-    parts.push({ kind: "text", value: text.slice(lastIdx) });
-  }
-
-  let lastTextPartIdx = -1;
-  if (useInkBleed) {
-    for (let i = parts.length - 1; i >= 0; i--) {
-      if (parts[i].kind === "text" && parts[i].value.length > 0) {
-        lastTextPartIdx = i;
-        break;
-      }
-    }
-  }
-
-  return (
-    <>
-      {useInkBleed && lastTextPartIdx === -1 && (
-        <GrimoireRevealDoneNotifier onDoneChange={onDoneChange} />
-      )}
-      {parts.map((part, pIdx) => {
-        if (part.kind === "spoiler") {
-          return (
-            <GrimoireInlineSpoiler
-              key={`${beatKey}-sp-${pIdx}`}
-              text={part.value}
-              isDarkSurface={isDarkSurface}
-            />
-          );
-        }
-        if (part.kind === "ruby") {
-          return (
-            <GrimoireInlineRuby
-              key={`${beatKey}-rb-${pIdx}`}
-              rawInner={part.value}
-              isDarkSurface={isDarkSurface}
-            />
-          );
-        }
-        if (useInkBleed && pIdx === lastTextPartIdx) {
-          return (
-            <TheaterInkBleedText
-              key={`${beatKey}-tx-${pIdx}`}
-              text={part.value}
-              beatKey={`${beatKey}:p${pIdx}`}
-              isStreaming={isStreaming}
-              revealNonce={revealNonce}
-              onDoneChange={onDoneChange}
-              typography={typography}
-              worldbookTerms={worldbookTerms}
-              isDarkSurface={isDarkSurface}
-            />
-          );
-        }
-        return (
-          <TheaterStaticRichText
-            key={`${beatKey}-tx-${pIdx}`}
-            text={part.value}
-            typography={typography}
-            worldbookTerms={worldbookTerms}
-            isDarkSurface={isDarkSurface}
-          />
-        );
-      })}
-    </>
-  );
-};
 
 /**
  * Pure parchment Grimoire page renderer:
@@ -719,20 +477,12 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
               const globalParaIdx = renderedGrimoireParaCounter++;
               const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
               const attachedIllustrations = inlineIllustrationMatch.byParagraph.get(globalParaIdx);
-              const hasLeadingFloat =
-                illustrationLayoutMode === "illustrated_novel" &&
-                Boolean(
-                  attachedIllustrations?.some((ill, iIdx) => {
-                    const figIdx = figureIndexById.get(ill.id) ?? iIdx;
-                    const resolved = resolveIllustrationLayout(
-                      ill,
-                      figIdx,
-                      illustrationLayoutMode,
-                      layoutOverrides[ill.id],
-                    );
-                    return resolved === "float-left" || resolved === "float-right";
-                  }),
-                );
+              const hasLeadingFloat = hasLeadingFloatIllustration(
+                attachedIllustrations,
+                illustrationLayoutMode,
+                layoutOverrides,
+                figureIndexById,
+              );
               const plainLead = seg.text.replace(
                 /^(?:\*\*|__|\*|~~|<(?:b|strong|i|em|u|s|del|strike|span|font|ruby)(?:\s[^>]*)?>)+/i,
                 "",
@@ -742,100 +492,58 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
               const isLastChunk = sIdx === segments.length - 1;
               const hasReadableSegText = seg.text.replace(/\[cg:[^\]\r\n]+\]/gi, "").trim().length > 0;
               return (
-                <React.Fragment key={`beat-txt-${beat.sequence}-${sIdx}`}>
-                  <TheaterParagraphInlineMedia
-                    illustrations={attachedIllustrations}
-                    isModernSurface={false}
-                    isDarkSurface={isNocturneDark}
-                    layoutMode={illustrationLayoutMode}
-                    frameStyle={illustrationFrameStyle}
-                    layoutOverrides={layoutOverrides}
-                    figureIndexById={figureIndexById}
-                    filterMode="floats"
-                    busyId={inlineCgBusyId}
-                    onOpenOverlay={onOpenCgOverlay}
-                    onRender={onRenderInlineIllustration}
-                    onDelete={onDeleteInlineIllustration}
-                  />
-                  <div
-                    data-reader-para={globalParaIdx}
-                    className={`group/para theater-reader-para ${
-                      isActiveReaderPara ? "theater-reader-para-active" : ""
-                    }`}
-                  >
-                    {onStartReadFromParagraph && hasReadableSegText && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          theaterFoley.playClick("soft");
-                          onStartReadFromParagraph(globalParaIdx);
-                        }}
-                        title="从本段开始朗读"
-                        aria-label="从本段开始朗读"
-                        className={`theater-para-read-btn ${
-                          isActiveReaderPara
-                            ? "opacity-90"
-                            : "opacity-0 group-hover/para:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
-                        }`}
-                      >
-                        <ReaderWaveformIcon
-                          active={isActiveReaderPara && readerPlaying}
-                          className="h-3 w-3"
-                        />
-                      </button>
-                    )}
-                    <p
-                      className={`theater-manuscript-para whitespace-pre-wrap select-text ${
-                        useDropCap ? "drop-cap" : ""
-                      } ${
-                        isNocturneDark
-                          ? isActive
-                            ? "newly-arrived text-[#ECE5D9]"
-                            : "text-[#D8CFC2]"
-                          : isActive
-                            ? "newly-arrived text-[#2A1F19]"
-                            : "text-[#46382E]"
+                <TheaterReaderParagraphShell
+                  key={`beat-txt-${beat.sequence}-${sIdx}`}
+                  paragraphIndex={globalParaIdx}
+                  isActiveReaderParagraph={isActiveReaderPara}
+                  readerPlaying={readerPlaying}
+                  hasReadableText={hasReadableSegText}
+                  onStartReadFromParagraph={onStartReadFromParagraph}
+                  paragraphClassName={`theater-manuscript-para whitespace-pre-wrap select-text ${
+                    useDropCap ? "drop-cap" : ""
+                  } ${
+                    isNocturneDark
+                      ? isActive
+                        ? "newly-arrived text-[#ECE5D9]"
+                        : "text-[#D8CFC2]"
+                      : isActive
+                        ? "newly-arrived text-[#2A1F19]"
+                        : "text-[#46382E]"
+                  }`}
+                  illustrations={attachedIllustrations}
+                  isModernSurface={false}
+                  isDarkSurface={isNocturneDark}
+                  layoutMode={illustrationLayoutMode}
+                  frameStyle={illustrationFrameStyle}
+                  layoutOverrides={layoutOverrides}
+                  figureIndexById={figureIndexById}
+                  inlineCgBusyId={inlineCgBusyId}
+                  onOpenCgOverlay={onOpenCgOverlay}
+                  onRenderInlineIllustration={onRenderInlineIllustration}
+                  onDeleteInlineIllustration={onDeleteInlineIllustration}
+                >
+                  {beatSpeakerDiffers && isFirstChunk ? (
+                    <span
+                      style={{ fontFamily: "var(--font-display)" }}
+                      className={`mr-1.5 text-[13.5px] font-semibold ${
+                        isNocturneDark ? "text-[#F2A8B0]" : "text-[#7C2432]"
                       }`}
                     >
-                    {beatSpeakerDiffers && isFirstChunk ? (
-                      <span
-                        style={{ fontFamily: "var(--font-display)" }}
-                        className={`mr-1.5 text-[13.5px] font-semibold ${
-                          isNocturneDark ? "text-[#F2A8B0]" : "text-[#7C2432]"
-                        }`}
-                      >
-                        {beat.speakerId}：
-                      </span>
-                    ) : null}
-                    <GrimoireParagraphContent
-                      text={seg.text}
-                      beatKey={`${turnId}:${beat.sequence}:${sIdx}`}
-                      useInkBleed={isActive && isLastChunk}
-                      isStreaming={isLiveStreamingTurn}
-                      revealNonce={revealNonce}
-                      onDoneChange={onBeatRevealDone}
-                      typography={effectiveTypography}
-                      worldbookTerms={activeWorldbookGlossTerms}
-                      isDarkSurface={isNocturneDark}
-                    />
-                    </p>
-                  </div>
-                  <TheaterParagraphInlineMedia
-                    illustrations={attachedIllustrations}
-                    isModernSurface={false}
+                      {beat.speakerId}：
+                    </span>
+                  ) : null}
+                  <TheaterParagraphRichContent
+                    text={seg.text}
+                    beatKey={`${turnId}:${beat.sequence}:${sIdx}`}
+                    useInkBleed={isActive && isLastChunk}
+                    isStreaming={isLiveStreamingTurn}
+                    revealNonce={revealNonce}
+                    onDoneChange={onBeatRevealDone}
+                    typography={effectiveTypography}
+                    worldbookTerms={activeWorldbookGlossTerms}
                     isDarkSurface={isNocturneDark}
-                    layoutMode={illustrationLayoutMode}
-                    frameStyle={illustrationFrameStyle}
-                    layoutOverrides={layoutOverrides}
-                    figureIndexById={figureIndexById}
-                    filterMode="blocks"
-                    busyId={inlineCgBusyId}
-                    onOpenOverlay={onOpenCgOverlay}
-                    onRender={onRenderInlineIllustration}
-                    onDelete={onDeleteInlineIllustration}
                   />
-                </React.Fragment>
+                </TheaterReaderParagraphShell>
               );
             })}
           </React.Fragment>
@@ -860,111 +568,16 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
 
       {/* Tasteful Parchment Choice List for Native Preset Options (`<options>` / `<ta_choices>` / `<action_options>` / `<small>`) */}
       {!isLiveStreamingTurn && pageNativeOptions.length > 0 && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          data-testid="grimoire-native-options"
-          className={`mt-4 rounded-[10px] border px-3 py-2.5 ${
-            isNocturneDark
-              ? "border-white/14 bg-[#1B1E25]/90 text-[#D8CFC2] shadow-[0_2px_10px_rgba(0,0,0,0.28)]"
-              : "border-[#C9B186]/65 bg-[#FAF4E7]/90 text-[#4B3A2A] shadow-[inset_0_1px_0_rgba(255,253,246,0.75),0_2px_8px_rgba(72,54,34,0.05)]"
-          }`}
-        >
-          <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
-            <span
-              style={{ fontFamily: "var(--font-display)" }}
-              className={`inline-flex items-center gap-1.5 font-semibold tracking-[0.06em] ${
-                isNocturneDark ? "text-[#E5D0A8]" : "text-[#6B4E2B]"
-              }`}
-            >
-              <span aria-hidden="true" className="text-[10px]">
-                ✦
-              </span>
-              <span>本幕选项</span>
-            </span>
-            <span
-              className={`text-[10px] ${
-                isNocturneDark ? "text-[#9CA3AF]" : "text-[#8A7456]"
-              }`}
-            >
-              {isViewingHistory
-                ? onSelectOption
-                  ? "历史选项 · 点选填入输入框"
-                  : "历史选项"
-                : onSelectOption
-                  ? "点选填入微调 · 右侧可直发"
-                  : "参考分支"}
-            </span>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            {pageNativeOptions.map((opt, optIdx) => (
-              <div
-                key={`grimoire-opt-${turnId}-${optIdx}`}
-                className="flex items-stretch gap-1.5"
-              >
-                {onSelectOption ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      theaterFoley.playClick("soft");
-                      onSelectOption(opt);
-                    }}
-                    title="点击填入输入框微调后再发送"
-                    className={`flex min-w-0 flex-1 items-start gap-2 rounded-[7px] border px-2.5 py-1.5 text-left font-serif text-[12.5px] leading-snug transition-colors cursor-pointer ${
-                      isNocturneDark
-                        ? "border-white/12 bg-white/[0.04] text-[#E5E7EB] hover:border-[#D8B986]/55 hover:bg-white/[0.09]"
-                        : "border-[#D8C39C]/75 bg-[#FFFDF8]/82 text-[#3B2C1F] hover:border-[#9E3B49]/55 hover:bg-[#F7ECD7]"
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`mt-[3px] shrink-0 text-[9px] ${
-                        isNocturneDark ? "text-[#D8B986]" : "text-[#A78246]"
-                      }`}
-                    >
-                      ◆
-                    </span>
-                    <span className="min-w-0 break-words">{opt}</span>
-                  </button>
-                ) : (
-                  <div
-                    className={`flex min-w-0 flex-1 items-start gap-2 rounded-[7px] border px-2.5 py-1.5 text-left font-serif text-[12.5px] leading-snug select-text ${
-                      isNocturneDark
-                        ? "border-white/10 bg-white/[0.03] text-[#D1D5DB]"
-                        : "border-[#D8C39C]/60 bg-[#FFFDF8]/65 text-[#4E3E2F]"
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`mt-[3px] shrink-0 text-[9px] ${
-                        isNocturneDark ? "text-[#D8B986]" : "text-[#A78246]"
-                      }`}
-                    >
-                      ◆
-                    </span>
-                    <span className="min-w-0 break-words">{opt}</span>
-                  </div>
-                )}
-                {!isViewingHistory && onSendOption && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      theaterFoley.playClick("brass");
-                      onSendOption(opt);
-                    }}
-                    title="不经修改直接作为本轮行动发送"
-                    className={`shrink-0 rounded-[7px] border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      isNocturneDark
-                        ? "border-rose-400/35 bg-rose-500/12 text-rose-200 hover:bg-rose-500/25"
-                        : "border-[#9E3B49]/40 bg-[#F8E9E4]/90 text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE]"
-                    }`}
-                  >
-                    直发
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
+        <TheaterNativeOptionsCard
+          turnId={turnId}
+          options={pageNativeOptions}
+          isViewingHistory={isViewingHistory}
+          isModernSurface={false}
+          isDarkSurface={isNocturneDark}
+          onSelectOption={onSelectOption}
+          onSendOption={onSendOption}
+          dataTestId="grimoire-native-options"
+        />
       )}
 
       {/* Universal Fallback Status Bar directly below prose */}

@@ -743,9 +743,9 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           }
           title={modernStage ? "展开底部输入框（快捷键 / 或 I）" : "展开底部书写框（快捷键 / 或 I）"}
         >
-          {!modernStage && <PencilIcon className="h-3.5 w-3.5" />}
+          <PencilIcon className="h-3.5 w-3.5 shrink-0" />
           <span>{modernStage ? "展开输入" : "展开书写栏"}</span>
-          <ChevronDownIcon className="h-3.5 w-3.5 rotate-180 opacity-80" />
+          <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 rotate-180 opacity-80" />
         </button>
       </div>
     );
@@ -1295,25 +1295,27 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
               </button>
             )}
             {sending ? (
-              modernStage ? (
-                <button
-                  type="button"
-                  disabled={Boolean(stopping)}
-                  onClick={() => onStop?.()}
-                  className="theater-modern-stop-btn shrink-0"
-                  title="停止当前生成 (Esc)"
-                >
-                  <span>{stopping ? "停止中…" : "停止"}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={Boolean(stopping)}
-                  onClick={() => onStop?.()}
-                  className="theater-wax-seal is-stop shrink-0"
-                  title="停笔中止当前生成 (Esc)"
-                >
-                  <span>{stopping ? "收笔中…" : "停笔中止"}</span>
+              <button
+                type="button"
+                disabled={Boolean(stopping)}
+                onClick={() => onStop?.()}
+                className={
+                  modernStage
+                    ? "theater-modern-stop-btn shrink-0"
+                    : "theater-wax-seal is-stop shrink-0"
+                }
+                title={modernStage ? "停止当前生成 (Esc)" : "停笔中止当前生成 (Esc)"}
+              >
+                <span>
+                  {modernStage
+                    ? stopping
+                      ? "停止中…"
+                      : "停止"
+                    : stopping
+                      ? "收笔中…"
+                      : "停笔中止"}
+                </span>
+                {!modernStage && (
                   <svg width="22" height="22" viewBox="0 0 40 40" fill="none" aria-hidden="true">
                     <path
                       d="M20 3 C25 2, 30 5, 34 9 C38 14, 38 20, 36 26 C34 32, 28 37, 21 37 C14 38, 7 34, 4 27 C2 20, 4 12, 9 7 C13 3, 16 4, 20 3 Z"
@@ -1332,47 +1334,44 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                     />
                     <rect x="14.5" y="14.5" width="11" height="11" rx="2" fill="#FBF2DD" />
                   </svg>
-                </button>
-              )
-            ) : modernStage ? (
-              <button
-                type="submit"
-                disabled={!canSubmit}
-                className="theater-modern-send-btn shrink-0"
-                title="发送 (Enter)"
-              >
-                <span>发送</span>
+                )}
               </button>
             ) : (
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className={`theater-wax-seal shrink-0 ${sealStamped ? "stamped" : ""}`}
-                title="落墨封缄 (Enter)"
+                className={
+                  modernStage
+                    ? "theater-modern-send-btn shrink-0"
+                    : `theater-wax-seal shrink-0 ${sealStamped ? "stamped" : ""}`
+                }
+                title={modernStage ? "发送 (Enter)" : "落墨封缄 (Enter)"}
               >
-                <span>落墨封缄</span>
-                <svg width="22" height="22" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-                  <path
-                    d="M20 3 C25 2, 30 5, 34 9 C38 14, 38 20, 36 26 C34 32, 28 37, 21 37 C14 38, 7 34, 4 27 C2 20, 4 12, 9 7 C13 3, 16 4, 20 3 Z"
-                    fill="#9E3B49"
-                    stroke="#6E202C"
-                    strokeWidth="1.5"
-                  />
-                  <circle
-                    cx="20"
-                    cy="20"
-                    r="11.5"
-                    fill="none"
-                    stroke="#E5C687"
-                    strokeWidth="1"
-                    opacity="0.85"
-                  />
-                  <polygon
-                    points="20,10.5 22.3,17.2 29.2,17.5 23.7,21.5 25.6,28 20,24.1 14.4,28 16.3,21.5 10.8,17.5 17.7,17.2"
-                    fill="#E5C687"
-                    opacity="0.92"
-                  />
-                </svg>
+                <span>{modernStage ? "发送" : "落墨封缄"}</span>
+                {!modernStage && (
+                  <svg width="22" height="22" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+                    <path
+                      d="M20 3 C25 2, 30 5, 34 9 C38 14, 38 20, 36 26 C34 32, 28 37, 21 37 C14 38, 7 34, 4 27 C2 20, 4 12, 9 7 C13 3, 16 4, 20 3 Z"
+                      fill="#9E3B49"
+                      stroke="#6E202C"
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx="20"
+                      cy="20"
+                      r="11.5"
+                      fill="none"
+                      stroke="#E5C687"
+                      strokeWidth="1"
+                      opacity="0.85"
+                    />
+                    <polygon
+                      points="20,10.5 22.3,17.2 29.2,17.5 23.7,21.5 25.6,28 20,24.1 14.4,28 16.3,21.5 10.8,17.5 17.7,17.2"
+                      fill="#E5C687"
+                      opacity="0.92"
+                    />
+                  </svg>
+                )}
               </button>
             )}
           </div>

@@ -11,7 +11,17 @@ import {
 } from "./tavernCompatPipeline";
 import { isStaticCssOnlyHtmlMarkup } from "./theaterDisplayRegex";
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
-import { TheaterStaticRichText } from "./theaterRenderPrimitives";
+import { matchInlineIllustrationsToParagraphs } from "./TheaterInlineIllustrationCard";
+import {
+  resolveIllustrationFrameStyle,
+  useIllustrationLayoutOverrides,
+} from "./illustratedNovelStyle";
+import {
+  TheaterParagraphInlineMedia,
+  TheaterParagraphRichContent,
+  TheaterReaderParagraphShell,
+} from "./theaterTurnBlocks";
+import { useTheaterSessionStore } from "../stores/theaterSessionStore";
 import type {
   CardAccentPalette,
   TheaterStageSurfaceTheme,
@@ -69,6 +79,20 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
       [typography, stageTheme, cardAccent],
     );
 
+    const activeCard = useTheaterSessionStore((s) => s.activeCard);
+    const layoutOverrides = useIllustrationLayoutOverrides();
+    const illustrationLayoutMode =
+      effectiveTypography.illustrationLayoutMode ?? "illustrated_novel";
+    const illustrationFrameStyle = useMemo(
+      () =>
+        resolveIllustrationFrameStyle(
+          effectiveTypography.illustrationFrameStyle,
+          activeCard,
+          isDark,
+        ),
+      [effectiveTypography.illustrationFrameStyle, activeCard, isDark],
+    );
+
     const prepared = useMemo(() => {
       const rawSource =
         page.stageTurn.rawOutput ??
@@ -82,6 +106,31 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
         floorDepth,
       });
     }, [page.stageTurn, mergedDisplayRegexScripts, charName, userName, floorDepth]);
+
+    const floorIllustrations = page.stageTurn.inlineIllustrations;
+    const figureIndexById = useMemo(() => {
+      const map = new Map<string, number>();
+      (floorIllustrations ?? []).forEach((ill, idx) => map.set(ill.id, idx));
+      return map;
+    }, [floorIllustrations]);
+    const inlineIllustrationMatch = useMemo(() => {
+      if (!floorIllustrations || floorIllustrations.length === 0) {
+        return {
+          byParagraph: new Map<number, NonNullable<typeof floorIllustrations>>(),
+          unmatched: [] as NonNullable<typeof floorIllustrations>,
+        };
+      }
+      const allParas: string[] = [];
+      for (const blk of prepared.blocks) {
+        if (blk.kind !== "prose") continue;
+        for (const seg of splitTavernProseAndHtmlSegments(blk.text)) {
+          if (seg.kind === "prose") allParas.push(seg.text);
+        }
+      }
+      return matchInlineIllustrationsToParagraphs(allParas, floorIllustrations);
+    }, [prepared.blocks, floorIllustrations]);
+
+    let renderedHistParaCounter = 0;
 
     return (
       <div
@@ -185,22 +234,36 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
                         key={`hist-g-${bIdx}-${gIdx}`}
                         className="tavern-prose-column tavern-prose-flow"
                       >
-                        {item.paragraphs.map((para, pIdx) => (
-                          <p
-                            key={`hist-p-${bIdx}-${gIdx}-${pIdx}`}
-                            className={`theater-manuscript-para whitespace-pre-wrap text-[0.96em] select-text ${
-                              isModernSurface ? "tavern-modern-prose" : ""
-                            }`}
-                          >
-                            <TheaterStaticRichText
-                              text={para}
-                              typography={effectiveTypography}
-                              worldbookTerms={worldbookTerms}
-                              calmGlossMode={true}
+                        {item.paragraphs.map((para, pIdx) => {
+                          const globalParaIdx = renderedHistParaCounter++;
+                          const attachedIllustrations =
+                            inlineIllustrationMatch.byParagraph.get(globalParaIdx);
+                          return (
+                            <TheaterReaderParagraphShell
+                              key={`hist-p-${bIdx}-${gIdx}-${pIdx}`}
+                              paragraphIndex={globalParaIdx}
+                              paragraphClassName={`theater-manuscript-para whitespace-pre-wrap text-[0.96em] select-text ${
+                                isModernSurface ? "tavern-modern-prose" : ""
+                              }`}
+                              illustrations={attachedIllustrations}
+                              isModernSurface={isModernSurface}
                               isDarkSurface={isDark}
-                            />
-                          </p>
-                        ))}
+                              layoutMode={illustrationLayoutMode}
+                              frameStyle={illustrationFrameStyle}
+                              layoutOverrides={layoutOverrides}
+                              figureIndexById={figureIndexById}
+                            >
+                              <TheaterParagraphRichContent
+                                text={para}
+                                beatKey={`hist-${page.stageTurn.id}-${bIdx}-${gIdx}-${pIdx}`}
+                                typography={effectiveTypography}
+                                worldbookTerms={worldbookTerms}
+                                calmGlossMode={true}
+                                isDarkSurface={isDark}
+                              />
+                            </TheaterReaderParagraphShell>
+                          );
+                        })}
                       </div>
                     );
                   })}
@@ -244,6 +307,16 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
               </button>
             );
           })}
+          <TheaterParagraphInlineMedia
+            illustrations={inlineIllustrationMatch.unmatched}
+            isModernSurface={isModernSurface}
+            isDarkSurface={isDark}
+            layoutMode={illustrationLayoutMode}
+            frameStyle={illustrationFrameStyle}
+            layoutOverrides={layoutOverrides}
+            figureIndexById={figureIndexById}
+            wrapperClassName="tavern-prose-column tavern-prose-flow space-y-2"
+          />
         </div>
       </div>
     );

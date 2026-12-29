@@ -6,7 +6,7 @@
  * preserves its zero-iframe bundle & static-check invariant.
  */
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { TheaterInlineIllustration } from "../../../Service/theaterApi";
 import { theaterFoley } from "../theaterFoley";
 import { ReaderWaveformIcon } from "../TheaterReaderBar";
@@ -14,7 +14,9 @@ import {
   sanitizePresetMetaLightHtml,
   type TheaterPresetMetaNote,
   type TheaterStatusBlock,
+  type TheaterWorldbookGlossTerm,
 } from "../theaterRichText";
+import type { TheaterTypographyConfig } from "../theaterTypography";
 import { TheaterInlineIllustrationCard } from "./TheaterInlineIllustrationCard";
 import {
   resolveIllustrationLayout,
@@ -22,7 +24,11 @@ import {
   type TheaterIllustrationLayoutMode,
   type TheaterIllustrationLayoutOverride,
 } from "./illustratedNovelStyle";
-import { TheaterStatusCard } from "./theaterRenderPrimitives";
+import {
+  TheaterInkBleedText,
+  TheaterStaticRichText,
+  TheaterStatusCard,
+} from "./theaterRenderPrimitives";
 
 // ── 1. TheaterEmptyOpeningGuard ─────────────────────────────────────────────────────────────
 
@@ -583,17 +589,445 @@ export const TheaterParagraphInlineMedia: React.FC<TheaterParagraphInlineMediaPr
   return <>{items}</>;
 };
 
+export function hasLeadingFloatIllustration(
+  illustrations: TheaterInlineIllustration[] | null | undefined,
+  layoutMode: TheaterIllustrationLayoutMode = "illustrated_novel",
+  layoutOverrides?: Record<string, TheaterIllustrationLayoutOverride>,
+  figureIndexById?: ReadonlyMap<string, number>,
+): boolean {
+  if (layoutMode !== "illustrated_novel" || !illustrations || illustrations.length === 0) {
+    return false;
+  }
+  return illustrations.some((ill, iIdx) => {
+    const figIdx = figureIndexById?.get(ill.id) ?? iIdx;
+    const resolved = resolveIllustrationLayout(
+      ill,
+      figIdx,
+      layoutMode,
+      layoutOverrides?.[ill.id],
+    );
+    return resolved === "float-left" || resolved === "float-right";
+  });
+}
+
+const ELAINA_INLINE_SPECIAL_RE =
+  /<span data-elaina-spoiler="1">([\s\S]*?)<\/span>|<ruby\b[^>]*>([\s\S]*?)<\/ruby\s*>/gi;
+
+interface ParsedRubySegment {
+  base: string;
+  rt: string;
+}
+
+function parseRubyInnerSegments(rawInner: string): ParsedRubySegment[] {
+  const withoutRp = rawInner.replace(/<rp\b[^>]*>[\s\S]*?<\/rp\s*>/gi, "");
+  const stripInlineTags = (s: string) => s.replace(/<\/?[a-zA-Z][^>]*>/g, "");
+  const rtRe = /<rt\b[^>]*>([\s\S]*?)<\/rt\s*>/gi;
+  const pairs: ParsedRubySegment[] = [];
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = rtRe.exec(withoutRp)) !== null) {
+    const base = stripInlineTags(withoutRp.slice(cursor, m.index));
+    const rt = stripInlineTags(m[1] ?? "").trim();
+    if (base || rt) {
+      pairs.push({ base, rt });
+    }
+    cursor = m.index + m[0].length;
+  }
+  const tail = stripInlineTags(withoutRp.slice(cursor));
+  if (tail) {
+    pairs.push({ base: tail, rt: "" });
+  }
+  return pairs;
+}
+
+const TheaterInlineRuby: React.FC<{
+  rawInner: string;
+  isDarkSurface: boolean;
+}> = ({ rawInner, isDarkSurface }) => {
+  const segments = useMemo(() => parseRubyInnerSegments(rawInner), [rawInner]);
+  if (segments.length === 0) return null;
+  return (
+    <ruby className="mx-[0.5px]">
+      {segments.map((seg, idx) => (
+        <React.Fragment key={idx}>
+          {seg.base}
+          {seg.rt ? (
+            <>
+              <rp>(</rp>
+              <rt
+                className={`text-[0.64em] leading-none font-normal select-none ${
+                  isDarkSurface ? "text-[#C7BEB0]" : "text-[#7A664F]"
+                }`}
+              >
+                {seg.rt}
+              </rt>
+              <rp>)</rp>
+            </>
+          ) : null}
+        </React.Fragment>
+      ))}
+    </ruby>
+  );
+};
+
+const TheaterInlineSpoiler: React.FC<{
+  text: string;
+  isDarkSurface: boolean;
+}> = ({ text, isDarkSurface }) => {
+  const [revealed, setRevealed] = useState(false);
+  const toggle = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+    theaterFoley.playClick("soft");
+    setRevealed((v) => !v);
+  };
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-expanded={revealed}
+      title={revealed ? "点击重新遮盖人物心声" : "点击查看隐藏的人物心声"}
+      onClick={toggle}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggle(e);
+        }
+      }}
+      className={`mx-0.5 inline rounded-[4px] px-1.5 py-[1px] transition-colors cursor-pointer ${
+        revealed
+          ? isDarkSurface
+            ? "bg-white/10 text-[#E5DFD3] italic select-text"
+            : "bg-[#EFE4CF]/85 text-[#5E4835] italic select-text"
+          : isDarkSurface
+            ? "border border-white/15 bg-[#3A4150]/85 text-transparent select-none hover:bg-[#495264]"
+            : "border border-[#BFA374]/55 bg-[#6E5B47]/28 text-transparent select-none hover:bg-[#6E5B47]/38"
+      }`}
+    >
+      {text}
+    </span>
+  );
+};
+
+const RevealDoneNotifier: React.FC<{
+  onDoneChange?: (done: boolean) => void;
+}> = ({ onDoneChange }) => {
+  useEffect(() => {
+    onDoneChange?.(true);
+  }, [onDoneChange]);
+  return null;
+};
+
+export interface TheaterParagraphRichContentProps {
+  text: string;
+  beatKey?: string;
+  useInkBleed?: boolean;
+  isStreaming?: boolean;
+  revealNonce?: number;
+  onDoneChange?: (done: boolean) => void;
+  typography: TheaterTypographyConfig;
+  worldbookTerms?: TheaterWorldbookGlossTerm[];
+  calmGlossMode?: boolean;
+  isDarkSurface: boolean;
+}
+
+/**
+ * Shared rich-text paragraph body renderer supporting inline concealed spoilers
+ * (`<span data-elaina-spoiler="1">`), Ruby furigana (`<ruby><rt>`), worldbook glosses,
+ * and optional incremental ink-bleed reveal across both Grimoire and TavernCompat.
+ */
+export const TheaterParagraphRichContent: React.FC<TheaterParagraphRichContentProps> = ({
+  text,
+  beatKey = "para",
+  useInkBleed = false,
+  isStreaming = false,
+  revealNonce = 0,
+  onDoneChange,
+  typography,
+  worldbookTerms,
+  calmGlossMode = false,
+  isDarkSurface,
+}) => {
+  const hasSpecialInline =
+    text.includes('data-elaina-spoiler="1"') || /<ruby\b/i.test(text);
+  if (!hasSpecialInline) {
+    return useInkBleed && onDoneChange ? (
+      <TheaterInkBleedText
+        text={text}
+        beatKey={beatKey}
+        isStreaming={isStreaming}
+        revealNonce={revealNonce}
+        onDoneChange={onDoneChange}
+        typography={typography}
+        worldbookTerms={worldbookTerms}
+        calmGlossMode={calmGlossMode}
+        isDarkSurface={isDarkSurface}
+      />
+    ) : (
+      <TheaterStaticRichText
+        text={text}
+        typography={typography}
+        worldbookTerms={worldbookTerms}
+        calmGlossMode={calmGlossMode}
+        isDarkSurface={isDarkSurface}
+      />
+    );
+  }
+
+  const parts: Array<{ kind: "text" | "spoiler" | "ruby"; value: string }> = [];
+  ELAINA_INLINE_SPECIAL_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = ELAINA_INLINE_SPECIAL_RE.exec(text)) !== null) {
+    if (m.index > lastIdx) {
+      parts.push({ kind: "text", value: text.slice(lastIdx, m.index) });
+    }
+    if (m[1] !== undefined) {
+      const inner = m[1].trim();
+      if (inner) {
+        parts.push({ kind: "spoiler", value: inner });
+      }
+    } else if (m[2] !== undefined) {
+      if (m[2].trim()) {
+        parts.push({ kind: "ruby", value: m[2] });
+      }
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < text.length) {
+    parts.push({ kind: "text", value: text.slice(lastIdx) });
+  }
+
+  let lastTextPartIdx = -1;
+  if (useInkBleed) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (parts[i].kind === "text" && parts[i].value.length > 0) {
+        lastTextPartIdx = i;
+        break;
+      }
+    }
+  }
+
+  return (
+    <>
+      {useInkBleed && lastTextPartIdx === -1 && (
+        <RevealDoneNotifier onDoneChange={onDoneChange} />
+      )}
+      {parts.map((part, pIdx) => {
+        if (part.kind === "spoiler") {
+          return (
+            <TheaterInlineSpoiler
+              key={`${beatKey}-sp-${pIdx}`}
+              text={part.value}
+              isDarkSurface={isDarkSurface}
+            />
+          );
+        }
+        if (part.kind === "ruby") {
+          return (
+            <TheaterInlineRuby
+              key={`${beatKey}-rb-${pIdx}`}
+              rawInner={part.value}
+              isDarkSurface={isDarkSurface}
+            />
+          );
+        }
+        if (useInkBleed && onDoneChange && pIdx === lastTextPartIdx) {
+          return (
+            <TheaterInkBleedText
+              key={`${beatKey}-tx-${pIdx}`}
+              text={part.value}
+              beatKey={`${beatKey}:p${pIdx}`}
+              isStreaming={isStreaming}
+              revealNonce={revealNonce}
+              onDoneChange={onDoneChange}
+              typography={typography}
+              worldbookTerms={worldbookTerms}
+              calmGlossMode={calmGlossMode}
+              isDarkSurface={isDarkSurface}
+            />
+          );
+        }
+        return (
+          <TheaterStaticRichText
+            key={`${beatKey}-tx-${pIdx}`}
+            text={part.value}
+            typography={typography}
+            worldbookTerms={worldbookTerms}
+            calmGlossMode={calmGlossMode}
+            isDarkSurface={isDarkSurface}
+          />
+        );
+      })}
+    </>
+  );
+};
+
+export interface TheaterNativeOptionsCardProps {
+  turnId: string;
+  options: string[];
+  isViewingHistory?: boolean;
+  isModernSurface?: boolean;
+  isDarkSurface: boolean;
+  onSelectOption?: (optionText: string) => void;
+  onSendOption?: (optionText: string) => void;
+  dataTestId?: string;
+  className?: string;
+}
+
+/**
+ * Shared clickable choice list for native preset options (`<options>` / `<ta_choices>` /
+ * `<action_options>` / `<small>`), used directly in Grimoire and as fallback in TavernCompat
+ * when no card HTML widget captured options.
+ */
+export const TheaterNativeOptionsCard: React.FC<TheaterNativeOptionsCardProps> = ({
+  turnId,
+  options,
+  isViewingHistory = false,
+  isModernSurface = false,
+  isDarkSurface,
+  onSelectOption,
+  onSendOption,
+  dataTestId = "grimoire-native-options",
+  className = "",
+}) => {
+  if (!options || options.length === 0) return null;
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      data-testid={dataTestId}
+      className={`mt-4 rounded-[10px] border px-3 py-2.5 ${
+        isDarkSurface
+          ? "border-white/14 bg-[#1B1E25]/90 text-[#D8CFC2] shadow-[0_2px_10px_rgba(0,0,0,0.28)]"
+          : isModernSurface
+            ? "border-[var(--card-border,rgba(148,163,184,0.32))] bg-[var(--card-tint,rgba(248,250,252,0.9))] text-[#2F3542] shadow-[0_2px_8px_rgba(15,23,42,0.05)]"
+            : "border-[#C9B186]/65 bg-[#FAF4E7]/90 text-[#4B3A2A] shadow-[inset_0_1px_0_rgba(255,253,246,0.75),0_2px_8px_rgba(72,54,34,0.05)]"
+      } ${className}`}
+    >
+      <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
+        <span
+          style={{ fontFamily: "var(--font-display)" }}
+          className={`inline-flex items-center gap-1.5 font-semibold tracking-[0.06em] ${
+            isDarkSurface
+              ? "text-[#E5D0A8]"
+              : isModernSurface
+                ? "text-[var(--card-accent-ink,#374151)]"
+                : "text-[#6B4E2B]"
+          }`}
+        >
+          <span aria-hidden="true" className="text-[10px]">
+            ✦
+          </span>
+          <span>本幕选项</span>
+        </span>
+        <span
+          className={`text-[10px] ${
+            isDarkSurface ? "text-[#9CA3AF]" : isModernSurface ? "text-[#6B7280]" : "text-[#8A7456]"
+          }`}
+        >
+          {isViewingHistory
+            ? onSelectOption
+              ? "历史选项 · 点选填入输入框"
+              : "历史选项"
+            : onSelectOption
+              ? "点选填入微调 · 右侧可直发"
+              : "参考分支"}
+        </span>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {options.map((opt, optIdx) => (
+          <div key={`native-opt-${turnId}-${optIdx}`} className="flex items-stretch gap-1.5">
+            {onSelectOption ? (
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  onSelectOption(opt);
+                }}
+                title="点击填入输入框微调后再发送"
+                className={`flex min-w-0 flex-1 items-start gap-2 rounded-[7px] border px-2.5 py-1.5 text-left font-serif text-[12.5px] leading-snug transition-colors cursor-pointer ${
+                  isDarkSurface
+                    ? "border-white/12 bg-white/[0.04] text-[#E5E7EB] hover:border-[#D8B986]/55 hover:bg-white/[0.09]"
+                    : isModernSurface
+                      ? "border-[var(--card-border,rgba(148,163,184,0.3))] bg-white/90 text-[#1F2328] hover:border-[var(--card-accent,#4B5563)] hover:bg-white"
+                      : "border-[#D8C39C]/75 bg-[#FFFDF8]/82 text-[#3B2C1F] hover:border-[#9E3B49]/55 hover:bg-[#F7ECD7]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`mt-[3px] shrink-0 text-[9px] ${
+                    isDarkSurface
+                      ? "text-[#D8B986]"
+                      : isModernSurface
+                        ? "text-[var(--card-accent,#6B7280)]"
+                        : "text-[#A78246]"
+                  }`}
+                >
+                  ◆
+                </span>
+                <span className="min-w-0 break-words">{opt}</span>
+              </button>
+            ) : (
+              <div
+                className={`flex min-w-0 flex-1 items-start gap-2 rounded-[7px] border px-2.5 py-1.5 text-left font-serif text-[12.5px] leading-snug select-text ${
+                  isDarkSurface
+                    ? "border-white/10 bg-white/[0.03] text-[#D1D5DB]"
+                    : isModernSurface
+                      ? "border-[var(--card-border,rgba(148,163,184,0.26))] bg-white/75 text-[#374151]"
+                      : "border-[#D8C39C]/60 bg-[#FFFDF8]/65 text-[#4E3E2F]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`mt-[3px] shrink-0 text-[9px] ${
+                    isDarkSurface ? "text-[#D8B986]" : "text-[#A78246]"
+                  }`}
+                >
+                  ◆
+                </span>
+                <span className="min-w-0 break-words">{opt}</span>
+              </div>
+            )}
+            {!isViewingHistory && onSendOption && (
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("brass");
+                  onSendOption(opt);
+                }}
+                title="不经修改直接作为本轮行动发送"
+                className={`shrink-0 rounded-[7px] border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  isDarkSurface
+                    ? "border-rose-400/35 bg-rose-500/12 text-rose-200 hover:bg-rose-500/25"
+                    : isModernSurface
+                      ? "border-[var(--card-border,rgba(148,163,184,0.34))] bg-[var(--card-tint,rgba(107,114,128,0.08))] text-[var(--card-accent-ink,#374151)] hover:bg-[var(--card-accent,#374151)] hover:text-white"
+                      : "border-[#9E3B49]/40 bg-[#F8E9E4]/90 text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE]"
+                }`}
+              >
+                直发
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 export interface TheaterReaderParagraphShellProps {
   paragraphIndex: number;
-  isActiveReaderParagraph: boolean;
-  readerPlaying: boolean;
-  hasReadableText: boolean;
+  isActiveReaderParagraph?: boolean;
+  readerPlaying?: boolean;
+  hasReadableText?: boolean;
   onStartReadFromParagraph?: (paragraphIndex: number) => void;
   paragraphClassName: string;
   children: React.ReactNode;
   illustrations?: TheaterInlineIllustration[] | null;
   isModernSurface: boolean;
   isDarkSurface: boolean;
+  layoutMode?: TheaterIllustrationLayoutMode;
+  frameStyle?: TheaterConcreteIllustrationFrameStyle;
+  layoutOverrides?: Record<string, TheaterIllustrationLayoutOverride>;
+  figureIndexById?: ReadonlyMap<string, number>;
   inlineCgBusyId?: string | null;
   onOpenCgOverlay?: (path: string) => void;
   onRenderInlineIllustration?: (illustrationId: string, force?: boolean) => void;
@@ -601,26 +1035,44 @@ export interface TheaterReaderParagraphShellProps {
 }
 
 /**
- * Shared paragraph wrapper providing `data-reader-para`, hover TTS play trigger, active reader
- * highlight, and trailing matched inline CG illustrations.
+ * Canonical shared paragraph wrapper providing leading floated illustrations, `data-reader-para`,
+ * hover TTS play trigger, active reader highlight, and trailing banner/spread inline CG illustrations.
  */
 export const TheaterReaderParagraphShell: React.FC<TheaterReaderParagraphShellProps> = ({
   paragraphIndex,
-  isActiveReaderParagraph,
-  readerPlaying,
-  hasReadableText,
+  isActiveReaderParagraph = false,
+  readerPlaying = false,
+  hasReadableText = true,
   onStartReadFromParagraph,
   paragraphClassName,
   children,
   illustrations,
   isModernSurface,
   isDarkSurface,
+  layoutMode = "illustrated_novel",
+  frameStyle = "parchment",
+  layoutOverrides,
+  figureIndexById,
   inlineCgBusyId = null,
   onOpenCgOverlay,
   onRenderInlineIllustration,
   onDeleteInlineIllustration,
 }) => (
   <>
+    <TheaterParagraphInlineMedia
+      illustrations={illustrations}
+      isModernSurface={isModernSurface}
+      isDarkSurface={isDarkSurface}
+      layoutMode={layoutMode}
+      frameStyle={frameStyle}
+      layoutOverrides={layoutOverrides}
+      figureIndexById={figureIndexById}
+      filterMode="floats"
+      busyId={inlineCgBusyId}
+      onOpenOverlay={onOpenCgOverlay}
+      onRender={onRenderInlineIllustration}
+      onDelete={onDeleteInlineIllustration}
+    />
     <div
       data-reader-para={paragraphIndex}
       className={`group/para theater-reader-para ${
@@ -655,6 +1107,11 @@ export const TheaterReaderParagraphShell: React.FC<TheaterReaderParagraphShellPr
       illustrations={illustrations}
       isModernSurface={isModernSurface}
       isDarkSurface={isDarkSurface}
+      layoutMode={layoutMode}
+      frameStyle={frameStyle}
+      layoutOverrides={layoutOverrides}
+      figureIndexById={figureIndexById}
+      filterMode="blocks"
       busyId={inlineCgBusyId}
       onOpenOverlay={onOpenCgOverlay}
       onRender={onRenderInlineIllustration}

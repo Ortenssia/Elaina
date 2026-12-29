@@ -8,9 +8,9 @@ import { theaterFoley } from "./theaterFoley";
  * unhinted variable glyphs or UA default button fonts.
  */
 const THEATER_UI_SANS_FONT =
-  '"Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, -apple-system, sans-serif';
+  'var(--th-font-sans, "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, -apple-system, sans-serif)';
 const THEATER_UI_MONO_FONT =
-  'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "Segoe UI", "Microsoft YaHei UI", monospace';
+  'var(--th-font-mono, ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "Segoe UI", "Microsoft YaHei UI", monospace)';
 
 export interface TheaterSelectionAnchor {
   text: string;
@@ -71,7 +71,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
   if (!anchor) return null;
 
   const btnCls =
-    "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium leading-snug antialiased text-[#3A2B1D] transition-colors hover:bg-[#EFE2C8] hover:text-[#7A2A34] cursor-pointer whitespace-nowrap";
+    "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium leading-snug antialiased text-[var(--th-ink-primary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-accent)] cursor-pointer whitespace-nowrap";
 
   return (
     <div
@@ -90,8 +90,9 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
         top: pos ? `${pos.top}px` : `${Math.max(54, anchor.y - 42)}px`,
         opacity: pos ? 1 : 0,
         fontFamily: THEATER_UI_SANS_FONT,
+        boxShadow: "var(--th-shadow-popover)",
       }}
-      className="theater-subpanel z-[70] inline-flex items-center gap-0.5 rounded-full border border-[#C5A265]/80 bg-[#FBF6EA]/98 px-1.5 py-0.5 font-sans antialiased shadow-[0_10px_28px_rgba(46,32,16,0.22),inset_0_1px_0_rgba(255,253,247,0.9)] backdrop-blur-sm select-none"
+      className="theater-subpanel z-[var(--th-z-popover,60)] inline-flex items-center gap-0.5 rounded-full border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] px-1.5 py-0.5 font-sans antialiased backdrop-blur-sm select-none"
     >
       <button
         type="button"
@@ -105,7 +106,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       >
         <span>复制</span>
       </button>
-      <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
+      <span className="h-3 w-px bg-[var(--th-border)]" aria-hidden="true" />
       <button
         type="button"
         style={{ fontFamily: THEATER_UI_SANS_FONT }}
@@ -130,7 +131,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       >
         <span>局部改写</span>
       </button>
-      <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
+      <span className="h-3 w-px bg-[var(--th-border)]" aria-hidden="true" />
       <button
         type="button"
         style={{ fontFamily: THEATER_UI_SANS_FONT }}
@@ -157,11 +158,11 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       </button>
       {onSpeakSnippet && (
         <>
-          <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
+          <span className="h-3 w-px bg-[var(--th-border)]" aria-hidden="true" />
           <button
             type="button"
             style={{ fontFamily: THEATER_UI_SANS_FONT }}
-            className={`${btnCls} ${speaking ? "!text-[#8E3535]" : ""}`}
+            className={`${btnCls} ${speaking ? "!text-[var(--th-danger)]" : ""}`}
             onClick={() => {
               theaterFoley.playClick("soft");
               onSpeakSnippet(anchor.text);
@@ -244,7 +245,7 @@ export const TheaterContextMenu: React.FC<{
     <>
       <div
         aria-hidden="true"
-        className="fixed inset-0 z-[99] bg-transparent"
+        className="fixed inset-0 z-[var(--th-z-contextmenu,100)] bg-transparent"
         onPointerDown={(e) => {
           e.stopPropagation();
           onClose();
@@ -268,13 +269,14 @@ export const TheaterContextMenu: React.FC<{
           top: pos ? `${pos.top}px` : `${menu.y}px`,
           opacity: pos ? 1 : 0,
           fontFamily: THEATER_UI_SANS_FONT,
+          boxShadow: "var(--th-shadow-popover)",
         }}
-        className="theater-subpanel z-[100] min-w-[224px] max-w-[280px] rounded-[11px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 p-1.5 font-sans antialiased shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
+        className="theater-subpanel z-[var(--th-z-contextmenu,100)] min-w-[224px] max-w-[280px] rounded-[11px] border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] p-1.5 font-sans antialiased backdrop-blur-sm select-none"
       >
       {menu.title && (
         <div
           style={{ fontFamily: THEATER_UI_SANS_FONT }}
-          className="mx-1 mb-1 border-b border-[#E5D6B8]/80 px-1.5 pt-0.5 pb-1.5 text-[11.5px] font-medium leading-snug tracking-[0.02em] text-[#8A7354] truncate antialiased [[data-stage-theme='nocturne']_&]:border-white/10"
+          className="mx-1 mb-1 border-b border-[var(--th-border)] px-1.5 pt-0.5 pb-1.5 text-[11.5px] font-medium leading-snug tracking-[0.02em] text-[var(--th-ink-muted)] truncate antialiased"
         >
           {menu.title}
         </div>
@@ -283,7 +285,7 @@ export const TheaterContextMenu: React.FC<{
         <React.Fragment key={item.id}>
           {item.dividerBefore && (
             <div
-              className="mx-1.5 my-1 border-t border-[#E6D8BC]/80 [[data-stage-theme='nocturne']_&]:border-white/10"
+              className="mx-1.5 my-1 border-t border-[var(--th-border)]"
               role="separator"
             />
           )}
@@ -300,17 +302,17 @@ export const TheaterContextMenu: React.FC<{
             }}
             className={`flex w-full items-center justify-between gap-4 rounded-[7px] px-2.5 py-[6px] text-left text-[13px] font-normal leading-snug antialiased transition-colors ${
               item.disabled
-                ? "opacity-40 cursor-not-allowed text-[#7C6A54]"
+                ? "opacity-40 cursor-not-allowed text-[var(--th-ink-muted)]"
                 : item.accent
-                  ? "text-[#A83240] hover:bg-[#A83240]/[0.09] [[data-adaptive-dark='1']_&]:text-[#F28B96] [[data-adaptive-dark='1']_&]:hover:bg-[#F28B96]/[0.14] [[data-stage-theme='nocturne']_&]:text-[#F28B96] [[data-stage-theme='nocturne']_&]:hover:bg-[#F28B96]/[0.14] cursor-pointer"
-                  : "text-[#2C2218] hover:bg-[#F3E9D8] cursor-pointer"
+                  ? "text-[var(--th-danger)] hover:bg-[var(--th-danger-soft)] cursor-pointer"
+                  : "text-[var(--th-ink-primary)] hover:bg-[var(--th-bg-hover)] cursor-pointer"
             }`}
           >
             <span className="truncate">{item.label}</span>
             {item.shortcut && (
               <kbd
                 style={{ fontFamily: THEATER_UI_MONO_FONT }}
-                className="shrink-0 rounded-[4px] border border-[#D9C7A5]/65 bg-[#F3E9D6]/65 px-1.5 py-[1px] text-[11px] font-normal leading-tight tabular-nums text-[#8A7557] [[data-stage-theme='nocturne']_&]:border-white/10"
+                className="shrink-0 rounded-[4px] border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-1.5 py-[1px] text-[11px] font-normal leading-tight tabular-nums text-[var(--th-ink-muted)]"
               >
                 {item.shortcut}
               </kbd>
@@ -508,7 +510,7 @@ export const TheaterShortcutsHelpModal: React.FC<{
         theaterFoley.playClick("soft");
         onClose();
       }}
-      className="absolute inset-0 z-50 flex items-center justify-center bg-[#231B16]/48 p-4 select-none"
+      className="absolute inset-0 z-[var(--th-z-modal,80)] flex items-center justify-center bg-[var(--th-bg-overlay)] p-4 select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -655,7 +657,7 @@ export const TheaterChapterJumpModal: React.FC<TheaterChapterJumpModalProps> = (
         theaterFoley.playClick("soft");
         onClose();
       }}
-      className="absolute inset-0 z-50 flex items-center justify-center bg-[#231B16]/44 p-4 select-none"
+      className="absolute inset-0 z-[var(--th-z-modal,80)] flex items-center justify-center bg-[var(--th-bg-overlay)] p-4 select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -869,17 +871,17 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
           onCancel();
         }
       }}
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-[#231B16]/48 p-4 select-none"
+      className="fixed inset-0 z-[var(--th-z-modal,80)] flex items-center justify-center bg-[var(--th-bg-overlay)] p-4 select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        style={{ fontFamily: THEATER_UI_SANS_FONT }}
-        className="grimoire-floating-card theater-subpanel w-full max-w-[440px] overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7] font-sans antialiased"
+        style={{ fontFamily: THEATER_UI_SANS_FONT, boxShadow: "var(--th-shadow-popover)" }}
+        className="grimoire-floating-card theater-subpanel w-full max-w-[440px] overflow-hidden rounded-[14px] border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] text-[var(--th-ink-primary)] font-sans antialiased"
       >
-        <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
+        <div className="flex items-center justify-between border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-2.5">
           <span
             style={{ fontFamily: "var(--font-display)" }}
-            className="text-[14px] font-semibold text-[#7A2A34]"
+            className="text-[14px] font-semibold text-[var(--th-danger)]"
           >
             ✦ 删除第 {target.pageNumber} 幕
             {target.siblingCount > 1 ? "（当前版草稿）" : ""}
@@ -888,7 +890,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="text-[11.5px] text-[#7A6347] hover:text-[#2F2318] cursor-pointer"
+            className="text-[11.5px] text-[var(--th-ink-muted)] hover:text-[var(--th-ink-primary)] cursor-pointer"
           >
             ✕
           </button>
@@ -896,19 +898,19 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
 
         <div
           style={{ fontFamily: THEATER_UI_SANS_FONT }}
-          className="space-y-3 p-4 text-[12.5px] text-[#453526]"
+          className="space-y-3 p-4 text-[12.5px] text-[var(--th-ink-primary)]"
         >
-          <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8] px-3 py-2 font-serif text-[12px] text-[#5B4938] line-clamp-3">
+          <div className="rounded-[8px] border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3 py-2 font-serif text-[12px] text-[var(--th-ink-secondary)] line-clamp-3">
             {target.preview}
           </div>
 
           {hasDescendants ? (
-            <p className="leading-relaxed text-[#6B563E]">
+            <p className="leading-relaxed text-[var(--th-ink-secondary)]">
               第 {target.pageNumber} 幕之后还有 <strong>{target.descendantCount}</strong> 个后续章节/分支节点。
               请选择删除方式：
             </p>
           ) : (
-            <p className="leading-relaxed text-[#6B563E]">
+            <p className="leading-relaxed text-[var(--th-ink-secondary)]">
               确认移除此章节？
               {target.siblingCount > 1
                 ? " 删除后将自动切换至同层其他草稿。"
@@ -926,7 +928,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
                     theaterFoley.playClick("brass");
                     onConfirm(target.nodeId, "single");
                   }}
-                  className="w-full rounded-[8px] border border-[#9E3B49] bg-[#9E3B49] px-3 py-2 text-[12px] font-medium text-[#FDF8EE] transition hover:bg-[#872E3B] disabled:opacity-50 cursor-pointer"
+                  className="w-full rounded-[8px] border border-[var(--th-accent)] bg-[var(--th-accent)] px-3 py-2 text-[12px] font-medium text-[var(--th-accent-ink)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
                   {busy
                     ? "处理中…"
@@ -939,7 +941,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
                     theaterFoley.playClick("soft");
                     onConfirm(target.nodeId, "prune");
                   }}
-                  className="w-full rounded-[8px] border border-[#C98888] bg-[#FAF0EE] px-3 py-2 text-[12px] font-medium text-[#8B2B39] transition hover:bg-[#F5E0DC] disabled:opacity-50 cursor-pointer"
+                  className="w-full rounded-[8px] border border-[var(--th-danger)]/55 bg-[var(--th-danger-soft)] px-3 py-2 text-[12px] font-medium text-[var(--th-danger)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
                   删第 {target.pageNumber} 幕及之后全部（共 {target.descendantCount + 1} 个节点）
                 </button>
@@ -952,7 +954,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
                   theaterFoley.playClick("brass");
                   onConfirm(target.nodeId, "prune");
                 }}
-                className="w-full rounded-[8px] border border-[#9E3B49] bg-[#9E3B49] px-3 py-2 text-[12px] font-medium text-[#FDF8EE] transition hover:bg-[#872E3B] disabled:opacity-50 cursor-pointer"
+                className="w-full rounded-[8px] border border-[var(--th-accent)] bg-[var(--th-accent)] px-3 py-2 text-[12px] font-medium text-[var(--th-accent-ink)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {busy ? "删除中…" : `确认删除第 ${target.pageNumber} 幕`}
               </button>
@@ -961,7 +963,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
               type="button"
               disabled={busy}
               onClick={onCancel}
-              className="w-full rounded-[8px] border border-[#D4C09B] bg-[#FFFDF8] px-3 py-1.5 text-[12px] text-[#5B4735] transition hover:bg-[#F3E8D3] cursor-pointer"
+              className="w-full rounded-[8px] border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3 py-1.5 text-[12px] text-[var(--th-ink-secondary)] transition hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
             >
               取消
             </button>

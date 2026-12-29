@@ -1,0 +1,71 @@
+# Theater Dual-Track Infrastructure Convergence Plan (Phases 1–3)
+
+**Status**: Phases 1–3 Completed & Verified (2026-12-29); Debug & user-authorized Release deployed to `Startup/`.
+**Aligned With**: [THEATER_ARCHITECTURE.md](../reference/THEATER_ARCHITECTURE.md), [THEATER_AUDIT_REMEDIATION_PLAN.md](./THEATER_AUDIT_REMEDIATION_PLAN.md), and [ENGINEERING_GUIDE.md](../ENGINEERING_GUIDE.md).
+
+## Goal & Architectural Boundary
+
+Converge the shared frontend infrastructure beneath TavernCompat (`tavern_compat`) and Grimoire (`grimoire`) into one semantic CSS token layer, one in-stage portal root and z-index ladder, one set of chrome primitives (`TheaterActionPill`, `TheaterPopoverSurface`), and one Markdown/paragraph/selection rendering core — while strictly preserving the deliberate widget-execution boundary (TavernCompat isolated `elaina-sandbox` iframe vs Grimoire zero-iframe rendering) and keeping parchment's tactile flourishes strictly as additive `[data-stage-theme="parchment"]` styling.
+
+## Scope (Phases 1 + 2 + 3 Delivered Together)
+
+1. **Phase 1 — Shared Foundation (`theaterTokens.css`, `theaterPortal.ts`, `sharedMarkdownCss.ts`, `theaterMarkdownCore.ts`, `TheaterActionPill.tsx`, `TheaterPopoverSurface.tsx`)**:
+   - Define 25+ semantic `--th-*` surface, ink, border, accent, radius, and shadow tokens across `parchment`, `nocturne`, `vellum`, and `adaptive` (light + dark) themes.
+   - Enforce a single z-index ladder (`dock 35 < drawer 45 < popover 60 < modal 80 < gloss 85 < lightbox 95 < contextmenu 100 < toast 105 < confirm 120`) and mount an in-stage `[data-theater-portal-root]` helper (`theaterPortal.ts`) so portaled modals, popovers, glosses, and script viewports inherit theme tokens automatically.
+   - Extract unified Markdown bold/heading/Shadow-DOM-selection leaf helpers (`theaterMarkdownCore.ts`), one shared `.elaina-md-*` stylesheet builder (`sharedMarkdownCss.ts`), and unified chrome primitives (`TheaterActionPill.tsx`, `TheaterPopoverSurface.tsx`).
+2. **Phase 2 — Chrome, Popovers, Portal & Contrast Convergence**:
+   - Collapse all 8 duplicate button forks and 6 popovers in `TheaterComposerToolbar.tsx`; unify `TheaterTopBar.tsx` (3 popovers) and `TheaterQuillComposer.tsx` CTAs and collapsed bar (eliminating viewport clipping and overlap in narrow layouts).
+   - Fix `TheaterReaderBar.tsx` (`grimoire + nocturne` dark-mode contrast bug), `TheaterChapterBar.tsx` (`CAPUT` leak and z-index collision), `TheaterLeftFolio.tsx` (Modern Light/Dark tokens), and `TheaterWindow.tsx` (portal root mount, drag-drop/missing-card banners, toast z-index).
+   - Route all 7 portaled overlays onto the shared portal root and `--th-*` tokens: `TheaterSessionScriptHost.tsx`, `TheaterCardBioModal.tsx`, `TheaterStyledRun.tsx`, `TheaterCollapsibleSheet.tsx`, `TheaterConfirmDialogHost.tsx`, and `TheaterInteractionOverlays.tsx`.
+3. **Phase 3 — Stage Rendering & CSS Convergence**:
+   - Deduplicate `theaterRichText.ts` and `theaterDisplayRegex.ts` via `theaterMarkdownCore.ts`, fixing `### **heading**` double-wrap and full `#..######` heading parity.
+   - Unify `TheaterLightShadowWidget.tsx` image-error fallback styling and `.elaina-md-*` rules via `sharedMarkdownCss.ts`.
+   - Adopt an upgraded `TheaterReaderParagraphShell` across `GrimoirePageRenderer.tsx`, `TavernCompatRenderer.tsx` (preserving spoiler/ruby and native `<options>` fallback), and `TheaterCanvasStreamView.tsx` (restoring inline CGs and TTS `data-reader-para` hooks).
+   - Wire Shadow-DOM-aware text selection into Theater context menus and slim `TheaterFolio.css` onto `--th-*` tokens without regressing Codex or Card Workshop subpanels.
+
+## Affected Surfaces
+
+- **New foundation modules**: `elaina-rs/Web/src/UI/Theater/{theaterTokens.css,theaterPortal.ts,sharedMarkdownCss.ts,theaterMarkdownCore.ts,TheaterActionPill.tsx,TheaterPopoverSurface.tsx}`.
+- **Chrome, overlays & shell**: `elaina-rs/Web/src/UI/Theater/{TheaterWindow.tsx,TheaterFolio.css,TheaterComposerToolbar.tsx,TheaterTopBar.tsx,TheaterQuillComposer.tsx,TheaterReaderBar.tsx,TheaterChapterBar.tsx,TheaterLeftFolio.tsx,TheaterSessionScriptHost.tsx,TheaterStyledRun.tsx,TheaterInteractionOverlays.tsx}`, `elaina-rs/Web/src/UI/Theater/overlays/{TheaterCardBioModal.tsx,TheaterCollapsibleSheet.tsx,TheaterConfirmDialogHost.tsx}`.
+- **Stage renderers & Markdown**: `elaina-rs/Web/src/UI/Theater/{theaterRichText.ts,renderers/{theaterDisplayRegex.ts,TheaterLightShadowWidget.tsx,GrimoirePageRenderer.tsx,TavernCompatRenderer.tsx,TheaterCanvasStreamView.tsx,theaterRenderPrimitives.tsx}}`.
+- **Verification & docs**: `elaina-rs/Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`, `elaina-rs/Docs/{STATUS.md,programs/{THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md,THEATER_AUDIT_REMEDIATION_PLAN.md}}`.
+
+## Path/OS Compatibility Check
+
+- Pure React, TypeScript, CSS custom properties, and standard DOM/Shadow-DOM APIs (`createPortal`, `getSelection` / `shadowRoot.getSelection`); zero OS-specific code, zero backend schema changes, and zero hard-coded paths; responsive across Windows, Linux, macOS, and Android WebViews.
+
+## Implementation Steps
+
+1. **Wave 1 (Foundation)**: Author `theaterTokens.css`, `theaterPortal.ts`, `sharedMarkdownCss.ts`, `theaterMarkdownCore.ts`, `TheaterActionPill.tsx`, and `TheaterPopoverSurface.tsx`.
+2. **Wave 2 (Chrome & Portal Migration)**: Mount `[data-theater-portal-root]` in `TheaterWindow.tsx` and migrate toolbar, top bar, composer, reader/chapter bars, left folio, and all 7 portaled overlays onto `--th-*` tokens and unified primitives.
+3. **Wave 3 (Renderers, CSS Slimming & Verification)**: Wire `theaterMarkdownCore.ts`, `sharedMarkdownCss.ts`, upgraded `TheaterReaderParagraphShell`, and Shadow-DOM-aware selection across renderers/context menus; slim `TheaterFolio.css` onto `--th-*`; run full Web, Playwright, and Debug build/deploy gates.
+
+## Verification
+
+- `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs`, `check:core-boundaries`, `check:protocol`, `check:theater-unit`, `vite build`)
+- `npm --prefix elaina-rs/Web run check:theater-worldinfo`
+- `npm --prefix elaina-rs/Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q)
+- `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug)
+
+## Real-Run Plan
+
+- Verify TypeScript compilation, static Theater stage/Markdown/boundary/protocol/docs gates, headless Chromium Playwright compat scenarios (desktop + `390x844` mobile), and Windows Debug compilation; visual polish across all 4 themes (`parchment`, `nocturne`, `vellum`, `adaptive` light/dark) and Codex/Workshop subpanels remains for user desktop confirmation.
+
+## Startup Sync Plan
+
+- Debug-first only: deploy verified Debug build atomically to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (never `--release`; Release `Startup/elaina-tauri.exe` untouched; no `git push`).
+
+## Rollback/Follow-up Risks
+
+- `TheaterFolio.css` `!important` override retirement must preserve contrast in Codex and Card Workshop subpanels that still contain legacy Tailwind hex utilities; retire override blocks incrementally only where `--th-*` coverage is confirmed.
+- Portal mounting inside `[data-theater-portal-root]` must keep top-layer stacking clear of `overflow-hidden` ancestors (`fixed` positioning + z-index ladder) so lightboxes, menus, and confirm dialogs never clip.
+
+## Result Record
+
+- **Changed**: Added shared foundation (`theaterTokens.css` 25+ semantic `--th-*` tokens, `theaterPortal.ts` in-stage `[data-theater-portal-root]` & z-index ladder, `renderers/sharedMarkdownCss.ts`, `theaterMarkdownCore.ts`, `components/{TheaterActionPill.tsx,TheaterPopoverSurface.tsx}`); converged chrome, popovers, contrast, and all 7 portaled overlays (`TheaterWindow`, `TheaterComposerToolbar`, `TheaterTopBar`, `TheaterQuillComposer`, `TheaterReaderBar`, `TheaterChapterBar`, `TheaterLeftFolio`, `TheaterSessionScriptHost`, `TheaterStyledRun`, `TheaterInteractionOverlays`, `TheaterCollapsibleSheet`, `overlays/{TheaterCardBioModal,TheaterConfirmDialogHost}`); unified Markdown/paragraph/Shadow-DOM-selection rendering (`theaterRichText`, `theaterDisplayRegex`, `TheaterLightShadowWidget`, `GrimoirePageRenderer`, `TavernCompatRenderer`, `TheaterCanvasStreamView`, `theaterTurnBlocks`, `hooks/useTheater{ContextMenus,EditContextMenu}`, `TheaterFolio.css`); added Block 61 regression assertions (`check-theater-stage.mjs`) and Scenario Q `theaterPortal` stub (`check-theater-compat-runtime.mjs`).
+- **Verified**: Web `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [0 debt, 0 violations], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [incl. Block 61], `vite build` — `TheaterWindow` `1,165.64 kB`, `index` `384.01 kB`, `sandbox/bridge.js` `203.62 kB`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`); Rust `cargo check --workspace --all-targets` (0 warnings in `elaina-core` lib & `elaina-theater-android`), `cargo test -p elaina-core --test theater_memory_audit` (`8/8`), and BOTH Debug (`14.01s`) & user-authorized formal Release (`11m 35s`, fat-LTO) `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Web build, Block 61 checks, Playwright Scenarios A–N/M2/P/Q, Rust workspace check, `theater_memory_audit`, and Windows Debug + Release compilation passed; live desktop visual confirmation across all 4 themes (`parchment`, `nocturne`, `vellum`, `adaptive` light/dark) and Codex/Card Workshop subpanels remains pending manual inspection.
+- **Startup sync result**: deployed BOTH binaries atomically with SHA-256 verification (`Startup/elaina-tauri-debug.exe` 76.24 MB, SHA-256 `8FFD82A32C45E87B19FECD3343562965FC1497685B3C6D20FB3072ACBE10A031`; user-authorized Release `Startup/elaina-tauri.exe` 40.96 MB, SHA-256 `8E50A547F90FA9AD3565DC3782E979E8828631B25EAC1118B4025CC36FB2AFBC`; prior copies archived to `Startup/.backup/*.previous.exe`).
+- **Problems encountered**: Caught and resolved 4 regressions during Playwright/gate runs: `.grimoire-sheet:not(.th-popover-surface)` cascade override, adaptive dark `#1b1d22` token value, `TheaterReaderBar.tsx:316` Tailwind v4 `oklab` `/95` modifier, and Scenario Q `theaterPortal.mjs` transpilation stub; all 4 verified green.
+- **Remaining risks/follow-up**: Manual desktop visual verification across all 4 themes and Codex/Card Workshop subpanels remains pending; incremental retirement of legacy `!important` rules in `TheaterFolio.css` preserved subpanel contrast.
+- **Commit**: `refactor(theater): converge dual-track tokens, chrome primitives, portal root, and rendering pipeline`

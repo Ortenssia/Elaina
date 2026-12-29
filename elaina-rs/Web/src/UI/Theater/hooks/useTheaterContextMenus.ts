@@ -13,6 +13,7 @@ import type {
   TheaterContextMenuState,
   TheaterSelectionAnchor,
 } from "../TheaterInteractionOverlays";
+import { getActiveTheaterSelectionText } from "../theaterMarkdownCore";
 
 export interface UseTheaterContextMenusParams {
   manuscriptScrollRef: React.RefObject<HTMLDivElement | null>;
@@ -180,7 +181,10 @@ export function useTheaterContextMenus({
         docSel && !docSel.isCollapsed && isNodeInsideManuscript(docSel.anchorNode)
           ? docSel.toString().trim()
           : "";
-      const selectedText = shadowSelectedText || docSelectedText;
+      const selectedText =
+        shadowSelectedText ||
+        docSelectedText ||
+        getActiveTheaterSelectionText(manuscriptScrollRef.current);
 
       e.preventDefault();
       e.stopPropagation();

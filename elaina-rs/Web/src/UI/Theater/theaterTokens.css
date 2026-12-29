@@ -1,0 +1,257 @@
+/* ============================================================================
+ * Theater Dual-Track Semantic CSS Token Layer (`--th-*`)
+ *
+ * Single source of truth for surface, ink, border, accent, radius, shadow,
+ * typography, and z-index tokens across all 4 Theater surface themes:
+ *   - `parchment` (default Grimoire cotton-rag sunlit parchment)
+ *   - `nocturne`  (warm obsidian dark stage)
+ *   - `vellum`    (clean low-saturation studio paper)
+ *   - `adaptive`  (neutral porcelain light / neutral slate dark)
+ *
+ * Scoped to `.theater-stage-root` and `[data-theater-portal-root]` so portaled
+ * modals, popovers, glosses, and session script overlays inherit theme tokens
+ * automatically without ever escaping `.theater-stage-root`.
+ * ============================================================================ */
+
+.theater-stage-root,
+.theater-stage-root[data-stage-theme="parchment"],
+[data-theater-portal-root] {
+  /* Surfaces */
+  --th-bg-canvas: #f6efe2;
+  --th-bg-surface: #faf4e7;
+  --th-bg-elevated: #fffdf8;
+  --th-bg-subtle: #f4e9d6;
+  --th-bg-hover: rgba(235, 224, 202, 0.72);
+  --th-bg-overlay: rgba(35, 25, 18, 0.46);
+
+  /* Ink */
+  --th-ink-primary: #2f2318;
+  --th-ink-secondary: #5b4735;
+  --th-ink-muted: #8a7354;
+  --th-ink-inverse: #fdf8ee;
+
+  /* Borders & Accents */
+  --th-border: rgba(197, 162, 101, 0.48);
+  --th-border-strong: #c5a265;
+  --th-accent: #9e3b49;
+  --th-accent-ink: #fdf8ee;
+  --th-accent-soft: rgba(158, 59, 73, 0.1);
+  --th-danger: #9e3b49;
+  --th-danger-soft: rgba(158, 59, 73, 0.12);
+
+  /* Shape & Elevation */
+  --th-radius-control: 7px;
+  --th-radius-card: 12px;
+  --th-shadow-popover:
+    0 14px 34px rgba(40, 28, 14, 0.22),
+    inset 0 1px 0 rgba(255, 253, 246, 0.88);
+
+  /* Typography */
+  --th-font-sans: var(
+    --font-sans,
+    "Inter",
+    "HarmonyOS Sans SC",
+    "Noto Sans SC",
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    "Hiragino Sans GB",
+    "Segoe UI",
+    system-ui,
+    sans-serif
+  );
+  --th-font-serif: var(
+    --font-serif,
+    "LXGW WenKai",
+    "Noto Serif SC Variable",
+    "Noto Serif SC",
+    "Source Han Serif SC",
+    "Songti SC",
+    Georgia,
+    serif
+  );
+  --th-font-mono: var(
+    --font-mono,
+    ui-monospace,
+    "Cascadia Mono",
+    "JetBrains Mono",
+    Consolas,
+    monospace
+  );
+
+  /* Strict Z-Index Ladder (single canonical stacking order across Theater) */
+  --th-z-dock: 35;
+  --th-z-drawer: 45;
+  --th-z-popover: 60;
+  --th-z-modal: 80;
+  --th-z-gloss: 85;
+  --th-z-lightbox: 95;
+  --th-z-contextmenu: 100;
+  --th-z-toast: 105;
+  --th-z-confirm: 120;
+}
+
+/* ── Nocturne (`暮夜墨卷`): deep warm obsidian dark ── */
+.theater-stage-root[data-stage-theme="nocturne"],
+[data-theater-portal-root][data-stage-theme="nocturne"] {
+  --th-bg-canvas: #14161c;
+  --th-bg-surface: #1c1f27;
+  --th-bg-elevated: #222630;
+  --th-bg-subtle: #282c38;
+  --th-bg-hover: rgba(255, 255, 255, 0.08);
+  --th-bg-overlay: rgba(8, 10, 14, 0.68);
+
+  --th-ink-primary: #ece8e0;
+  --th-ink-secondary: #c9c1b4;
+  --th-ink-muted: #9ca3af;
+  --th-ink-inverse: #14161c;
+
+  --th-border: rgba(216, 185, 134, 0.22);
+  --th-border-strong: rgba(216, 185, 134, 0.42);
+  --th-accent: #d8b986;
+  --th-accent-ink: #14161c;
+  --th-accent-soft: rgba(216, 185, 134, 0.16);
+  --th-danger: #f87171;
+  --th-danger-soft: rgba(248, 113, 113, 0.16);
+
+  --th-radius-control: 8px;
+  --th-radius-card: 12px;
+  --th-shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.56);
+}
+
+/* ── Vellum (`素白画纸`): clean warm modern light ── */
+.theater-stage-root[data-stage-theme="vellum"],
+[data-theater-portal-root][data-stage-theme="vellum"] {
+  --th-bg-canvas: #f2f1ee;
+  --th-bg-surface: #faf9f7;
+  --th-bg-elevated: #ffffff;
+  --th-bg-subtle: #f2f0ec;
+  --th-bg-hover: rgba(28, 26, 24, 0.06);
+  --th-bg-overlay: rgba(20, 20, 22, 0.44);
+
+  --th-ink-primary: #252321;
+  --th-ink-secondary: #4b4844;
+  --th-ink-muted: #6f6b66;
+  --th-ink-inverse: #ffffff;
+
+  --th-border: var(--card-border, rgba(156, 152, 146, 0.34));
+  --th-border-strong: var(--card-border, rgba(128, 124, 118, 0.52));
+  --th-accent: var(--card-accent, #374151);
+  --th-accent-ink: #ffffff;
+  --th-accent-soft: var(--card-tint, rgba(75, 85, 99, 0.08));
+  --th-danger: #dc2626;
+  --th-danger-soft: rgba(220, 38, 38, 0.1);
+
+  --th-radius-control: 8px;
+  --th-radius-card: 12px;
+  --th-shadow-popover: 0 14px 36px rgba(24, 24, 28, 0.14);
+}
+
+/* ── Adaptive Light (`自适应浅色`): clean neutral porcelain modern light ── */
+.theater-stage-root[data-stage-theme="adaptive"],
+[data-theater-portal-root][data-stage-theme="adaptive"] {
+  --th-bg-canvas: #f7f8fa;
+  --th-bg-surface: #ffffff;
+  --th-bg-elevated: #ffffff;
+  --th-bg-subtle: #f3f4f6;
+  --th-bg-hover: rgba(15, 23, 42, 0.06);
+  --th-bg-overlay: rgba(15, 23, 42, 0.44);
+
+  --th-ink-primary: #1f2328;
+  --th-ink-secondary: #374151;
+  --th-ink-muted: #6b7280;
+  --th-ink-inverse: #ffffff;
+
+  --th-border: var(--card-border, rgba(148, 163, 184, 0.3));
+  --th-border-strong: var(--card-border, rgba(100, 116, 139, 0.48));
+  --th-accent: var(--card-accent, #374151);
+  --th-accent-ink: #ffffff;
+  --th-accent-soft: var(--card-tint, rgba(107, 114, 128, 0.08));
+  --th-danger: #dc2626;
+  --th-danger-soft: rgba(220, 38, 38, 0.1);
+
+  --th-radius-control: 8px;
+  --th-radius-card: 12px;
+  --th-shadow-popover: 0 14px 36px rgba(15, 23, 42, 0.14);
+}
+
+/* ── Adaptive Dark (`自适应深色`): clean neutral slate dark (preserves Nocturne's gold theme) ── */
+.theater-stage-root[data-adaptive-dark="1"]:not([data-stage-theme="nocturne"]),
+[data-theater-portal-root][data-adaptive-dark="1"]:not([data-stage-theme="nocturne"]) {
+  --th-bg-canvas: #141518;
+  --th-bg-surface: #1b1d22;
+  --th-bg-elevated: #222630;
+  --th-bg-subtle: #262a35;
+  --th-bg-hover: rgba(255, 255, 255, 0.08);
+  --th-bg-overlay: rgba(8, 10, 14, 0.68);
+
+  --th-ink-primary: #f3f4f6;
+  --th-ink-secondary: #d1d5db;
+  --th-ink-muted: #9ca3af;
+  --th-ink-inverse: #111827;
+
+  --th-border: var(--card-border, rgba(255, 255, 255, 0.12));
+  --th-border-strong: var(--card-border, rgba(255, 255, 255, 0.22));
+  --th-accent: var(--card-accent, #60a5fa);
+  --th-accent-ink: #111827;
+  --th-accent-soft: var(--card-tint, rgba(96, 165, 250, 0.16));
+  --th-danger: #f87171;
+  --th-danger-soft: rgba(248, 113, 113, 0.16);
+
+  --th-radius-control: 8px;
+  --th-radius-card: 12px;
+  --th-shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.56);
+}
+
+/* ============================================================================
+ * Shared Token-Driven Surface Primitives
+ * ============================================================================ */
+
+.th-popover-surface {
+  background-color: var(--th-bg-surface, #faf4e7);
+  border: 1px solid var(--th-border, rgba(197, 162, 101, 0.48));
+  border-radius: var(--th-radius-card, 12px);
+  color: var(--th-ink-primary, #2f2318);
+  box-shadow: var(--th-shadow-popover, 0 14px 34px rgba(40, 28, 14, 0.22));
+  font-family: var(--th-font-sans);
+}
+
+.th-action-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  border-radius: var(--th-radius-control, 7px);
+  border: 1px solid var(--th-border, rgba(197, 162, 101, 0.48));
+  background-color: var(--th-bg-elevated, #fffdf8);
+  color: var(--th-ink-secondary, #5b4735);
+  font-family: var(--th-font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  padding: 4px 10px;
+  min-height: 28px;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.th-action-pill:hover:not(:disabled) {
+  background-color: var(--th-bg-hover, rgba(235, 224, 202, 0.72));
+  border-color: var(--th-border-strong, #c5a265);
+  color: var(--th-ink-primary, #2f2318);
+}
+
+.th-action-pill.is-active {
+  background-color: var(--th-accent, #9e3b49);
+  border-color: var(--th-accent, #9e3b49);
+  color: var(--th-accent-ink, #fdf8ee);
+}
+
+.th-action-pill:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}

@@ -4934,6 +4934,11 @@ async function runPlaywrightSandboxChecks() {
         "export function TheaterHtmlWidget() { return null; }\n",
         "utf8",
       );
+      writeFileSync(
+        join(scenarioQTempDir, "theaterPortal.mjs"),
+        'export const THEATER_PORTAL_ROOT_ATTR = "data-theater-portal-root";\nexport function getTheaterPortalContainer() { return null; }\n',
+        "utf8",
+      );
       transpileTsFile(
         join(webRoot, "src", "UI", "Theater", "renderers", "theaterDisplayRegex.ts"),
         join(scenarioQTempDir, "theaterDisplayRegex.mjs"),
@@ -4953,7 +4958,8 @@ async function runPlaywrightSandboxChecks() {
         .replaceAll('from "react"', 'from "./react.mjs"')
         .replaceAll('from "react-dom"', 'from "./react-dom.mjs"')
         .replaceAll('from "../../Service/theaterBridgeHost"', 'from "./theaterBridgeHost.mjs"')
-        .replaceAll('from "./TheaterHtmlWidget"', 'from "./TheaterHtmlWidget.mjs"');
+        .replaceAll('from "./TheaterHtmlWidget"', 'from "./TheaterHtmlWidget.mjs"')
+        .replaceAll('from "./theaterPortal"', 'from "./theaterPortal.mjs"');
       writeFileSync(join(scenarioQTempDir, "TheaterSessionScriptHost.mjs"), sessionHostCode, "utf8");
       let hostMountRouterCode = ts.transpileModule(
         readFileSync(join(webRoot, "src", "UI", "Theater", "renderers", "hostMountRouter.ts"), "utf8"),

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { dispatchOpenTheaterLightbox } from "../cardGallery";
+import { getActiveTheaterSelectionText } from "../theaterMarkdownCore";
 import {
   THEATER_SANDBOX_CONTEXTMENU_EVENT,
   type TheaterSandboxContextMenuDetail,
@@ -244,7 +245,9 @@ export function useTheaterEditContextMenu(
       event.preventDefault();
 
       const sel = window.getSelection();
-      const selectedText = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+      const selectedText =
+        (sel && !sel.isCollapsed ? sel.toString().trim() : "") ||
+        getActiveTheaterSelectionText();
       const img = resolveImageTarget(event);
       const imgSrc = img ? (img.currentSrc || img.src || "").trim() : "";
 

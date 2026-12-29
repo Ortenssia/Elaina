@@ -1416,18 +1416,45 @@ function normalizeBoundedBoldLineSpaces(line: string, protectBackticks: boolean)
   return out;
 }
 
-function collapseStrayBoldWhitespaceInLightSegment(text: string): string {
+/**
+ * Canonical single-line bounded bold-whitespace normalizer shared by plain-prose
+ * (`theaterRichText.ts`) and light-HTML (`theaterDisplayRegex.ts`) pipelines.
+ *
+ * Tolerates bounded LLM bold typos with stray inner horizontal spaces
+ * (e.g. `** \`...\`**`, `** 标题**`, `**标题 **`, `** 标题 **`) while strictly
+ * preserving inline/fenced code spans, multi-line isolation, empty `** **`, and
+ * math exponentiation (`2 ** 3 ** 4`, `a ** b ** c`).
+ */
+export function normalizeBoundedBoldWhitespace(
+  text: string,
+  options?: { protectBackticks?: boolean },
+): string {
   if (!text || !text.includes("**")) return text;
-  const bounded = text
-    .split("\n")
-    .map((line) => normalizeBoundedBoldLineSpaces(line, false))
+  const protectBackticks = options?.protectBackticks ?? true;
+
+  const lines = text.split("\n");
+  let inFence = false;
+  const bounded = lines
+    .map((line) => {
+      if (protectBackticks && /^[ \t]*```/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (protectBackticks && inFence) {
+        return line;
+      }
+      return normalizeBoundedBoldLineSpaces(line, protectBackticks);
+    })
     .join("\n");
-  const validBoldRe =
-    /\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g;
+
+  const protectedOrValidBoldRe = protectBackticks
+    ? /```[\s\S]*?(?:```|$)|`[^`\n]+`|\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g
+    : /\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g;
+
   let out = "";
   let cursor = 0;
   let m: RegExpExecArray | null;
-  while ((m = validBoldRe.exec(bounded)) !== null) {
+  while ((m = protectedOrValidBoldRe.exec(bounded)) !== null) {
     let gap = bounded.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
     if (m[0].startsWith("**") && !m[0].startsWith("***")) {
       gap = gap.replace(/(?<!\*)\*\*[ \t]+$/, "");
@@ -1439,8 +1466,62 @@ function collapseStrayBoldWhitespaceInLightSegment(text: string): string {
   return out;
 }
 
+function stripRedundantHeadingBold(rawHeading: string): string {
+  let inner = rawHeading.trim();
+  if (!inner) return "";
+  const outerBoldMatch = inner.match(/^\*\*(?!\*)([\s\S]+?)(?<!\*)\*\*$/);
+  if (outerBoldMatch) {
+    const candidate = outerBoldMatch[1].trim();
+    if (candidate && !candidate.includes("**")) {
+      inner = candidate;
+    }
+  }
+  if (inner.includes("**")) {
+    const parts = inner.split(/(`[^`\n]+`)/g);
+    inner = parts
+      .map((part, idx) =>
+        idx % 2 === 1
+          ? part
+          : part.replace(/(?<!\*)\*\*(?!\*)([^*\n]+?)(?<!\*)\*\*(?!\*)/g, (_, b: string) =>
+              b.trim(),
+            ),
+      )
+      .join("")
+      .trim();
+  }
+  return inner;
+}
+
+/**
+ * Normalizes ATX Markdown headings (`#` through `######`) in plain prose into clean
+ * single-wrapped `**Heading**` spans without ever double-wrapping `### **标题**`
+ * into `****标题****`, while leaving fenced code blocks untouched.
+ */
+export function normalizePlainProseAtxHeadings(segment: string): string {
+  if (!segment || !segment.includes("#")) return segment;
+  const lines = segment.split("\n");
+  let inFence = false;
+  let changed = false;
+
+  const out = lines.map((line) => {
+    if (/^[ \t]*```/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+    const m = line.match(/^(#{1,6})[ \t]+([^\n]+)$/);
+    if (!m) return line;
+    const cleaned = stripRedundantHeadingBold(m[2]);
+    if (!cleaned) return line;
+    changed = true;
+    return `**${cleaned}**`;
+  });
+
+  return changed ? out.join("\n") : segment;
+}
+
 function convertInlineMarkdownInLightHtmlSegment(text: string): string {
-  const normalized = collapseStrayBoldWhitespaceInLightSegment(text);
+  const normalized = normalizeBoundedBoldWhitespace(text, { protectBackticks: false });
   return normalized
     .replace(/\*\*\*(?!\s)([^*\n]+?(?<!\s))\*\*\*/g, "<strong><em>$1</em></strong>")
     .replace(/\*\*(?!\s)([^*\n]+?(?<!\s))\*\*/g, "<strong>$1</strong>")

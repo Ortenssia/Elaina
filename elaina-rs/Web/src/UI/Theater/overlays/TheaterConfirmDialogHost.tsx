@@ -56,7 +56,7 @@ export const TheaterConfirmDialogHost: React.FC = () => {
         theaterFoley.playClick("soft");
         resolveActiveTheaterConfirm(false);
       }}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#1D1714]/45 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-[var(--th-z-confirm,120)] flex items-center justify-center bg-[var(--th-bg-overlay)] backdrop-blur-[2px] p-4"
     >
       <div
         ref={dialogRef}
@@ -67,15 +67,16 @@ export const TheaterConfirmDialogHost: React.FC = () => {
         aria-describedby="theater-confirm-message"
         data-testid="theater-confirm-dialog"
         onClick={(e) => e.stopPropagation()}
-        className="parchment-page grimoire-sheet theater-subpanel w-full max-w-[420px] rounded-xl border border-[#C5A265]/75 bg-[#FFFDF8] text-[#2F2418] shadow-[0_22px_55px_rgba(24,18,12,0.42)] overflow-hidden outline-none"
+        style={{ boxShadow: "var(--th-shadow-popover)" }}
+        className="grimoire-sheet theater-subpanel w-full max-w-[420px] rounded-xl border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] text-[var(--th-ink-primary)] overflow-hidden outline-none"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#D8C29B] bg-[#F4E9D6]/75 px-4 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
               className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
                 isDanger
-                  ? "border-[#9E3B49]/55 bg-[#F8E7E2] text-[#7A2A34]"
-                  : "border-[#C5A265]/65 bg-[#FBF6EA] text-[#8E5B23]"
+                  ? "border-[var(--th-danger)]/50 bg-[var(--th-danger-soft)] text-[var(--th-danger)]"
+                  : "border-[var(--th-border-strong)] bg-[var(--th-accent-soft)] text-[var(--th-accent)]"
               }`}
             >
               <svg
@@ -96,7 +97,7 @@ export const TheaterConfirmDialogHost: React.FC = () => {
             <h3
               id="theater-confirm-title"
               style={{ fontFamily: "var(--font-display)" }}
-              className="truncate text-[14.5px] font-semibold tracking-[0.02em] text-[#2F231D]"
+              className="truncate text-[14.5px] font-semibold tracking-[0.02em] text-[var(--th-ink-primary)]"
             >
               {pending.title}
             </h3>
@@ -108,7 +109,7 @@ export const TheaterConfirmDialogHost: React.FC = () => {
               resolveActiveTheaterConfirm(false);
             }}
             aria-label="关闭确认弹窗"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#C5A265]/45 bg-[#FFFDF7]/80 text-[#7D6A50] transition-colors hover:bg-[#EFE2C6] hover:text-[#2F2418] cursor-pointer"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
           >
             <XIcon className="h-3.5 w-3.5" />
           </button>
@@ -117,13 +118,13 @@ export const TheaterConfirmDialogHost: React.FC = () => {
         <div className="px-4 py-4">
           <p
             id="theater-confirm-message"
-            className="text-[13.5px] leading-[1.7] text-[#3B2E24] whitespace-pre-wrap break-words"
+            className="text-[13.5px] leading-[1.7] text-[var(--th-ink-secondary)] whitespace-pre-wrap break-words"
           >
             {pending.message}
           </p>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#E4D3B3] bg-[#FBF6EA]/85 px-4 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-3">
           <GrimoireButton
             variant="parchment"
             size="sm"

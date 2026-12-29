@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { theaterOverlayStore } from "./stores";
+import { getTheaterPortalContainer } from "./theaterPortal";
 import { isTheaterMobileRuntime, useIsCompactViewport } from "./utils/mobileRuntime";
 
 export interface TheaterCollapsibleSheetProps {
@@ -47,7 +48,7 @@ function readVisualViewportMetrics(): VisualViewportMetrics {
 
 /**
  * Reusable zero-iframe portaled collapsible sheet:
- * - Desktop (>768px): anchored compact popover (`<= 400px`, `z-[120]`)
+ * - Desktop (>768px): anchored compact popover (`<= 400px`, `z-[var(--th-z-modal,80)]`)
  * - Mobile/compact (`<= 768px` or Android runtime): bottom-anchored sheet with
  *   `window.visualViewport` IME clearance, `env(safe-area-inset-bottom)`,
  *   and guarded `popstate` hardware back-button dismissal.
@@ -59,8 +60,8 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
   title,
   subtitle,
   headerExtra,
-  isModernTavernSurface,
-  isDarkResolvedSurface,
+  isModernTavernSurface: _isModernTavernSurface,
+  isDarkResolvedSurface: _isDarkResolvedSurface,
   maxDesktopWidth = 400,
   sheetId,
   testId,
@@ -223,23 +224,13 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
 
   if (!open || typeof document === "undefined") return null;
 
-  const surfaceClass = isDarkResolvedSurface
-    ? "border-white/15 bg-[#1B1E26]/98 text-[#E5E7EB] shadow-[0_14px_38px_rgba(0,0,0,0.55)] backdrop-blur-md"
-    : isModernTavernSurface
-      ? "border-black/12 bg-white/98 text-[#1F2937] shadow-[0_12px_34px_rgba(15,23,42,0.16)] backdrop-blur-md"
-      : "border-[#C5A265]/65 bg-[#FBF6EA]/98 text-[#3B2C1E] shadow-[0_12px_34px_rgba(72,54,34,0.20)] backdrop-blur-md";
+  const surfaceClass =
+    "border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] text-[var(--th-ink-primary)] backdrop-blur-md";
 
-  const headerClass = isDarkResolvedSurface
-    ? "border-white/10 bg-white/[0.03]"
-    : isModernTavernSurface
-      ? "border-black/8 bg-black/[0.02]"
-      : "border-[#E3D2B2]/80 bg-[#F4EAD5]/85";
+  const headerClass = "border-[var(--th-border)] bg-[var(--th-bg-subtle)]";
 
-  const closeBtnClass = isDarkResolvedSurface
-    ? "text-[#9CA3AF] hover:bg-white/10 hover:text-[#F9FAFB]"
-    : isModernTavernSurface
-      ? "text-[#6B7280] hover:bg-black/6 hover:text-[#111827]"
-      : "text-[#7A664E] hover:bg-[#E7D5B3]/70 hover:text-[#2A1F19]";
+  const closeBtnClass =
+    "text-[var(--th-ink-muted)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]";
 
   if (isSheetMode) {
     const sheetMaxHeightPx = Math.max(220, Math.round(vvMetrics.viewportHeight - 64));
@@ -251,7 +242,7 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
             e.stopPropagation();
             onClose();
           }}
-          className="fixed inset-0 z-[119] bg-black/35 backdrop-blur-[1px]"
+          className="fixed inset-0 z-[var(--th-z-modal,80)] bg-[var(--th-bg-overlay)] backdrop-blur-[1px]"
         />
         <div
           ref={panelRef}
@@ -264,8 +255,9 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
             bottom: `${vvMetrics.keyboardInset}px`,
             maxHeight: `min(62dvh, ${sheetMaxHeightPx}px)`,
             paddingBottom: "max(12px, env(safe-area-inset-bottom, 0px))",
+            boxShadow: "var(--th-shadow-popover)",
           }}
-          className={`fixed inset-x-0 z-[120] flex flex-col overflow-hidden rounded-t-2xl border-t font-sans tracking-normal ${surfaceClass}`}
+          className={`fixed inset-x-0 z-[var(--th-z-modal,80)] flex flex-col overflow-hidden rounded-t-2xl border-t font-sans tracking-normal ${surfaceClass}`}
         >
           <div className="flex justify-center pt-2 pb-1">
             <span
@@ -300,7 +292,7 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
           </div>
         </div>
       </>,
-      document.body,
+      getTheaterPortalContainer(),
     );
   }
 
@@ -318,8 +310,9 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
         top: `${pos.top}px`,
         left: `${pos.left}px`,
         width: `${pos.width}px`,
+        boxShadow: "var(--th-shadow-popover)",
       }}
-      className={`fixed z-[120] max-w-[calc(100vw-24px)] overflow-hidden rounded-[11px] border font-sans tracking-normal ${surfaceClass}`}
+      className={`fixed z-[var(--th-z-modal,80)] max-w-[calc(100vw-24px)] overflow-hidden rounded-[11px] border font-sans tracking-normal ${surfaceClass}`}
     >
       <div className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${headerClass}`}>
         <div className="min-w-0 flex-1">
@@ -350,6 +343,6 @@ export const TheaterCollapsibleSheet: React.FC<TheaterCollapsibleSheetProps> = (
         {children}
       </div>
     </div>,
-    document.body,
+    getTheaterPortalContainer(),
   );
 };

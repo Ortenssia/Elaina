@@ -17,7 +17,10 @@ import {
 import { useTheaterSessionStore } from "../stores/theaterSessionStore";
 import {
   TheaterEmptyOpeningGuard,
+  TheaterNativeOptionsCard,
   TheaterParagraphInlineMedia,
+  TheaterParagraphRichContent,
+  TheaterReaderParagraphShell,
   TheaterStatusDossierFooter,
 } from "./theaterTurnBlocks";
 import {
@@ -64,7 +67,6 @@ import {
 } from "./hostMountRouter";
 import { isStaticCssOnlyHtmlMarkup } from "./theaterDisplayRegex";
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
-import { ReaderWaveformIcon } from "../TheaterReaderBar";
 import {
   TheaterInkBleedText,
   TheaterStaticRichText,
@@ -1191,78 +1193,37 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                       isDarkStage,
                     );
                     return (
-                      <React.Fragment key={`tavern-prose-${turnId}-${bIdx}-${gIdx}-p-${pIdx}`}>
-                        <TheaterParagraphInlineMedia
-                          illustrations={attachedIllustrations}
-                          isModernSurface={isModernSurface}
+                      <TheaterReaderParagraphShell
+                        key={`tavern-prose-${turnId}-${bIdx}-${gIdx}-p-${pIdx}`}
+                        paragraphIndex={globalParaIdx}
+                        isActiveReaderParagraph={isActiveReaderPara}
+                        readerPlaying={readerPlaying}
+                        hasReadableText={hasReadableText}
+                        onStartReadFromParagraph={onStartReadFromParagraph}
+                        paragraphClassName={`theater-manuscript-para whitespace-pre-wrap select-text ${
+                          isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
+                        }`}
+                        illustrations={attachedIllustrations}
+                        isModernSurface={isModernSurface}
+                        isDarkSurface={isDarkStage}
+                        layoutMode={illustrationLayoutMode}
+                        frameStyle={illustrationFrameStyle}
+                        layoutOverrides={layoutOverrides}
+                        figureIndexById={figureIndexById}
+                        inlineCgBusyId={inlineCgBusyId}
+                        onOpenCgOverlay={onOpenCgOverlay}
+                        onRenderInlineIllustration={onRenderInlineIllustration}
+                        onDeleteInlineIllustration={onDeleteInlineIllustration}
+                      >
+                        <TheaterParagraphRichContent
+                          text={para}
+                          beatKey={`tavern-${turnId}-${bIdx}-${gIdx}-${pIdx}`}
+                          typography={effectiveTavernTypography}
+                          worldbookTerms={activeWorldbookGlossTerms}
+                          calmGlossMode={true}
                           isDarkSurface={isDarkStage}
-                          layoutMode={illustrationLayoutMode}
-                          frameStyle={illustrationFrameStyle}
-                          layoutOverrides={layoutOverrides}
-                          figureIndexById={figureIndexById}
-                          filterMode="floats"
-                          busyId={inlineCgBusyId}
-                          onOpenOverlay={onOpenCgOverlay}
-                          onRender={onRenderInlineIllustration}
-                          onDelete={onDeleteInlineIllustration}
                         />
-                        <div
-                          data-reader-para={globalParaIdx}
-                          className={`group/para theater-reader-para ${
-                            isActiveReaderPara ? "theater-reader-para-active" : ""
-                          }`}
-                        >
-                          {onStartReadFromParagraph && hasReadableText && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                theaterFoley.playClick("soft");
-                                onStartReadFromParagraph(globalParaIdx);
-                              }}
-                              title="从本段开始朗读"
-                              aria-label="从本段开始朗读"
-                              className={`theater-para-read-btn ${
-                                isActiveReaderPara
-                                  ? "opacity-90"
-                                  : "opacity-0 group-hover/para:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
-                              }`}
-                            >
-                              <ReaderWaveformIcon
-                                active={isActiveReaderPara && readerPlaying}
-                                className="h-3 w-3"
-                              />
-                            </button>
-                          )}
-                          <p
-                            className={`theater-manuscript-para whitespace-pre-wrap select-text ${
-                              isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
-                            }`}
-                          >
-                            <TheaterStaticRichText
-                              text={para}
-                              typography={effectiveTavernTypography}
-                              worldbookTerms={activeWorldbookGlossTerms}
-                              calmGlossMode={true}
-                              isDarkSurface={isDarkStage}
-                            />
-                          </p>
-                        </div>
-                        <TheaterParagraphInlineMedia
-                          illustrations={attachedIllustrations}
-                          isModernSurface={isModernSurface}
-                          isDarkSurface={isDarkStage}
-                          layoutMode={illustrationLayoutMode}
-                          frameStyle={illustrationFrameStyle}
-                          layoutOverrides={layoutOverrides}
-                          figureIndexById={figureIndexById}
-                          filterMode="blocks"
-                          busyId={inlineCgBusyId}
-                          onOpenOverlay={onOpenCgOverlay}
-                          onRender={onRenderInlineIllustration}
-                          onDelete={onDeleteInlineIllustration}
-                        />
-                      </React.Fragment>
+                      </TheaterReaderParagraphShell>
                     );
                   })}
                 </div>
@@ -1386,6 +1347,25 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
           </div>
         </div>
       )}
+
+      {/* Native `<options>` fallback when preset emitted options without a card HTML options widget */}
+      {!isLiveStreamingTurn &&
+        (prepared.nativeSparks?.length ?? 0) > 0 &&
+        !effectiveInlineWidgets.some((w) =>
+          /options|choices|hm-options|ta-choices|选项|选择/i.test(`${w.name} ${w.html}`),
+        ) && (
+          <TheaterNativeOptionsCard
+            turnId={turnId}
+            options={prepared.nativeSparks!}
+            isViewingHistory={floorDepth > 0}
+            isModernSurface={isModernSurface}
+            isDarkSurface={isDarkStage}
+            onSelectOption={onSetInput}
+            onSendOption={onSendText}
+            dataTestId="tavern-native-options"
+            className="tavern-prose-column"
+          />
+        )}
 
       {/* Universal Status Bar below prose: show when card has no native status widget OR user explicitly opted in */}
       {!isLiveStreamingTurn &&

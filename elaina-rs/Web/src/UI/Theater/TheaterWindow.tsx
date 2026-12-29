@@ -6137,16 +6137,12 @@ export default function TheaterWindow() {
               role={isErrorNotice ? "alert" : "status"}
               aria-live={isErrorNotice ? "assertive" : "polite"}
               data-testid="theater-stage-toast"
-              className={`pointer-events-auto absolute top-[56px] left-1/2 -translate-x-1/2 z-[110] flex items-start gap-2.5 max-w-[min(560px,calc(100vw-32px))] rounded-[12px] border px-3.5 py-2 text-xs font-medium leading-[1.45] shadow-[0_10px_26px_rgba(32,22,12,0.22)] backdrop-blur-md ${
-                isDarkResolvedSurface
-                  ? isErrorNotice
+              className={`pointer-events-auto absolute top-[56px] left-1/2 -translate-x-1/2 z-[var(--th-z-toast,105)] flex items-start gap-2.5 max-w-[min(560px,calc(100vw-32px))] rounded-[12px] border px-3.5 py-2 text-xs font-medium leading-[1.45] shadow-[0_10px_26px_rgba(32,22,12,0.22)] backdrop-blur-md ${
+                isErrorNotice
+                  ? isDarkResolvedSurface
                     ? "bg-[#2A1B1E]/96 border-[#E07A86]/55 text-[#FDE8EA]"
-                    : "bg-[#1D2028]/96 border-white/18 text-[#F3F4F6]"
-                  : isErrorNotice
-                    ? "bg-[#FDF2F0]/98 border-[#C8646E]/65 text-[#6E1F29]"
-                    : isModernTavernSurface
-                      ? "bg-white/98 border-black/12 text-[#1F2328]"
-                      : "bg-[#FBF7EE]/98 border-[#C5A265]/75 text-[#2F231D]"
+                    : "bg-[#FDF2F0]/98 border-[#C8646E]/65 text-[#6E1F29]"
+                  : "bg-[var(--th-bg-surface)] border-[var(--th-border-strong)] text-[var(--th-ink-primary)]"
               }`}
             >
               <span
@@ -6196,11 +6192,14 @@ export default function TheaterWindow() {
 
       {/* Drag-and-Drop Overlay for SillyTavern PNG / JPG / WebP / JSON / CHARX */}
       {dragOver && (
-        <div className="absolute inset-0 z-50 bg-[#F9F4E8]/96 border-2 border-dashed border-[#B08A4E] m-4 rounded-2xl flex flex-col items-center justify-center gap-2 text-[#2F231D]">
-          <div style={{ fontFamily: "var(--font-display)" }} className="text-lg font-semibold text-[#7A5628]">
+        <div
+          style={{ boxShadow: "var(--th-shadow-popover)" }}
+          className="absolute inset-0 z-[var(--th-z-popover,60)] bg-[var(--th-bg-surface)] border-2 border-dashed border-[var(--th-border-strong)] m-4 rounded-2xl flex flex-col items-center justify-center gap-2 text-[var(--th-ink-primary)] backdrop-blur-sm"
+        >
+          <div style={{ fontFamily: "var(--font-display)" }} className="text-lg font-semibold text-[var(--th-accent)]">
             松开即可导入酒馆角色卡 (PNG / CHARX / JPEG / WebP / JSON)
           </div>
-          <div className="text-xs text-[#6B5D51]">
+          <div className="text-xs text-[var(--th-ink-muted)]">
             自动解压多表情差分立绘、CBS 宏与内置 Lorebook 世界书，默认开启严格记忆隔离
           </div>
         </div>
@@ -6226,7 +6225,7 @@ export default function TheaterWindow() {
       {missingActiveCard && (
         <div
           role="alert"
-          className="relative z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#B08A4E]/65 bg-[#FDF4E3]/95 px-3.5 py-2 text-xs text-[#5E3F1E] shadow-xs"
+          className="relative z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] px-3.5 py-2 text-xs text-[var(--th-ink-primary)] shadow-xs"
         >
           <span className="font-medium">
             ⚠ 关联角色卡已缺失，可重新导入或切换存档
@@ -6235,7 +6234,7 @@ export default function TheaterWindow() {
             <button
               type="button"
               onClick={() => toggleSubPanel("drawer")}
-              className="rounded-lg border border-[#B08A4E]/60 bg-[#FFFDF8] px-2.5 py-1 text-[11px] font-medium text-[#4D3419] hover:bg-[#F5E9D3] cursor-pointer"
+              className="rounded-lg border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--th-ink-primary)] hover:bg-[var(--th-bg-hover)] transition-colors cursor-pointer"
             >
               切换存档 / 重新导入
             </button>
@@ -6280,6 +6279,7 @@ export default function TheaterWindow() {
             audioPlaying={audioPlaying}
             mouthSignal={mouthSignalRef.current}
             isDarkSurface={isDarkResolvedSurface}
+            isModernTavernSurface={isModernTavernSurface}
             frontispieceStatusBlocks={frontispieceStatusBlocks}
             chapterIndexEntries={chapterIndexEntries}
             activePageIndex={activePageIndex}
@@ -6815,6 +6815,13 @@ export default function TheaterWindow() {
       </TheaterSharedStylesContext.Provider>
       <TheaterConfirmDialogHost />
       </div>
+      {/* Plain zero-layout portal host inside .theater-stage-root (no stacking context) */}
+      <div
+        data-theater-portal-root=""
+        data-stage-theme={activeStageTheme}
+        data-adaptive-dark={isDarkResolvedSurface ? "1" : "0"}
+        data-modern-chrome={isModernTavernSurface ? "1" : "0"}
+      />
     </div>
   );
 }

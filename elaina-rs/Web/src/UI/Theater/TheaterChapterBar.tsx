@@ -20,6 +20,7 @@ import {
 import { theaterOverlayStore } from "./stores";
 import { TheaterCollapsibleSheet } from "./TheaterCollapsibleSheet";
 import type { TheaterResumeSnapshot } from "./theaterResumeSnapshot";
+import { getTheaterPortalContainer } from "./theaterPortal";
 
 export interface TheaterChapterBarProps {
   isZeroChromeCanvas: boolean;
@@ -335,7 +336,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
             }
             title={`第 ${displayedPageNumber} / ${displayedTotalPages} 幕（点击打开章节速览、页码直达与快捷删除）`}
           >
-            {isZeroChromeCanvas ? (
+            {isZeroChromeCanvas || isModernTavernSurface ? (
               <span>
                 第 {displayedPageNumber} / {displayedTotalPages} 幕 ▾
               </span>
@@ -379,12 +380,12 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
             const nextItem =
               pos < classifiedActiveOpenings.length - 1 ? classifiedActiveOpenings[pos + 1] : null;
             return (
-              <div className="relative flex shrink-0 items-center gap-0.5 rounded-full border border-[#D4BC93] bg-[#F8F0DF]/90 px-1.5 py-0.5 text-[10.5px] text-[#6E5332]">
+              <div className="relative flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--th-border,#D4BC93)] bg-[var(--th-bg-subtle,#F8F0DF)] px-1.5 py-0.5 text-[10.5px] text-[var(--th-ink-secondary,#6E5332)]">
                 <button
                   type="button"
                   disabled={!prevItem || switchingGreeting}
                   onClick={() => prevItem && onSwitchOpeningGreeting(prevItem.index)}
-                  className="px-1 leading-none text-[#7E5E36] hover:text-[#8E3535] disabled:opacity-30 cursor-pointer"
+                  className="px-1 leading-none text-[var(--th-ink-muted,#7E5E36)] hover:text-[var(--th-accent,#8E3535)] disabled:opacity-30 cursor-pointer"
                   title="上一个开场白"
                   aria-label="上一个开场白"
                 >
@@ -397,7 +398,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                     theaterFoley.playClick("soft");
                     onOpenOpeningPicker(activeCard);
                   }}
-                  className="inline-flex items-center gap-1.5 px-1 font-medium text-[#5A3F22] hover:text-[#8E3535] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-1 font-medium text-[var(--th-ink-primary,#5A3F22)] hover:text-[var(--th-accent,#8E3535)] cursor-pointer"
                   title="打开双栏开场白预览器：完整阅读正文并区分正文开局、交互入口与占位符"
                 >
                   <span>
@@ -409,10 +410,10 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                     <span
                       className={`rounded px-1 py-[0.5px] text-[9px] font-medium ${
                         currentItem.kind === "interactive_launcher"
-                          ? "bg-[#E4ECF9] text-[#2B3E73]"
+                          ? "bg-[var(--th-accent-soft,rgba(56,72,126,0.14))] text-[var(--th-accent,#2B3E73)]"
                           : currentItem.kind === "prompt_seed"
-                            ? "bg-[#F7ECD8] text-[#7A4B1C]"
-                            : "bg-[#F8E4DD] text-[#8E3220]"
+                            ? "bg-[var(--th-bg-hover,rgba(197,162,101,0.18))] text-[var(--th-ink-secondary,#7A4B1C)]"
+                            : "bg-[var(--th-danger-soft,rgba(158,59,73,0.14))] text-[var(--th-danger,#8E3220)]"
                       }`}
                     >
                       {currentItem.kind === "interactive_launcher"
@@ -428,7 +429,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                   type="button"
                   disabled={!nextItem || switchingGreeting}
                   onClick={() => nextItem && onSwitchOpeningGreeting(nextItem.index)}
-                  className="px-1 leading-none text-[#7E5E36] hover:text-[#8E3535] disabled:opacity-30 cursor-pointer"
+                  className="px-1 leading-none text-[var(--th-ink-muted,#7E5E36)] hover:text-[var(--th-accent,#8E3535)] disabled:opacity-30 cursor-pointer"
                   title="下一个开场白"
                   aria-label="下一个开场白"
                 >
@@ -508,7 +509,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
           }
           return (
             <>
-              <span className="h-3 w-px shrink-0 bg-[#C5A265]/40" aria-hidden="true" />
+              <span className="h-3 w-px shrink-0 bg-[var(--th-border,rgba(197,162,101,0.4))]" aria-hidden="true" />
               <span
                 style={isModernTavernSurface ? undefined : { fontFamily: "var(--font-display)" }}
                 title={speakerLabel}
@@ -719,23 +720,9 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                           left: `${metaPopoverPos.left}px`,
                           width: `${metaPopoverPos.width}px`,
                         }}
-                        className={`fixed z-[120] max-w-[calc(100vw-24px)] overflow-hidden rounded-[11px] border font-sans tracking-normal ${
-                          isDarkResolvedSurface
-                            ? "border-white/15 bg-[#1B1E26]/98 text-[#E5E7EB] shadow-[0_14px_36px_rgba(0,0,0,0.5)] backdrop-blur-md"
-                            : isModernTavernSurface
-                              ? "border-black/12 bg-white/98 text-[#1F2937] shadow-[0_12px_32px_rgba(15,23,42,0.14)] backdrop-blur-md"
-                              : "border-[#C5A265]/65 bg-[#FBF6EA]/98 text-[#3B2C1E] shadow-[0_12px_32px_rgba(72,54,34,0.18)] backdrop-blur-md"
-                        }`}
+                        className="th-popover-surface fixed z-[var(--th-z-popover,60)] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--th-radius-card,12px)] border border-[var(--th-border,#C5A265)] bg-[var(--th-bg-surface,#FBF6EA)] text-[var(--th-ink-primary,#3B2C1E)] shadow-[var(--th-shadow-popover,0_12px_32px_rgba(72,54,34,0.18))] font-sans tracking-normal backdrop-blur-md"
                       >
-                        <div
-                          className={`flex items-center justify-between gap-2 border-b px-2.5 py-2 ${
-                            isDarkResolvedSurface
-                              ? "border-white/10 bg-white/[0.03]"
-                              : isModernTavernSurface
-                                ? "border-black/8 bg-black/[0.02]"
-                                : "border-[#E3D2B2]/80 bg-[#F4EAD5]/85"
-                          }`}
-                        >
+                        <div className="flex items-center justify-between gap-2 border-b border-[var(--th-border,#E3D2B2)] bg-[var(--th-bg-subtle,#F4EAD5)] px-2.5 py-2">
                           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                             {presetMetaNotes.map((note) => {
                               const isSelected = activeMetaNote.id === note.id;
@@ -751,17 +738,9 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                                     setSelectedMetaNoteId(note.id);
                                   }}
                                   className={`inline-flex h-6 max-w-[160px] items-center gap-1 rounded-full border px-2.5 text-[12px] leading-none transition-colors cursor-pointer select-none ${
-                                    isDarkResolvedSurface
-                                      ? isSelected
-                                        ? "border-[#D8B986]/50 bg-[#D8B986]/15 text-[#F9FAFB] font-medium"
-                                        : "border-white/10 bg-white/[0.04] text-[#9CA3AF] hover:border-white/20 hover:bg-white/[0.08] hover:text-[#E5E7EB]"
-                                      : isModernTavernSurface
-                                        ? isSelected
-                                          ? "border-[#9E3B49]/40 bg-[#9E3B49]/[0.08] text-[#1F2937] font-medium"
-                                          : "border-black/10 bg-black/[0.025] text-[#6B7280] hover:border-black/20 hover:bg-black/[0.05] hover:text-[#111827]"
-                                        : isSelected
-                                          ? "border-[#B08A4E]/80 bg-[#EFE0C2] text-[#3B2C1E] font-medium"
-                                          : "border-[#C5A265]/35 bg-[#FBF6EA]/70 text-[#7A664E] hover:border-[#C5A265]/65 hover:bg-[#F5EBD6] hover:text-[#3B2C1E]"
+                                    isSelected
+                                      ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent-soft,rgba(158,59,73,0.12))] text-[var(--th-ink-primary,#3B2C1E)] font-medium"
+                                      : "border-[var(--th-border,rgba(197,162,101,0.45))] bg-[var(--th-bg-elevated,#FFFDF8)] text-[var(--th-ink-muted,#7A664E)] hover:border-[var(--th-border-strong,#C5A265)] hover:bg-[var(--th-bg-hover,rgba(235,224,202,0.72))] hover:text-[var(--th-ink-primary,#3B2C1E)]"
                                   }`}
                                 >
                                   <span className="truncate">{note.label}</span>
@@ -777,13 +756,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                             }}
                             title="关闭 (Esc)"
                             aria-label="关闭附注"
-                            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[14px] leading-none transition-colors cursor-pointer ${
-                              isDarkResolvedSurface
-                                ? "text-[#9CA3AF] hover:bg-white/10 hover:text-[#F9FAFB]"
-                                : isModernTavernSurface
-                                  ? "text-[#6B7280] hover:bg-black/6 hover:text-[#111827]"
-                                  : "text-[#7A664E] hover:bg-[#E7D5B3]/70 hover:text-[#2A1F19]"
-                            }`}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[14px] leading-none text-[var(--th-ink-muted,#7A664E)] transition-colors hover:bg-[var(--th-bg-hover,rgba(231,213,179,0.7))] hover:text-[var(--th-ink-primary,#2A1F19)] cursor-pointer"
                           >
                             ×
                           </button>
@@ -805,7 +778,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                           )}
                         </div>
                       </div>,
-                      document.body,
+                      getTheaterPortalContainer(),
                     )}
                 </div>
               )}

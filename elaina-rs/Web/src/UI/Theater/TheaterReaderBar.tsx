@@ -285,7 +285,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
 
   if (reader.status === "idle") return null;
 
-  const isDark = isModernTavernSurface && isDarkResolvedSurface;
+  const isDark = isDarkResolvedSurface;
   const totalCount = reader.segments.length;
   const currentOrdinal = totalCount > 0 ? Math.min(totalCount, reader.currentIndex + 1) : 0;
   const segKind = reader.activeSegment?.kind ?? "narration";
@@ -312,30 +312,30 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
   const showIndexSection =
     reader.effectiveEngineMode === "dual" || reader.effectiveEngineMode === "indextts25";
 
-  const barSurfaceClass = isModernTavernSurface
-    ? isDark
-      ? "border-[var(--card-border,rgba(148,163,184,0.26))] bg-[#1E2128]/95 text-[#F3F4F6] shadow-[0_6px_20px_rgba(0,0,0,0.42)]"
-      : "border-[var(--card-border,rgba(148,163,184,0.32))] bg-white/95 text-[#1F2328] shadow-[0_4px_16px_rgba(15,23,42,0.08)]"
-    : "border-[#C5A265]/60 bg-[#FAF4E8]/96 text-[#312418] shadow-[0_4px_16px_rgba(72,54,34,0.12)]";
+  const barSurfaceClass = isDark
+    ? "border-[var(--th-border,rgba(148,163,184,0.26))] bg-[var(--th-bg-surface,#1E2128)] text-[var(--th-ink-primary,#F3F4F6)] shadow-[0_6px_20px_rgba(0,0,0,0.42)]"
+    : isModernTavernSurface
+      ? "border-[var(--card-border,rgba(148,163,184,0.32))] bg-white/95 text-[#1F2328] shadow-[0_4px_16px_rgba(15,23,42,0.08)]"
+      : "border-[#C5A265]/60 bg-[#FAF4E8]/96 text-[#312418] shadow-[0_4px_16px_rgba(72,54,34,0.12)]";
 
-  const iconBtnClass = isModernTavernSurface
-    ? isDark
-      ? "inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#D1D5DB] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-35 cursor-pointer"
-      : "inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#4B5563] transition-colors hover:bg-black/5 hover:text-[#111827] disabled:opacity-35 cursor-pointer"
-    : "inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#6B5334] transition-colors hover:bg-[#EFE4CE]/80 hover:text-[#7A2A34] disabled:opacity-35 cursor-pointer";
+  const iconBtnClass = isDark
+    ? "inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#D1D5DB] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-35 cursor-pointer"
+    : isModernTavernSurface
+      ? "inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#4B5563] transition-colors hover:bg-black/5 hover:text-[#111827] disabled:opacity-35 cursor-pointer"
+      : "inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#6B5334] transition-colors hover:bg-[#EFE4CE]/80 hover:text-[#7A2A34] disabled:opacity-35 cursor-pointer";
 
   const subtlePillClass = (active: boolean) =>
-    isModernTavernSurface
+    isDark
       ? active
-        ? isDark
-          ? "border-[var(--card-accent,#9CA3AF)] bg-white/12 text-white font-medium"
-          : "border-[var(--card-accent,#374151)] bg-[var(--card-tint,rgba(107,114,128,0.10))] text-[var(--card-accent-ink,#111827)] font-medium"
-        : isDark
-          ? "border-white/10 bg-white/[0.03] text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.08]"
+        ? "border-[var(--th-accent,#D8B986)] bg-white/12 text-white font-medium"
+        : "border-white/10 bg-white/[0.03] text-[#9CA3AF] hover:text-[#F3F4F6] hover:bg-white/[0.08]"
+      : isModernTavernSurface
+        ? active
+          ? "border-[var(--card-accent,#374151)] bg-[var(--card-tint,rgba(107,114,128,0.10))] text-[var(--card-accent-ink,#111827)] font-medium"
           : "border-black/10 bg-black/[0.02] text-[#4B5563] hover:text-[#111827] hover:bg-black/[0.05]"
-      : active
-        ? "border-[#9E3B49]/60 bg-[#9E3B49]/12 text-[#7A2A34] font-medium"
-        : "border-[#C5A265]/45 bg-[#F4EBD7]/65 text-[#6A5233] hover:bg-[#EFE2C6]";
+        : active
+          ? "border-[#9E3B49]/60 bg-[#9E3B49]/12 text-[#7A2A34] font-medium"
+          : "border-[#C5A265]/45 bg-[#F4EBD7]/65 text-[#6A5233] hover:bg-[#EFE2C6]";
 
   const inputClass = isDark
     ? "w-full rounded-md border border-white/15 bg-[#13151A] px-2.5 py-1.5 text-[12px] font-mono text-[#F3F4F6] focus:border-[var(--card-accent,#9CA3AF)] focus:outline-none"
@@ -384,11 +384,11 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
             reader.togglePlayPause();
           }}
           className={
-            isModernTavernSurface
-              ? isDark
-                ? "inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--card-accent,#9CA3AF)] bg-white/10 text-white transition-colors hover:bg-white/16 cursor-pointer"
-                : "inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--card-accent,#374151)] bg-[var(--card-tint,rgba(107,114,128,0.10))] text-[var(--card-accent-ink,#111827)] transition-colors hover:opacity-90 cursor-pointer"
-              : "inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#9E3B49]/55 bg-[#9E3B49]/10 text-[#7A2A34] transition-colors hover:bg-[#9E3B49]/18 cursor-pointer"
+            isDark
+              ? "inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--th-accent,#D8B986)] bg-white/10 text-white transition-colors hover:bg-white/16 cursor-pointer"
+              : isModernTavernSurface
+                ? "inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--card-accent,#374151)] bg-[var(--card-tint,rgba(107,114,128,0.10))] text-[var(--card-accent-ink,#111827)] transition-colors hover:opacity-90 cursor-pointer"
+                : "inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#9E3B49]/55 bg-[#9E3B49]/10 text-[#7A2A34] transition-colors hover:bg-[#9E3B49]/18 cursor-pointer"
           }
           title={isLoading ? "语音合成中…" : isPlaying ? "暂停朗读" : "继续朗读"}
           aria-label={isLoading ? "语音合成中" : isPlaying ? "暂停朗读" : "继续朗读"}
@@ -427,16 +427,16 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
           data-testid="reader-track-badge"
           className={`inline-flex max-w-[180px] items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] ${
             segKind === "dialogue"
-              ? isModernTavernSurface
-                ? isDark
-                  ? "border-[var(--card-accent,#9CA3AF)] bg-white/10 text-[#F9FAFB]"
-                  : "border-[var(--card-accent,#4B5563)] bg-[var(--card-tint,rgba(107,114,128,0.08))] text-[var(--card-accent-ink,#111827)]"
-                : "border-[#9E3B49]/45 bg-[#9E3B49]/10 text-[#7A2A34]"
-              : isModernTavernSurface
-                ? isDark
-                  ? "border-white/12 bg-white/[0.04] text-[#D1D5DB]"
-                  : "border-black/10 bg-black/[0.03] text-[#4B5563]"
-                : "border-[#C5A265]/50 bg-[#F4EBD7]/75 text-[#6A5233]"
+              ? isDark
+                ? "border-[var(--th-accent,#D8B986)] bg-white/10 text-[#F9FAFB]"
+                : isModernTavernSurface
+                  ? "border-[var(--card-accent,#4B5563)] bg-[var(--card-tint,rgba(107,114,128,0.08))] text-[var(--card-accent-ink,#111827)]"
+                  : "border-[#9E3B49]/45 bg-[#9E3B49]/10 text-[#7A2A34]"
+              : isDark
+                ? "border-white/12 bg-white/[0.04] text-[#D1D5DB]"
+                : isModernTavernSurface
+                  ? "border-black/10 bg-black/[0.03] text-[#4B5563]"
+                  : "border-[#C5A265]/50 bg-[#F4EBD7]/75 text-[#6A5233]"
           }`}
           title={activeSpeakerLabel ? `对白 · ${activeSpeakerLabel}` : undefined}
         >
@@ -541,11 +541,11 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
             <div
               data-testid="reader-voice-popover"
               className={`theater-subpanel absolute right-0 bottom-full z-40 mb-2 w-[408px] max-w-[94vw] max-h-[74vh] overflow-y-auto rounded-xl border p-3.5 text-[12.5px] shadow-xl ${
-                isModernTavernSurface
-                  ? isDark
-                    ? "border-[var(--card-border,rgba(148,163,184,0.28))] bg-[#1B1D22] text-[#F3F4F6]"
-                    : "border-[var(--card-border,rgba(148,163,184,0.34))] bg-white text-[#1F2328]"
-                  : "border-[#C5A265]/70 bg-[#FAF4E8] text-[#312418]"
+                isDark
+                  ? "border-[var(--th-border,rgba(148,163,184,0.28))] bg-[var(--th-bg-surface,#1B1D22)] text-[var(--th-ink-primary,#F3F4F6)]"
+                  : isModernTavernSurface
+                    ? "border-[var(--card-border,rgba(148,163,184,0.34))] bg-white text-[#1F2328]"
+                    : "border-[#C5A265]/70 bg-[#FAF4E8] text-[#312418]"
               }`}
             >
               <div className="mb-2.5 flex items-center justify-between gap-2">

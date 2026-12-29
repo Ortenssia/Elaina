@@ -21,6 +21,7 @@ import {
   stripInternalRetryParams,
 } from "../../../Service/theaterMediaProxy";
 import { normalizeStaticLightHtmlFragment } from "./tavernCompatPipeline";
+import { buildSharedMarkdownCss } from "./sharedMarkdownCss";
 
 export interface TheaterLightShadowWidgetProps {
   html: string;
@@ -586,77 +587,7 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           color: var(--SmartThemeBodyColor);
           user-select: none;
         }
-        pre.elaina-md-codeblock {
-          margin: 8px 0 4px;
-          padding: 10px 12px;
-          border-radius: 8px;
-          border: 1px solid var(--SmartThemeBorderColor, rgba(148, 163, 184, 0.28));
-          background: ${isDarkHost ? "rgba(17, 19, 24, 0.88)" : "rgba(246, 244, 239, 0.92)"};
-          color: var(--SmartThemeBodyColor);
-          font-family: var(--font-serif, "LXGW WenKai", "Noto Serif SC", serif);
-          font-size: 0.92em;
-          line-height: 1.65;
-          white-space: pre-wrap;
-          word-break: break-word;
-          overflow-x: auto;
-        }
-        pre.elaina-md-codeblock > code {
-          font-family: inherit;
-          background: transparent;
-          padding: 0;
-        }
-        blockquote.elaina-md-blockquote {
-          margin: 8px 0;
-          padding: 6px 12px;
-          border-left: 3px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #9E3B49) 55%, transparent);
-          border-radius: 0 7px 7px 0;
-          background: ${isDarkHost ? "rgba(148, 163, 184, 0.08)" : "rgba(197, 162, 101, 0.10)"};
-          color: inherit;
-        }
-        hr.elaina-md-hr {
-          border: 0;
-          height: 1px;
-          margin: 10px 0;
-          background: ${isDarkHost ? "rgba(148, 163, 184, 0.24)" : "rgba(197, 162, 101, 0.36)"};
-        }
-        .elaina-md-heading {
-          margin: 10px 0 6px;
-          font-weight: 650;
-          line-height: 1.4;
-          color: var(--SmartThemeBodyColor);
-          letter-spacing: 0.01em;
-        }
-        .elaina-md-h1 { font-size: 1.24em; }
-        .elaina-md-h2 { font-size: 1.15em; }
-        .elaina-md-h3 { font-size: 1.08em; }
-        .elaina-md-h4 { font-size: 1.02em; }
-        .elaina-md-h5 { font-size: 0.96em; opacity: 0.92; }
-        .elaina-md-h6 { font-size: 0.92em; opacity: 0.86; }
-        ul.elaina-md-list,
-        ol.elaina-md-olist {
-          margin: 6px 0 8px;
-          padding-left: 1.45em;
-          line-height: 1.65;
-        }
-        ul.elaina-md-list { list-style-type: disc; }
-        ol.elaina-md-olist { list-style-type: decimal; }
-        .elaina-md-list > li { margin: 2px 0; }
-        .elaina-md-list > li::marker {
-          color: ${isDarkHost ? "rgba(216, 185, 134, 0.78)" : "rgba(138, 104, 59, 0.78)"};
-        }
-        p.elaina-md-p {
-          margin: 6px 0;
-          line-height: 1.65;
-        }
-        code.elaina-md-inline-code {
-          padding: 0.1em 0.38em;
-          border-radius: 4px;
-          font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-          font-size: 0.9em;
-          background: ${isDarkHost ? "rgba(148, 163, 184, 0.14)" : "rgba(197, 162, 101, 0.16)"};
-          border: 1px solid ${isDarkHost ? "rgba(148, 163, 184, 0.28)" : "rgba(197, 162, 101, 0.35)"};
-          color: inherit;
-        }
+        ${buildSharedMarkdownCss(":host", "shadow", { isDark: isDarkHost })}
         hr {
           border: 0;
           height: 1px;
@@ -769,15 +700,24 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           const fallback = document.createElement(isCompact ? "button" : "span");
           if (fallback instanceof HTMLButtonElement) fallback.type = "button";
           fallback.setAttribute("data-elaina-img-fallback", "1");
+          const fallbackBorder = isDarkHost
+            ? "var(--SmartThemeBorderColor, rgba(148,163,184,0.34))"
+            : "var(--SmartThemeBorderColor, rgba(197,162,101,0.52))";
+          const fallbackBg = isDarkHost
+            ? "var(--SmartThemeChatTintColor, rgba(30,34,42,0.92))"
+            : "var(--SmartThemeChatTintColor, rgba(250,243,228,0.88))";
+          const fallbackInk = isDarkHost
+            ? "var(--SmartThemeBodyColor, #D1D5DB)"
+            : "var(--SmartThemeBodyColor, #6E5438)";
           if (isCompact) {
             fallback.title = `加载失败，点击重试${img.alt ? `（${img.alt}）` : ""}`;
             fallback.setAttribute("aria-label", fallback.title);
             fallback.style.cssText =
-              "display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;min-width:20px;min-height:20px;max-width:64px;max-height:64px;padding:0;border-radius:9999px;border:1px solid rgba(197,162,101,0.52);background:rgba(250,243,228,0.88);color:#7A542E;font-size:13px;line-height:1;cursor:pointer;box-sizing:border-box;";
+              `display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;min-width:20px;min-height:20px;max-width:64px;max-height:64px;padding:0;border-radius:9999px;border:1px solid ${fallbackBorder};background:${fallbackBg};color:${fallbackInk};font-size:13px;line-height:1;cursor:pointer;box-sizing:border-box;`;
             fallback.textContent = "↻";
           } else {
             fallback.style.cssText =
-              "display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;border:1px solid rgba(197,162,101,0.55);background:#FAF3E4;color:#7A542E;font-size:11px;cursor:pointer;";
+              `display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;border:1px solid ${fallbackBorder};background:${fallbackBg};color:${fallbackInk};font-size:11px;cursor:pointer;`;
             fallback.textContent = `▲ 插图暂不可达${img.alt ? `（${img.alt}）` : ""} · 点击重试`;
           }
           fallback.addEventListener("click", (ev) => {

@@ -1,3 +1,5 @@
+@import "./theaterTokens.css";
+
 /* 《妮可冒险谭》 Unified Sunlit Cotton-Rag Parchment Open Folio (60fps GPU-Composited) */
 
 .theater-book-spread {
@@ -728,7 +730,7 @@
 
 /* ── Sunlit Cotton-Rag Parchment Grimoire Shared Tactile Surfaces (Anti-Flat Craft) ── */
 
-.grimoire-sheet {
+.grimoire-sheet:not(.th-popover-surface) {
   background: linear-gradient(180deg, #fcf8ee 0%, #f5eddc 100%);
   border: 1px solid rgba(178, 142, 84, 0.62);
   border-radius: 3px;
@@ -1282,7 +1284,7 @@
     width: min(390px, 88%);
     border-top: 1px solid rgba(197, 162, 101, 0.36);
     border-top-left-radius: 10px;
-    z-index: 38;
+    z-index: var(--th-z-dock, 35);
     box-shadow: -14px 0 36px rgba(42, 28, 16, 0.24);
   }
 }
@@ -1307,7 +1309,7 @@
   max-width: 86%;
   border-top: 1px solid rgba(197, 162, 101, 0.36);
   border-top-left-radius: 10px;
-  z-index: 38;
+  z-index: var(--th-z-dock, 35);
   box-shadow: -14px 0 36px rgba(42, 28, 16, 0.24);
 }
 
@@ -1954,11 +1956,11 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
  * Grimoire (`parchment`, `data-modern-chrome="0"`) remains 100% untouched.
  * ============================================================================ */
 
-/* 1. Shared Grimoire Surface Primitives -> Clean Porcelain Light */
-.theater-stage-root[data-modern-chrome="1"] .parchment-page,
-.theater-stage-root[data-modern-chrome="1"] .grimoire-sheet,
-.theater-stage-root[data-modern-chrome="1"] .grimoire-floating-card,
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel {
+/* 1. Shared Grimoire Surface Primitives -> Clean Porcelain Light (leave `.th-popover-surface` driven by `--th-*` tokens) */
+.theater-stage-root[data-modern-chrome="1"] .parchment-page:not(.th-popover-surface),
+.theater-stage-root[data-modern-chrome="1"] .grimoire-sheet:not(.th-popover-surface),
+.theater-stage-root[data-modern-chrome="1"] .grimoire-floating-card:not(.th-popover-surface),
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel:not(.th-popover-surface) {
   background: #ffffff !important;
   background-image: none !important;
   border-color: var(--card-border, rgba(148, 163, 184, 0.30)) !important;
@@ -1967,7 +1969,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   font-family: var(--font-sans) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .grimoire-sheet,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-sheet:not(.th-popover-surface),
 .theater-stage-root[data-modern-chrome="1"] .theater-codex-surface {
   border-radius: 12px !important;
 }
@@ -2136,12 +2138,12 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   background: var(--card-border, rgba(148, 163, 184, 0.24)) !important;
 }
 
-/* 2. Scoped Tailwind Warm-Parchment Override inside `.theater-subpanel` (Light Mode) */
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is([class^="bg-[#F"], [class*=" bg-[#F"], [class^="bg-[#E"], [class*=" bg-[#E"]) {
+/* 2. Scoped Tailwind Warm-Parchment Override inside legacy `.theater-subpanel` & `.th-popover-surface` descendants (Light Mode) */
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is([class^="bg-[#F"], [class*=" bg-[#F"], [class^="bg-[#E"], [class*=" bg-[#E"]) {
   background-color: #f7f8fa !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#FFF"], [class*=" bg-[#FFF"],
   [class^="bg-[#FBF"], [class*=" bg-[#FBF"],
   [class^="bg-[#FCF"], [class*=" bg-[#FCF"],
@@ -2154,7 +2156,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   background-color: #ffffff !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F2E3"], [class*=" bg-[#F2E3"],
   [class^="bg-[#F3DD"], [class*=" bg-[#F3DD"],
   [class^="bg-[#F3DF"], [class*=" bg-[#F3DF"],
@@ -2180,21 +2182,21 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   background-color: var(--card-tint, rgba(107, 114, 128, 0.10)) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class*="hover:bg-[#F"]:hover,
   [class*="hover:bg-[#E"]:hover
 ) {
   background-color: var(--card-tint, rgba(107, 114, 128, 0.08)) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class*="bg-[#C5A"],
   [class*="bg-[#D9C"]
 ) {
   background-color: var(--card-border, rgba(148, 163, 184, 0.28)) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#9E3B49]"], [class*=" bg-[#9E3B49]"],
   [class^="bg-[#8E3535]"], [class*=" bg-[#8E3535]"],
   [class^="bg-[#8E333C]"], [class*=" bg-[#8E333C]"],
@@ -2206,7 +2208,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: #ffffff !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class*="shadow-[inset_2px_0_0_#8E3535]"],
   [class*="shadow-[inset_3px_0_0_#8E3535]"],
   [class*="shadow-[inset_3px_0_0_#9E3B49]"]
@@ -2214,7 +2216,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   box-shadow: inset 3px 0 0 var(--card-accent, #4b5563) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="border-[#A"], [class*=" border-[#A"],
   [class^="border-[#B"], [class*=" border-[#B"],
   [class^="border-[#C"], [class*=" border-[#C"],
@@ -2224,7 +2226,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   border-color: var(--card-border, rgba(148, 163, 184, 0.28)) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="border-[#7A"], [class*=" border-[#7A"],
   [class^="border-[#8E"], [class*=" border-[#8E"],
   [class^="border-[#9C"], [class*=" border-[#9C"],
@@ -2234,7 +2236,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   border-color: var(--card-accent, #4b5563) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#1"], [class*=" text-[#1"],
   [class^="text-[#2"], [class*=" text-[#2"],
   [class^="text-[#3"], [class*=" text-[#3"],
@@ -2243,7 +2245,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: #1f2328 !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#5"], [class*=" text-[#5"],
   [class^="text-[#6"], [class*=" text-[#6"],
   [class^="text-[#7"], [class*=" text-[#7"],
@@ -2253,7 +2255,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: #4b5563 !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#7A2A34]"], [class*=" text-[#7A2A34]"],
   [class^="text-[#7C2432]"], [class*=" text-[#7C2432]"],
   [class^="text-[#7D2828]"], [class*=" text-[#7D2828]"],
@@ -2279,26 +2281,26 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: var(--card-accent-ink, #1f2937) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#FDF8EE]"], [class*=" text-[#FDF8EE]"],
   [class^="text-[#FBF7EE]"], [class*=" text-[#FBF7EE]"]
 ) {
   color: #ffffff !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"] .theater-subpanel [class*="divide-[#"] > :not([hidden]) ~ :not([hidden]) {
+.theater-stage-root[data-modern-chrome="1"] :is(.theater-subpanel, .th-popover-surface) [class*="divide-[#"] > :not([hidden]) ~ :not([hidden]) {
   border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
 }
 
 /* 3. Dark Modern Stage (`data-modern-chrome="1"` + `data-adaptive-dark="1"` or `nocturne`) -> Deep Neutral Slate */
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .parchment-page,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-sheet,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-floating-card,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel,
-.theater-stage-root[data-stage-theme="nocturne"] .parchment-page,
-.theater-stage-root[data-stage-theme="nocturne"] .grimoire-sheet,
-.theater-stage-root[data-stage-theme="nocturne"] .grimoire-floating-card,
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel {
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .parchment-page:not(.th-popover-surface),
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-sheet:not(.th-popover-surface),
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-floating-card:not(.th-popover-surface),
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel:not(.th-popover-surface),
+.theater-stage-root[data-stage-theme="nocturne"] .parchment-page:not(.th-popover-surface),
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-sheet:not(.th-popover-surface),
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-floating-card:not(.th-popover-surface),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel:not(.th-popover-surface) {
   background: #1b1d22 !important;
   background-image: none !important;
   border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
@@ -2332,14 +2334,14 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ledger-input,
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ledger-area,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel select,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel input,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel textarea,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) select,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) textarea,
 .theater-stage-root[data-stage-theme="nocturne"] .grimoire-ledger-input,
 .theater-stage-root[data-stage-theme="nocturne"] .grimoire-ledger-area,
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel select,
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel input,
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel textarea {
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) select,
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) textarea {
   background-color: #141518 !important;
   border-color: var(--card-border, rgba(148, 163, 184, 0.26)) !important;
   color: #f3f4f6 !important;
@@ -2397,6 +2399,62 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   background: rgba(255, 255, 255, 0.08) !important;
   border-bottom-color: var(--card-accent, #e5e7eb) !important;
   color: #f9fafb !important;
+}
+
+/* Scoped Theater form controls (`--th-*` token-driven) so global dark-workbench
+   `index.css` range/checkbox styles never bleed into Parchment or Modern Theater stages. */
+.theater-stage-root input[type="range"] {
+  height: 1.2rem;
+}
+
+.theater-stage-root input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--th-border, rgba(197, 162, 101, 0.45));
+  border: none;
+  box-shadow: inset 0 1px 1px rgba(72, 54, 34, 0.12);
+}
+
+.theater-stage-root input[type="range"]::-webkit-slider-thumb {
+  margin-top: -4.5px;
+  height: 14px;
+  width: 14px;
+  background: var(--th-accent, #9e3b49);
+  border: 2px solid var(--th-bg-elevated, #fffdf8);
+  box-shadow: 0 1px 4px rgba(40, 28, 14, 0.24);
+}
+
+.theater-stage-root input[type="checkbox"],
+.theater-stage-root input[type="radio"] {
+  border-color: var(--th-border-strong, #c5a265);
+  background-color: var(--th-bg-elevated, #fffdf8);
+  box-shadow: none;
+}
+
+.theater-stage-root input[type="checkbox"]:hover,
+.theater-stage-root input[type="radio"]:hover {
+  border-color: var(--th-accent, #9e3b49);
+  background-color: var(--th-bg-subtle, #f4e9d6);
+  box-shadow: 0 0 0 2px var(--th-accent-soft, rgba(158, 59, 73, 0.12));
+}
+
+.theater-stage-root input[type="checkbox"]:checked {
+  background: var(--th-accent, #9e3b49);
+  border-color: var(--th-accent, #9e3b49);
+  box-shadow: none;
+}
+
+.theater-stage-root input[type="checkbox"]:checked::after {
+  border-color: var(--th-accent-ink, #fdf8ee);
+}
+
+.theater-stage-root input[type="radio"]:checked {
+  border-color: var(--th-accent, #9e3b49);
+  box-shadow: none;
+}
+
+.theater-stage-root input[type="radio"]:checked::after {
+  background: var(--th-accent, #9e3b49);
 }
 
 /* Scoped modern & dark range slider refinement inside Theater stage */
@@ -2475,13 +2533,13 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   background: #141518 !important;
 }
 
-/* Exhaustive dark-mode background override: ZERO bright parchment/cream/white fills inside `.theater-subpanel` */
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+/* Exhaustive dark-mode background override: ZERO bright parchment/cream/white fills inside legacy `.theater-subpanel` / `.th-popover-surface` descendants */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F"], [class*=" bg-[#F"],
   [class^="bg-[#E"], [class*=" bg-[#E"],
   [class^="bg-white"], [class*=" bg-white"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F"], [class*=" bg-[#F"],
   [class^="bg-[#E"], [class*=" bg-[#E"],
   [class^="bg-white"], [class*=" bg-white"]
@@ -2490,7 +2548,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 }
 
 /* Subtle dark header/toolbar strip fills */
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F5EC"], [class*=" bg-[#F5EC"],
   [class^="bg-[#F5EB"], [class*=" bg-[#F5EB"],
   [class^="bg-[#F4EB"], [class*=" bg-[#F4EB"],
@@ -2504,7 +2562,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   [class^="bg-[#EDE"], [class*=" bg-[#EDE"],
   [class^="bg-[#EAD"], [class*=" bg-[#EAD"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F5EC"], [class*=" bg-[#F5EC"],
   [class^="bg-[#F5EB"], [class*=" bg-[#F5EB"],
   [class^="bg-[#F4EB"], [class*=" bg-[#F4EB"],
@@ -2522,7 +2580,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 }
 
 /* Selected / active items & badges in dark mode (elevated dark slate + subtle card accent tint, >= 4.5:1 contrast) */
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F2E3"], [class*=" bg-[#F2E3"],
   [class^="bg-[#F3DD"], [class*=" bg-[#F3DD"],
   [class^="bg-[#F3DF"], [class*=" bg-[#F3DF"],
@@ -2547,7 +2605,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   [class^="bg-[#EEF1"], [class*=" bg-[#EEF1"],
   [class^="bg-[#EEF2"], [class*=" bg-[#EEF2"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#F2E3"], [class*=" bg-[#F2E3"],
   [class^="bg-[#F3DD"], [class*=" bg-[#F3DD"],
   [class^="bg-[#F3DF"], [class*=" bg-[#F3DF"],
@@ -2575,18 +2633,18 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   background-color: color-mix(in srgb, var(--card-accent, #9ca3af) 18%, #1e2128) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class*="hover:bg-[#F"]:hover,
   [class*="hover:bg-[#E"]:hover
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class*="hover:bg-[#F"]:hover,
   [class*="hover:bg-[#E"]:hover
 ) {
   background-color: rgba(255, 255, 255, 0.06) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#9E3B49]"], [class*=" bg-[#9E3B49]"],
   [class^="bg-[#8E3535]"], [class*=" bg-[#8E3535]"],
   [class^="bg-[#8E333C]"], [class*=" bg-[#8E333C]"],
@@ -2594,7 +2652,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   [class^="bg-[#7A2A34]"], [class*=" bg-[#7A2A34]"],
   [class^="bg-[#38487E]"], [class*=" bg-[#38487E]"]
 ):not([class*="bg-[#9E3B49]/"]):not([class*="bg-[#38487E]/"]),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="bg-[#9E3B49]"], [class*=" bg-[#9E3B49]"],
   [class^="bg-[#8E3535]"], [class*=" bg-[#8E3535]"],
   [class^="bg-[#8E333C]"], [class*=" bg-[#8E333C]"],
@@ -2607,13 +2665,13 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 }
 
 /* Exhaustive dark-mode text override: ZERO dark-brown/black text left on dark slate */
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#1"], [class*=" text-[#1"],
   [class^="text-[#2"], [class*=" text-[#2"],
   [class^="text-[#3"], [class*=" text-[#3"],
   [class^="text-[#4"], [class*=" text-[#4"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#1"], [class*=" text-[#1"],
   [class^="text-[#2"], [class*=" text-[#2"],
   [class^="text-[#3"], [class*=" text-[#3"],
@@ -2622,12 +2680,12 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: #f3f4f6 !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#5"], [class*=" text-[#5"],
   [class^="text-[#6"], [class*=" text-[#6"],
   [class^="text-[#7"], [class*=" text-[#7"]
 ):not([class*="text-[#6EE7B7]"]),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#5"], [class*=" text-[#5"],
   [class^="text-[#6"], [class*=" text-[#6"],
   [class^="text-[#7"], [class*=" text-[#7"]
@@ -2635,18 +2693,18 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: #d1d5db !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#8"], [class*=" text-[#8"],
   [class^="text-[#9"], [class*=" text-[#9"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#8"], [class*=" text-[#8"],
   [class^="text-[#9"], [class*=" text-[#9"]
 ) {
   color: #9ca3af !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#7A2A34]"], [class*=" text-[#7A2A34]"],
   [class^="text-[#7C2432]"], [class*=" text-[#7C2432]"],
   [class^="text-[#7D2828]"], [class*=" text-[#7D2828]"],
@@ -2669,7 +2727,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   [class^="text-[#334A78]"], [class*=" text-[#334A78]"],
   [class^="text-[#3858A8]"], [class*=" text-[#3858A8]"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#7A2A34]"], [class*=" text-[#7A2A34]"],
   [class^="text-[#7C2432]"], [class*=" text-[#7C2432]"],
   [class^="text-[#7D2828]"], [class*=" text-[#7D2828]"],
@@ -2695,11 +2753,11 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   color: var(--card-accent-ink, #f9fafb) !important;
 }
 
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#FDF8EE]"], [class*=" text-[#FDF8EE]"],
   [class^="text-[#FBF7EE]"], [class*=" text-[#FBF7EE]"]
 ),
-.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+.theater-stage-root[data-stage-theme="nocturne"] :is(.theater-subpanel, .th-popover-surface) :is(
   [class^="text-[#FDF8EE]"], [class*=" text-[#FDF8EE]"],
   [class^="text-[#FBF7EE]"], [class*=" text-[#FBF7EE]"]
 ) {
@@ -3685,7 +3743,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   margin-bottom: 5px;
   padding-bottom: 4px;
   border-bottom: 1px dashed rgba(112, 99, 80, 0.38);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--th-font-mono);
   font-size: 9.5px;
   color: #6d5f4c;
 }
@@ -3720,7 +3778,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--th-font-mono);
   font-size: 9.5px;
   letter-spacing: 0.06em;
   color: #0e7490;
@@ -3778,7 +3836,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   }
 }
 
-/* ── Parchment (`书卷`) <details> Foldout Markdown Styling ── */
+/* ── Unified Main-DOM `<details>` Foldout Markdown Styling (`--th-*` aligned with `sharedMarkdownCss.ts`) ── */
 .theater-grimoire-foldout-md > :first-child {
   margin-top: 0;
 }
@@ -3791,41 +3849,36 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   margin: 0.65rem 0 0.35rem;
   font-weight: 650;
   line-height: 1.42;
-  color: #3a2a1b;
+  color: var(--th-ink-primary, #2f2318);
+  letter-spacing: 0.01em;
 }
 
-.theater-grimoire-foldout-md.is-dark .elaina-md-heading {
-  color: #f0e6d4;
-}
-
-.theater-grimoire-foldout-md .elaina-md-h1 { font-size: 1.2em; }
-.theater-grimoire-foldout-md .elaina-md-h2 { font-size: 1.13em; }
-.theater-grimoire-foldout-md .elaina-md-h3 { font-size: 1.07em; }
+.theater-grimoire-foldout-md .elaina-md-h1 { font-size: 1.22em; }
+.theater-grimoire-foldout-md .elaina-md-h2 { font-size: 1.14em; }
+.theater-grimoire-foldout-md .elaina-md-h3 { font-size: 1.08em; }
 .theater-grimoire-foldout-md .elaina-md-h4 { font-size: 1.02em; }
 .theater-grimoire-foldout-md .elaina-md-h5 { font-size: 0.96em; opacity: 0.92; }
 .theater-grimoire-foldout-md .elaina-md-h6 { font-size: 0.92em; opacity: 0.86; }
 
+.theater-grimoire-foldout-md hr.elaina-md-hr,
 .theater-grimoire-foldout-md .elaina-md-hr {
   border: 0;
   height: 1px;
-  margin: 0.6rem 0;
-  background: rgba(184, 150, 94, 0.38);
+  margin: 0.65rem 0;
+  background: var(--th-border, rgba(197, 162, 101, 0.42));
 }
 
-.theater-grimoire-foldout-md.is-dark .elaina-md-hr {
-  background: rgba(148, 163, 184, 0.24);
-}
-
+.theater-grimoire-foldout-md p.elaina-md-p,
 .theater-grimoire-foldout-md .elaina-md-p {
-  margin: 0.35rem 0;
-  line-height: 1.72;
+  margin: 0.38rem 0;
+  line-height: 1.68;
 }
 
 .theater-grimoire-foldout-md ul.elaina-md-list,
 .theater-grimoire-foldout-md ol.elaina-md-olist {
-  margin: 0.35rem 0 0.5rem;
-  padding-left: 1.35rem;
-  line-height: 1.68;
+  margin: 0.38rem 0 0.5rem;
+  padding-left: 1.4em;
+  line-height: 1.66;
 }
 
 .theater-grimoire-foldout-md ul.elaina-md-list {
@@ -3836,68 +3889,65 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
   list-style-type: decimal;
 }
 
-.theater-grimoire-foldout-md .elaina-md-list > li {
+.theater-grimoire-foldout-md .elaina-md-list > li,
+.theater-grimoire-foldout-md .elaina-md-olist > li {
   margin: 0.15rem 0;
 }
 
-.theater-grimoire-foldout-md .elaina-md-list > li::marker {
-  color: rgba(138, 104, 59, 0.78);
+.theater-grimoire-foldout-md .elaina-md-list > li::marker,
+.theater-grimoire-foldout-md .elaina-md-olist > li::marker {
+  color: var(--th-ink-muted, #8a7354);
 }
 
-.theater-grimoire-foldout-md.is-dark .elaina-md-list > li::marker {
-  color: rgba(216, 185, 134, 0.78);
-}
-
+.theater-grimoire-foldout-md blockquote.elaina-md-blockquote,
 .theater-grimoire-foldout-md .elaina-md-blockquote {
-  margin: 0.45rem 0;
-  padding: 0.35rem 0.65rem;
-  border-left: 2.5px solid rgba(158, 59, 73, 0.55);
-  border-radius: 0 6px 6px 0;
-  background: rgba(197, 162, 101, 0.1);
+  margin: 0.5rem 0;
+  padding: 0.38rem 0.7rem;
+  border-left: 3px solid color-mix(in srgb, var(--th-accent, #9e3b49) 55%, transparent);
+  border-radius: 0 7px 7px 0;
+  background: var(--th-accent-soft, rgba(197, 162, 101, 0.1));
+  color: inherit;
 }
 
-.theater-grimoire-foldout-md.is-dark .elaina-md-blockquote {
-  border-left-color: rgba(216, 185, 134, 0.55);
-  background: rgba(148, 163, 184, 0.08);
-}
-
+.theater-grimoire-foldout-md code.elaina-md-code,
+.theater-grimoire-foldout-md .elaina-md-code,
+.theater-grimoire-foldout-md code.elaina-md-inline-code,
 .theater-grimoire-foldout-md .elaina-md-inline-code {
-  padding: 0.06em 0.34em;
+  padding: 0.08em 0.36em;
   border-radius: 4px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--th-font-mono);
   font-size: 0.9em;
-  background: rgba(197, 162, 101, 0.16);
-  border: 1px solid rgba(197, 162, 101, 0.34);
+  background: var(--th-bg-subtle, rgba(197, 162, 101, 0.16));
+  border: 1px solid var(--th-border, rgba(197, 162, 101, 0.35));
+  color: inherit;
 }
 
-.theater-grimoire-foldout-md.is-dark .elaina-md-inline-code {
-  background: rgba(148, 163, 184, 0.14);
-  border-color: rgba(148, 163, 184, 0.28);
-}
-
+.theater-grimoire-foldout-md pre.elaina-md-codeblock,
 .theater-grimoire-foldout-md .elaina-md-codeblock {
   margin: 0.5rem 0;
-  padding: 0.55rem 0.7rem;
-  border-radius: 7px;
-  border: 1px solid rgba(197, 162, 101, 0.32);
-  background: rgba(255, 253, 246, 0.72);
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--th-border, rgba(197, 162, 101, 0.36));
+  background: var(--th-bg-elevated, rgba(255, 253, 246, 0.78));
+  color: var(--th-ink-primary, #2f2318);
+  font-family: var(--th-font-mono);
+  font-size: 0.9em;
+  line-height: 1.62;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-x: auto;
 }
 
-.theater-grimoire-foldout-md.is-dark .elaina-md-codeblock {
-  border-color: rgba(148, 163, 184, 0.24);
-  background: rgba(15, 18, 24, 0.84);
+.theater-grimoire-foldout-md pre.elaina-md-codeblock > code {
+  font-family: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
 }
 
 .theater-grimoire-foldout-md strong {
   font-weight: 650;
-  color: #322215;
-}
-
-.theater-grimoire-foldout-md.is-dark strong {
-  color: #f3ece0;
+  color: var(--th-ink-primary, #2f2318);
 }
 
 .theater-grimoire-foldout-md em {
