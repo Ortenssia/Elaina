@@ -2260,6 +2260,23 @@ fn build_persona_analyzer_messages(
     incremental_turns: &[String],
 ) -> Vec<Value> {
     let mut prompt = resolve_task_prompt_template(task, card, worldbooks);
+    // Auto-upgrade stale persisted `mind_four_journal` prompt snapshots (e.g. inherited from
+    // card preferences saved before Increment F) that still instruct legacy `recordObservation`
+    // ops instead of the dynamic ideology (`updateIdeologyDomain`) + Eros (`updateErosAxis`) schema.
+    if task.prompt_key.trim().is_empty()
+        && task.id.trim() == "mind_four_journal"
+        && !prompt.contains("updateIdeologyDomain")
+    {
+        if let Some(fresh_builtin) =
+            crate::domain::stage::living_mind_four_persona_analyzer_config()
+                .tasks
+                .into_iter()
+                .next()
+                .map(|t| t.prompt_template)
+        {
+            prompt = fresh_builtin;
+        }
+    }
     prompt = prompt
         .replace("{{char}}", &card.name)
         .replace("{{user}}", &persona.name);
@@ -4077,6 +4094,23 @@ fn build_living_mind_four_analyzer_messages(
     player_names: &[&str],
 ) -> Vec<Value> {
     let mut prompt = resolve_task_prompt_template(task, card, worldbooks);
+    // Auto-upgrade stale persisted `mind_four_journal` prompt snapshots (e.g. inherited from
+    // card preferences saved before Increment F) that still instruct legacy `recordObservation`
+    // ops instead of the dynamic ideology (`updateIdeologyDomain`) + Eros (`updateErosAxis`) schema.
+    if task.prompt_key.trim().is_empty()
+        && task.id.trim() == "mind_four_journal"
+        && !prompt.contains("updateIdeologyDomain")
+    {
+        if let Some(fresh_builtin) =
+            crate::domain::stage::living_mind_four_persona_analyzer_config()
+                .tasks
+                .into_iter()
+                .next()
+                .map(|t| t.prompt_template)
+        {
+            prompt = fresh_builtin;
+        }
+    }
     prompt = prompt
         .replace("{{char}}", &card.name)
         .replace("{{user}}", &persona.name);
@@ -9876,5 +9910,57 @@ mod proxy_guard_tests {
             &["龙傲天"],
         );
         assert_eq!(extracted_fallback, "结月缘");
+    }
+
+    #[test]
+    fn living_mind_four_auto_upgrades_stale_snapshotted_prompt_template() {
+        use crate::domain::stage::{
+            default_user_persona, living_mind_four_persona_analyzer_config, CharacterCard,
+            TheaterMindJournal,
+        };
+        let mut stale_cfg = living_mind_four_persona_analyzer_config();
+        stale_cfg.tasks[0].prompt_template =
+            "旧版四元提示词：仅输出 recordObservation 与 proposeEvent。".into();
+
+        let card: CharacterCard = serde_json::from_value(serde_json::json!({
+            "id": "card_yuzuki",
+            "name": "结月缘",
+            "description": "歌姬",
+            "personality": "",
+            "firstMessage": "",
+            "scenario": "",
+            "lorebook": []
+        }))
+        .unwrap();
+        let persona = default_user_persona();
+        let journal = TheaterMindJournal::default();
+        let messages = super::build_living_mind_four_analyzer_messages(
+            &stale_cfg.tasks[0],
+            &card,
+            &persona,
+            &[],
+            &journal,
+            &[],
+            None,
+            "",
+            "",
+            "",
+            &["第1幕：客厅对话".to_string()],
+            &["龙傲天"],
+        );
+        let sys_content = messages[0]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            sys_content.contains("updateIdeologyDomain")
+                && sys_content.contains("updateErosAxis")
+                && sys_content.contains("fieldology"),
+            "stale persisted mind_four_journal snapshot must auto-upgrade to current built-in prompt"
+        );
+        assert!(
+            !sys_content.contains("旧版四元提示词"),
+            "stale legacy prompt text must not be sent to the analyzer LLM"
+        );
     }
 }
