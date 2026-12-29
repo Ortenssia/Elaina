@@ -1,12 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type {
-  TheaterCharacterCard,
-  TheaterMemoryTable,
-  TheaterPreset,
-  TheaterRegexScript,
-  TheaterSession,
-  TheaterStoryNode,
-  TheaterWorldbook,
+import {
+  theaterApi,
+  type TheaterCharacterCard,
+  type TheaterMemoryTable,
+  type TheaterPreset,
+  type TheaterRegexScript,
+  type TheaterSession,
+  type TheaterStoryNode,
+  type TheaterWorldbook,
 } from "../../Service/theaterApi";
 import {
   broadcastTheaterHostEvent,
@@ -40,6 +41,7 @@ import {
 import { isTheaterProxyUrl, stripInternalRetryParams } from "../../Service/theaterMediaProxy";
 import { dispatchOpenTheaterLightbox, resolveLocalGalleryOverride } from "./cardGallery";
 import { expandStatDataMacroStrings } from "./renderers/theaterDisplayRegex";
+import { theaterSessionStore } from "./stores/theaterSessionStore";
 export { isMvuVariableUpdateDebugScript as isMvuVariableUpdateDebugRegex } from "./renderers/theaterDisplayRegex";
 
 function normalizeSeedStatMacros(seed: SandboxSeedContext): SandboxSeedContext {
@@ -811,6 +813,145 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         return;
       }
 
+      // Handle correlated `/ruby` slash RPC messages from this origin-pinned sandbox iframe.
+      if (
+        rawData.type === "elaina_th_ruby_command" &&
+        (rawData as { instanceId?: unknown }).instanceId === instanceId
+      ) {
+        const rubyMsg = rawData as {
+          reqId?: unknown;
+          mode?: unknown;
+          key?: unknown;
+          task?: unknown;
+          json?: unknown;
+        };
+        const reqId = typeof rubyMsg.reqId === "string" ? rubyMsg.reqId : "";
+        if (!reqId) return;
+        const postRubyResult = (payload: {
+          ok: boolean;
+          key?: string;
+          content?: string;
+          error?: string;
+        }) => {
+          const win = iframeRef.current?.contentWindow;
+          if (!win) return;
+          const targetOrigin =
+            sandboxEnv.isIsolatedOrigin && sandboxEnv.origin ? sandboxEnv.origin : "*";
+          try {
+            win.postMessage(
+              {
+                channel: SANDBOX_CHANNEL,
+                instanceId,
+                type: "elaina_th_ruby_result",
+                reqId,
+                ok: payload.ok,
+                ...(payload.key !== undefined ? { key: payload.key } : {}),
+                ...(payload.content !== undefined ? { content: payload.content } : {}),
+                ...(payload.error ? { error: payload.error } : {}),
+              },
+              targetOrigin,
+            );
+          } catch {
+            // ignore if frame unloaded
+          }
+        };
+
+        const mode =
+          rubyMsg.mode === "run" ? "run" : rubyMsg.mode === "read" ? "read" : null;
+        const keyStr = typeof rubyMsg.key === "string" ? rubyMsg.key.trim() : "";
+        const taskStr = typeof rubyMsg.task === "string" ? rubyMsg.task.trim() : "";
+        const fallbackKey = keyStr || taskStr;
+        const activeSessionId = sessionIdRef.current;
+
+        if (!mode) {
+          postRubyResult({
+            ok: false,
+            key: fallbackKey,
+            content: "",
+            error: "Unsupported /ruby mode",
+          });
+          return;
+        }
+        if (!activeSessionId) {
+          postRubyResult({
+            ok: false,
+            key: fallbackKey,
+            content: "",
+            error: "No active Theater session bound",
+          });
+          return;
+        }
+
+        const activeNodeId = theaterSessionStore.getState().currentStoryNode?.id ?? null;
+        if (mode === "read") {
+          const lookupKey = keyStr || taskStr;
+          if (!lookupKey) {
+            postRubyResult({
+              ok: false,
+              key: "",
+              content: "",
+              error: "RUBY read requires key",
+            });
+            return;
+          }
+          void theaterApi
+            .rubyRead(activeSessionId, lookupKey, activeNodeId)
+            .then((res) => {
+              postRubyResult({
+                ok: Boolean(res?.found),
+                key: typeof res?.key === "string" && res.key ? res.key : lookupKey,
+                content: typeof res?.content === "string" ? res.content : "",
+              });
+            })
+            .catch((err) => {
+              postRubyResult({
+                ok: false,
+                key: lookupKey,
+                content: "",
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+          return;
+        }
+
+        const runTask = taskStr || keyStr;
+        if (!runTask) {
+          postRubyResult({
+            ok: false,
+            key: "",
+            content: "",
+            error: "RUBY run requires task",
+          });
+          return;
+        }
+        void theaterApi
+          .rubyRun(activeSessionId, runTask, activeNodeId)
+          .then((res) => {
+            if (res?.session) {
+              if (callbacksRef.current.onSessionUpdated) {
+                callbacksRef.current.onSessionUpdated(res.session);
+              } else {
+                theaterSessionStore.getHandlers().onSessionUpdated(res.session);
+              }
+            }
+            postRubyResult({
+              ok: Boolean(res?.ok),
+              key: typeof res?.key === "string" && res.key ? res.key : runTask,
+              content: typeof res?.content === "string" ? res.content : "",
+              ...(res?.error ? { error: res.error } : {}),
+            });
+          })
+          .catch((err) => {
+            postRubyResult({
+              ok: false,
+              key: runTask,
+              content: "",
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return;
+      }
+
       const msg = validateSandboxMessageEvent(event, instanceId, sandboxEnv);
       if (!msg) return;
 
@@ -1548,33 +1689,53 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     seed.stageTheme === "nocturne" ||
     (seed.stageTheme === "adaptive" && Boolean(seed.cardAccent?.isDarkCard));
 
+  const hasUsableUi = Boolean(
+    health && (health.textLen >= 20 || health.visibleElements > 0 || health.rootHeight >= 48),
+  );
+
   // Automatic circuit-breaker: only trips on fatal empty/crashed renders after probe confirms
-  // zero usable UI (never trips on healthy cards that render visible controls despite minor warnings).
+  // zero usable UI (never trips on healthy cards or clean zero-error conditional empty renders).
   const circuitBreakerReason: string | null = useMemo(() => {
-    if (bypassCircuitBreaker || !health) return null;
-    const hasUsableUi =
-      health.textLen >= 20 || health.visibleElements > 0 || health.rootHeight >= 48;
-    if (hasUsableUi) return null;
+    if (bypassCircuitBreaker || !health || hasUsableUi) return null;
     // Wait for `settled` probe before tripping so slow async remote cards can finish mounting.
     if (health.phase !== "settled") return null;
     if (health.scriptErrorCount > 0) {
       const firstErr = diagnostics?.scriptErrors?.[0] ?? "卡内脚本抛出未捕获异常";
       return `脚本运行异常导致界面未能渲染（${firstErr}）`;
     }
-    if (health.phase === "settled" && health.emptyRender) {
+    if (health.emptyRender) {
       if (health.missingApiCount > 0) {
         return `依赖未实现的酒馆扩展接口（${(diagnostics?.missingApis ?? []).slice(0, 3).join(", ")}），界面为空白`;
       }
       if (health.failedUrlCount > 0) {
         return "远程界面脚本或样式未能加载，页面为空白";
       }
-      return "组件挂载后未渲染出可见内容（可能是纯占位脚本或受限宿主组件）";
     }
     return null;
-  }, [bypassCircuitBreaker, health, diagnostics]);
+  }, [bypassCircuitBreaker, health, hasUsableUi, diagnostics]);
+
+  // Clean zero-error conditional empty render (e.g. a card's status/CG widget intentionally renders
+  // empty on the current turn when no matching block/data exists yet). Show a quiet, compact
+  // 1-line bar instead of the alarmist circuit-breaker banner, while preserving the 15s grace
+  // probe so delayed async mounts auto-recover seamlessly if visible content arrives later.
+  const isCleanEmptyRender = Boolean(
+    !bypassCircuitBreaker &&
+      !isSessionScriptHost &&
+      !circuitBreakerReason &&
+      health &&
+      !hasUsableUi &&
+      health.phase === "settled" &&
+      health.emptyRender &&
+      health.scriptErrorCount === 0 &&
+      health.missingApiCount === 0 &&
+      health.failedUrlCount === 0,
+  );
 
   const isSoftEmptyFuse = Boolean(
-    circuitBreakerReason && health && health.emptyRender && health.scriptErrorCount === 0,
+    (circuitBreakerReason || isCleanEmptyRender) &&
+      health &&
+      health.emptyRender &&
+      health.scriptErrorCount === 0,
   );
 
   // Keep a soft empty-render fuse's iframe alive off-visual for a bounded 15s window so slow
@@ -1591,9 +1752,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   }, [isSoftEmptyFuse, instanceId]);
 
   const effectiveCircuitBreakerReason = isSessionScriptHost ? null : circuitBreakerReason;
+  const isSuppressedEmptySurface = Boolean(effectiveCircuitBreakerReason || isCleanEmptyRender);
   const shouldRenderLiveIframe =
     isVisibleToMount &&
-    (!effectiveCircuitBreakerReason || (isSoftEmptyFuse && !emptyFuseProbeExpired));
+    (!isSuppressedEmptySurface || (isSoftEmptyFuse && !emptyFuseProbeExpired));
 
   return (
     <div
@@ -1656,16 +1818,49 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           </div>
         </div>
       )}
+      {isCleanEmptyRender && (
+        <div
+          data-testid="theater-widget-clean-empty"
+          onClick={(e) => e.stopPropagation()}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-3 py-1.5 text-[11.5px] text-[var(--th-ink-muted)]"
+        >
+          <span className="min-w-0 truncate">
+            「{widget.name}」当前幕无匹配展示内容
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBypassCircuitBreaker(true);
+                setHealth(null);
+                setLocalRetryNonce((n) => n + 1);
+              }}
+              className="rounded border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] cursor-pointer"
+            >
+              重新挂载
+            </button>
+            {onRequestExpand && (
+              <button
+                type="button"
+                onClick={onRequestExpand}
+                className="rounded border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] cursor-pointer"
+              >
+                展开查看
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {shouldRenderLiveIframe ? (
         <div
           className={
-            effectiveCircuitBreakerReason
+            isSuppressedEmptySurface
               ? "pointer-events-none absolute inset-x-0 top-0 -z-10 overflow-hidden opacity-0"
               : viewportOverlayMode
                 ? "relative h-full w-full"
                 : "relative w-full"
           }
-          aria-hidden={effectiveCircuitBreakerReason ? true : undefined}
+          aria-hidden={isSuppressedEmptySurface ? true : undefined}
         >
           <iframe
             key={instanceId}
@@ -1684,7 +1879,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             data-sandbox-theme-ready={themeHandshakeDone ? "1" : "0"}
             className={`block w-full border-0 bg-transparent overflow-hidden ${viewportOverlayMode ? "h-full" : ""} ${className}`}
           />
-          {!effectiveCircuitBreakerReason && !scriptsReady && !isSessionScriptHost && (
+          {!isSuppressedEmptySurface && !scriptsReady && !isSessionScriptHost && (
             <div
               aria-hidden="true"
               data-elaina-sandbox-loading="1"
@@ -1714,7 +1909,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             </div>
           )}
         </div>
-      ) : !circuitBreakerReason ? (
+      ) : !isSuppressedEmptySurface ? (
         <div
           style={{ height: `${Math.max(minHeight, 120)}px` }}
           className="flex items-center justify-center rounded-lg border border-dashed border-[#C5A265]/45 bg-[#FBF6EB]/75 text-[11.5px] text-[#7D684A]"

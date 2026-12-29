@@ -1304,6 +1304,49 @@ impl crate::runtime::AppRuntime {
                         .await,
                 )
             }
+            "theater_ruby_read" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let node_id = command
+                    .payload
+                    .get("nodeId")
+                    .or_else(|| command.payload.get("node_id"))
+                    .and_then(Value::as_str);
+                let key = command
+                    .payload
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(self.theater.ruby_read(session_id, node_id, key).await)
+            }
+            "theater_ruby_run" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let node_id = command
+                    .payload
+                    .get("nodeId")
+                    .or_else(|| command.payload.get("node_id"))
+                    .and_then(Value::as_str);
+                let task = command
+                    .payload
+                    .get("task")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .ruby_run_single_task(session_id, node_id, task, &config, &self.event_bus)
+                        .await,
+                )
+            }
             "theater_cancel_persona_analyzer" | "theater_cancel_sidecar" => {
                 let session_id = command
                     .payload

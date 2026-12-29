@@ -647,6 +647,22 @@ export const theaterApi = {
       .then(hydrateSessionEnvelope),
   cancelPersonaAnalyzer: (sessionId: string) =>
     commandBus.cancelTheaterPersonaAnalyzer<TheaterPersonaAnalyzerCancelResult>(sessionId),
+  rubyRead: (sessionId: string, key: string, nodeId?: string | null) =>
+    commandBus.rubyReadTheater<{ found: boolean; key: string; content: string }>(
+      sessionId,
+      key,
+      nodeId,
+    ),
+  rubyRun: (sessionId: string, task: string, nodeId?: string | null) =>
+    commandBus
+      .rubyRunTheater<{
+        ok: boolean;
+        key: string;
+        content: string;
+        error?: string;
+        session?: TheaterSession;
+      }>(sessionId, task, nodeId)
+      .then(hydrateSessionEnvelope),
   updatePersonaDossierEntry: (payload: {
     sessionId: string;
     entryId: string;

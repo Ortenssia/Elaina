@@ -3369,6 +3369,32 @@ pub fn assemble_theater_prompt_with_extras(
         }
     }
 
+    // Cross-preset `<options>` anti-omniscience guardrail:
+    // Whenever any non-chat prompt block requests `<options>` / `<option>` output, inject a
+    // concise near-end `@D1` reminder (zero KV-cache prefix perturbation) keeping player action
+    // choices strictly within the protagonist's directly witnessed finite perspective.
+    if prompt_requests_options_output(&pre_history, &post_history_rel, &depth_injections) {
+        let user_label = if input.user_persona_name.trim().is_empty() {
+            "玩家"
+        } else {
+            input.user_persona_name.trim()
+        };
+        let options_guard = format!(
+            "[选项防全知纪律] 生成 <options> 行动选项时，每条选项必须严格限定在 {user_label} 当前亲眼所见、亲耳所闻的有限视角内，严禁泄露、暗示或主动质问 {user_label} 尚不知晓的秘密、未翻看的包/手机/暗格内容、NPC 内心独白、世界书隐藏设定或 <background> 场外动向。"
+        );
+        depth_injections.push(
+            DepthInjection::new(
+                1,
+                96,
+                PromptRole::System,
+                "选项防全知护栏 (@D1)".into(),
+                options_guard,
+            )
+            .with_skip_prompt_only_regex(true)
+            .with_coalesce_native_d1(),
+        );
+    }
+
     // Apply `@D` in-chat depth injections onto `selected_history`
     // Depth 0 = after the latest message; depth K = K messages before the end.
     // On third-party presets (`!preset.is_builtin`), coalesce consecutive Theater-native `@D1`
@@ -3762,6 +3788,31 @@ fn collect_card_mvu_protocol_tags(text: &str, var_tags: &mut Vec<String>, placeh
             }
         }
     }
+}
+
+fn prompt_requests_options_output(
+    pre_history: &[DraftMessage],
+    post_history_rel: &[DraftMessage],
+    depth_injections: &[DepthInjection],
+) -> bool {
+    let mut requests_options = false;
+    for content in pre_history
+        .iter()
+        .map(|m| m.content.as_str())
+        .chain(post_history_rel.iter().map(|m| m.content.as_str()))
+        .chain(depth_injections.iter().map(|d| d.content.as_str()))
+    {
+        if content.contains("选项防全知纪律") {
+            return false;
+        }
+        if !requests_options {
+            let lower = content.to_ascii_lowercase();
+            if lower.contains("<options") || lower.contains("<option>") {
+                requests_options = true;
+            }
+        }
+    }
+    requests_options
 }
 
 fn post_history_has_preset_format_envelope(post_history_rel: &[DraftMessage]) -> bool {
@@ -11865,6 +11916,123 @@ mod tests {
         assert_eq!(
             deep_large.trace.world_inference_trace.as_ref().map(|d| (d.adopted, d.reason_code)),
             Some((true, WorldInferenceReasonCode::Adopted))
+        );
+    }
+
+    #[test]
+    fn options_anti_omniscience_guardrail_injects_only_when_options_requested() {
+        let card = sample_card();
+        let history = vec![HistoryTurnPair {
+            node_id: Some("n0".into()),
+            user_text: Some("走进客厅。".into()),
+            assistant_text: "客厅灯火温暖，她把热茶推到你面前。".into(),
+            attachments: Vec::new(),
+        }];
+
+        let run_with_post_prompt = |post_text: &str| {
+            let mut preset = default_direct_narrative_preset();
+            preset.builtin = false;
+            preset.prompts.push(crate::domain::stage::PromptBlock {
+                id: "post_format".into(),
+                name: "Format".into(),
+                identifier: "post_format".into(),
+                role: PromptRole::System,
+                enabled: true,
+                marker: false,
+                content: post_text.into(),
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 100,
+                forbid_overrides: false,
+            });
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "接过茶杯道谢",
+                last_char_message: "客厅灯火温暖，她把热茶推到你面前。",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "",
+            };
+            let ctx = CbsContext {
+                char_name: &card.name,
+                user_name: "林澈",
+                session_id: "s_options_guard",
+                turn_index: 2,
+            };
+            assemble_theater_prompt(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history: &history,
+                    current_user_text: "接过茶杯道谢",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[],
+                    user_persona_name: "林澈",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                &ctx,
+                &mut state,
+            )
+        };
+
+        let with_options = run_with_post_prompt("请在正文后输出 <options><option>...</option></options>。");
+        let joined_with: String = with_options
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(
+            joined_with.contains("[选项防全知纪律]")
+                && joined_with.contains("林澈")
+                && joined_with.contains("亲眼所见"),
+            "guardrail must inject when preset requests <options>"
+        );
+        // Must NOT perturb the leading stable system prefix (index 0).
+        let first_msg = with_options.messages[0]["content"].as_str().unwrap_or("");
+        assert!(
+            !first_msg.contains("[选项防全知纪律]"),
+            "guardrail must land near-end (@D1), not in leading stable prefix"
+        );
+
+        let without_options = run_with_post_prompt("请直接续写自然流畅的文学正文。");
+        let joined_without: String = without_options
+            .messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(
+            !joined_without.contains("[选项防全知纪律]"),
+            "guardrail must stay silent when <options> is not requested"
         );
     }
 }

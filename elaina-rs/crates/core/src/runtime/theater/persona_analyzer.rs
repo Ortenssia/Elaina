@@ -5048,6 +5048,441 @@ impl TheaterManager {
             .await
     }
 
+    /// Read the latest RUBY dossier on the active story branch matching `key`
+    /// (backing `/ruby key="..." json=true read`).
+    pub async fn ruby_read(
+        &self,
+        session_id: &str,
+        node_id: Option<&str>,
+        key: &str,
+    ) -> Result<Value> {
+        let trimmed_key = key.trim();
+        let (session, card) = {
+            let mut catalog = self.lock_catalog();
+            let mut session = catalog
+                .sessions
+                .get_cloned(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let card = catalog.cards.get_cloned(&session.card_id);
+            (session, card)
+        };
+        if let Some((matched_key, content)) =
+            find_ruby_dossier_on_branch(&session, card.as_ref(), node_id, trimmed_key)
+        {
+            Ok(json!({
+                "found": true,
+                "key": matched_key,
+                "content": content,
+            }))
+        } else {
+            Ok(json!({
+                "found": false,
+                "key": trimmed_key,
+                "content": "",
+            }))
+        }
+    }
+
+    /// Execute a single RUBY analysis task matched by `task_spec` (resolving against both
+    /// `session.persona_analyzer_config` and the card's native `ruby_analyzer_config` / lorebook
+    /// even when the session auto-analyzer uses `living_mind_four`), persist the resulting dossier
+    /// into `branch_persona_dossiers` WITHOUT altering `session.persona_analyzer_config` or
+    /// `play_mode`, and return `{ ok, key, content, session }` (or `{ ok: false, key, content: "", error }`).
+    pub async fn ruby_run_single_task(
+        &self,
+        session_id: &str,
+        node_id: Option<&str>,
+        task_spec: &str,
+        config: &RuntimeConfig,
+        event_bus: &EventBus,
+    ) -> Result<Value> {
+        let spec = task_spec.trim();
+        if spec.is_empty() {
+            return Ok(json!({
+                "ok": false,
+                "key": "",
+                "content": "",
+                "error": "缺少 RUBY 分析任务名称（task）。",
+            }));
+        }
+
+        let run_id = self.persona_analyzer_run_seq.fetch_add(1, Ordering::AcqRel);
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut active = self
+                .analyzing_persona_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((_, prev_tx)) = active.insert(session_id.to_string(), (run_id, cancel_tx)) {
+                let _ = prev_tx.send(true);
+            }
+        }
+        struct RubyRunGuard<'a> {
+            map: &'a Mutex<
+                std::collections::HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>,
+            >,
+            id: String,
+            run_id: u64,
+        }
+        impl Drop for RubyRunGuard<'_> {
+            fn drop(&mut self) {
+                let mut active = self.map.lock().unwrap_or_else(|e| e.into_inner());
+                if active
+                    .get(&self.id)
+                    .is_some_and(|(cur_id, _)| *cur_id == self.run_id)
+                {
+                    active.remove(&self.id);
+                }
+            }
+        }
+        let _guard = RubyRunGuard {
+            map: &self.analyzing_persona_sessions,
+            id: session_id.to_string(),
+            run_id,
+        };
+
+        let (
+            session,
+            card,
+            persona,
+            preset_framing,
+            worldbooks,
+            leaf_id,
+            branch_state,
+        ) = {
+            let mut catalog = self.lock_catalog();
+            let mut session = catalog
+                .sessions
+                .get_cloned(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let leaf_id = node_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| session.active_leaf_id.clone());
+            let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
+            let card = catalog
+                .cards
+                .get_cloned(&session.card_id)
+                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let persona = resolve_effective_persona(&catalog, Some(&session));
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session, &card, &persona);
+            let worldbooks = collect_active_worldbooks(&catalog, &session, Some(&card));
+            (
+                session,
+                card,
+                persona,
+                preset_framing,
+                worldbooks,
+                leaf_id,
+                branch_state,
+            )
+        };
+
+        let Some((analyzer_cfg, task)) = resolve_single_ruby_task_for_card(&session, &card, spec)
+        else {
+            return Ok(json!({
+                "ok": false,
+                "key": spec,
+                "content": "",
+                "error": format!("未找到匹配的 RUBY 分析任务「{spec}」"),
+            }));
+        };
+
+        let matched_key = if !task.output_key.trim().is_empty() {
+            task.output_key.trim().to_string()
+        } else if !task.display_name.trim().is_empty() {
+            task.display_name.trim().to_string()
+        } else {
+            task.id.clone()
+        };
+
+        let branch_nodes = session.path_node_refs(leaf_id.as_deref());
+        if branch_nodes.is_empty() {
+            return Ok(json!({
+                "ok": false,
+                "key": matched_key,
+                "content": "",
+                "error": "当前篇章尚无可供分析的剧情节点。",
+            }));
+        }
+        let resolved_leaf_id = leaf_id.unwrap_or_else(|| branch_nodes.last().unwrap().id.clone());
+        let source_fingerprint =
+            super::universal_state::story_node_content_fingerprint(&session, &resolved_leaf_id);
+        let current_branch_floor = Some(branch_nodes.len());
+
+        let (client, primary_provider, model_name) =
+            match Self::resolve_persona_analyzer_client_and_model(&session, &analyzer_cfg, config) {
+                Ok(triple) => triple,
+                Err(err) => {
+                    let msg = err.to_string();
+                    emit_persona_analyzer_event(
+                        event_bus,
+                        session_id,
+                        "error",
+                        Some(&task.display_name),
+                        Some(&msg),
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "key": matched_key,
+                        "content": "",
+                        "error": msg,
+                    }));
+                }
+            };
+
+        emit_persona_analyzer_event(
+            event_bus,
+            session_id,
+            "running",
+            Some(&task.display_name),
+            None,
+        );
+
+        let budget_profile = session.budget_tier.profile();
+        let lore_budget_chars = ((budget_profile.consciousness_lore_tokens * 3) / 2)
+            .max(DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS);
+        let delta_token_budget = budget_profile.consciousness_delta_tokens;
+        let total_input_token_budget = budget_profile.consciousness_total_input_tokens;
+        let analysis_max_output_tokens = budget_profile.consciousness_output_tokens;
+
+        let raw_bookmark = branch_state.task_bookmarks.get(&task.id).map(String::as_str);
+        let manual_recent = raw_bookmark == Some(resolved_leaf_id.as_str());
+        let effective_bookmark = if manual_recent { None } else { raw_bookmark };
+        let mut turn_batch = collect_incremental_branch_turns_with_budget(
+            &branch_nodes,
+            effective_bookmark,
+            &task,
+            &analyzer_cfg.format_protection,
+            &card.name,
+            &persona.name,
+            delta_token_budget,
+            manual_recent,
+        );
+        if turn_batch.excerpts.is_empty() && effective_bookmark.is_some() {
+            turn_batch = collect_incremental_branch_turns_with_budget(
+                &branch_nodes,
+                None,
+                &task,
+                &analyzer_cfg.format_protection,
+                &card.name,
+                &persona.name,
+                delta_token_budget,
+                true,
+            );
+        }
+        let incremental_turns = turn_batch.excerpts;
+        if incremental_turns.is_empty() {
+            emit_persona_analyzer_event(
+                event_bus,
+                session_id,
+                "done",
+                Some(&task.display_name),
+                None,
+            );
+            return Ok(json!({
+                "ok": false,
+                "key": matched_key,
+                "content": "",
+                "error": "当前分支暂无可分析的剧情正文。",
+            }));
+        }
+
+        let latest_stat_data = branch_nodes
+            .iter()
+            .rev()
+            .find_map(|n| n.stage_turn.stat_data.as_ref().or(n.stat_data.as_ref()));
+        let commitments_summary = if session
+            .universal_status_config
+            .as_ref()
+            .is_some_and(|cfg| cfg.enabled)
+        {
+            let univ_state = session.resolve_branch_universal_state(Some(&resolved_leaf_id));
+            super::universal_state::format_commitments_readonly_summary(
+                &univ_state,
+                MAX_PERSONA_COMMITMENT_SUMMARY_CHARS,
+            )
+        } else {
+            String::new()
+        };
+        let player_name_filters: Vec<&str> = if persona.name.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![persona.name.trim()]
+        };
+        let grounding_opts = LoreGroundingOptions {
+            player_names: &player_name_filters,
+            target_npc_names: &[],
+            activated_entries: None,
+            activated_entry_names: None,
+        };
+        let lore_context = build_character_lore_context_with_provenance(
+            &card,
+            &worldbooks,
+            &incremental_turns,
+            lore_budget_chars,
+            Some(&grounding_opts),
+        );
+        let memory_context = build_story_memory_context(
+            &session,
+            Some(&resolved_leaf_id),
+            &branch_nodes,
+            MAX_PERSONA_MEMORY_CONTEXT_CHARS,
+        );
+
+        let mut messages = build_persona_analyzer_messages(
+            &analyzer_cfg,
+            &task,
+            &card,
+            &persona,
+            &worldbooks,
+            &branch_state,
+            latest_stat_data,
+            &commitments_summary,
+            &lore_context,
+            &memory_context,
+            &incremental_turns,
+        );
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
+        let _ = enforce_sidecar_total_input_token_budget(&mut messages, total_input_token_budget);
+        let mut sampling = crate::domain::stage::SamplingParams::default();
+        sampling.temperature = Some(0.35);
+        sampling.max_tokens = Some(analysis_max_output_tokens);
+
+        let clean_text = match Self::invoke_persona_analyzer_llm_cancellable(
+            &session,
+            config,
+            &client,
+            &primary_provider,
+            &model_name,
+            &messages,
+            &sampling,
+            Some(&mut cancel_rx),
+        )
+        .await
+        {
+            Ok(text) => text,
+            Err(err) if sidecar_llm::is_sidecar_cancelled_error(&err) => {
+                emit_persona_analyzer_event(
+                    event_bus,
+                    session_id,
+                    "cancelled",
+                    Some(&task.display_name),
+                    Some(sidecar_llm::SIDECAR_CANCELLED_ERR_MARKER),
+                );
+                return Ok(json!({
+                    "ok": false,
+                    "cancelled": true,
+                    "key": matched_key,
+                    "content": "",
+                    "error": "分析已取消",
+                }));
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                emit_persona_analyzer_event(
+                    event_bus,
+                    session_id,
+                    "error",
+                    Some(&task.display_name),
+                    Some(&msg),
+                );
+                return Ok(json!({
+                    "ok": false,
+                    "key": matched_key,
+                    "content": "",
+                    "error": msg,
+                }));
+            }
+        };
+
+        let (final_content, sanitized_hits) = if analyzer_cfg.sanitize_cliches {
+            sanitize_persona_cliches(&clean_text)
+        } else {
+            (clean_text.trim_matches(['\n', '\r']).to_string(), 0)
+        };
+        if final_content.trim().is_empty() {
+            let msg = "模型返回的分析结果为空。".to_string();
+            emit_persona_analyzer_event(
+                event_bus,
+                session_id,
+                "error",
+                Some(&task.display_name),
+                Some(&msg),
+            );
+            return Ok(json!({
+                "ok": false,
+                "key": matched_key,
+                "content": "",
+                "error": msg,
+            }));
+        }
+
+        let now_ts = unix_now_secs();
+        let entry = TheaterPersonaDossierEntry {
+            id: branch_state
+                .entries
+                .iter()
+                .find(|e| e.task_id == task.id)
+                .map(|e| e.id.clone())
+                .unwrap_or_else(|| new_protocol_id("dossier")),
+            task_id: task.id.clone(),
+            output_key: matched_key.clone(),
+            title: if task.display_name.trim().is_empty() {
+                matched_key.clone()
+            } else {
+                task.display_name.clone()
+            },
+            content: final_content.clone(),
+            extra_keys: task.extra_keys.clone(),
+            group: "active".into(),
+            enabled: true,
+            constant: task.output_constant,
+            depth_override: None,
+            order: task.order,
+            updated_at: now_ts,
+            source_node_id: Some(resolved_leaf_id.clone()),
+            source_floor: current_branch_floor,
+            sanitized_hits,
+            ontology_mind: None,
+        };
+
+        let updated_session = self.persist_persona_deltas_guarded_with_mode(
+            session_id,
+            &resolved_leaf_id,
+            source_fingerprint,
+            &[entry],
+            &[],
+            &[(task.id.clone(), resolved_leaf_id.clone())],
+            Some(now_ts),
+            None,
+            true,
+        )?;
+
+        emit_persona_analyzer_event(
+            event_bus,
+            session_id,
+            "done",
+            Some(&task.display_name),
+            None,
+        );
+
+        Ok(json!({
+            "ok": true,
+            "key": matched_key,
+            "content": final_content,
+            "session": serialize_session_for_ipc(&updated_session)?,
+        }))
+    }
+
     /// Executes specific RUBY tasks matched by `id`, `displayName`, `outputKey`, `promptKey`,
     /// or `extraKeys` (falling back to `card.ruby_analyzer_config` when `session.persona_analyzer_config`
     /// is unset) and returns a RUBY-compatible `{ ok, summary, tasks }` payload.
@@ -6793,6 +7228,386 @@ impl TheaterManager {
     }
 }
 
+fn strip_ruby_wrapper_chars(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        let next = s
+            .strip_prefix('<')
+            .and_then(|v| v.strip_suffix('>'))
+            .or_else(|| s.strip_prefix('【').and_then(|v| v.strip_suffix('】')))
+            .or_else(|| s.strip_prefix('[').and_then(|v| v.strip_suffix(']')))
+            .or_else(|| s.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
+            .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')));
+        match next {
+            Some(inner) => s = inner.trim(),
+            None => return s,
+        }
+    }
+}
+
+fn normalize_ruby_lookup_token(raw: &str) -> String {
+    let stripped = strip_ruby_wrapper_chars(raw);
+    let mut out = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '_' | '-' | '·' | ':' | '：' | '<' | '>' | '【' | '】' | '[' | ']' | '（' | '）' | '(' | ')' | '的'
+            )
+        {
+            continue;
+        }
+        for lower in ch.to_lowercase() {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+fn trim_ruby_fuzzy_suffix(s: &str) -> &str {
+    s.trim_end_matches("分析")
+        .trim_end_matches("状态")
+        .trim_end_matches("任务")
+}
+
+fn ruby_token_fuzzy_matches(norm_a: &str, norm_b: &str) -> bool {
+    if norm_a.chars().count() < 2 || norm_b.chars().count() < 2 {
+        return false;
+    }
+    if norm_a == norm_b {
+        return true;
+    }
+    if norm_a.contains(norm_b) || norm_b.contains(norm_a) {
+        return true;
+    }
+    let a_core = trim_ruby_fuzzy_suffix(norm_a);
+    let b_core = trim_ruby_fuzzy_suffix(norm_b);
+    a_core.chars().count() >= 2
+        && b_core.chars().count() >= 2
+        && (a_core == b_core || a_core.contains(b_core) || b_core.contains(a_core))
+}
+
+fn ruby_task_match_tier(task: &TheaterPersonaAnalyzerTask, spec: &str) -> Option<u8> {
+    let raw = spec.trim();
+    let unwrapped = strip_ruby_wrapper_chars(raw);
+    if unwrapped.is_empty() {
+        return None;
+    }
+
+    // Tier 0: exact case-insensitive match on id / display_name / output_key / prompt_key
+    for field in [
+        task.id.as_str(),
+        task.display_name.as_str(),
+        task.output_key.as_str(),
+        task.prompt_key.as_str(),
+    ] {
+        let f = strip_ruby_wrapper_chars(field);
+        if !f.is_empty() && f.eq_ignore_ascii_case(unwrapped) {
+            return Some(0);
+        }
+    }
+
+    // Tier 1: normalized exact match on primary fields
+    let norm_spec = normalize_ruby_lookup_token(unwrapped);
+    if norm_spec.is_empty() {
+        return None;
+    }
+    for field in [
+        task.output_key.as_str(),
+        task.display_name.as_str(),
+        task.prompt_key.as_str(),
+        task.id.as_str(),
+    ] {
+        let nf = normalize_ruby_lookup_token(field);
+        if !nf.is_empty() && nf == norm_spec {
+            return Some(1);
+        }
+    }
+
+    // Tier 2: exact extra_keys match (only if single/non-generic or exact match)
+    if task
+        .extra_keys
+        .iter()
+        .any(|ek| strip_ruby_wrapper_chars(ek).eq_ignore_ascii_case(unwrapped))
+    {
+        return Some(2);
+    }
+
+    // Tier 3: fuzzy / surname-alias substring match (e.g. `顾海棠_改造状态` <-> `海棠_改造状态`)
+    for field in [
+        task.output_key.as_str(),
+        task.display_name.as_str(),
+        task.prompt_key.as_str(),
+    ] {
+        let nf = normalize_ruby_lookup_token(field);
+        if ruby_token_fuzzy_matches(&norm_spec, &nf) {
+            return Some(3);
+        }
+    }
+
+    None
+}
+
+fn ruby_dossier_match_tier(
+    entry: &TheaterPersonaDossierEntry,
+    key: &str,
+    linked_tasks: &[&TheaterPersonaAnalyzerTask],
+) -> Option<u8> {
+    let unwrapped = strip_ruby_wrapper_chars(key);
+    if unwrapped.is_empty() {
+        return None;
+    }
+
+    // Tier 0: exact match on dossier's output_key / title / task_id
+    for field in [
+        entry.output_key.as_str(),
+        entry.title.as_str(),
+        entry.task_id.as_str(),
+    ] {
+        let f = strip_ruby_wrapper_chars(field);
+        if !f.is_empty() && f.eq_ignore_ascii_case(unwrapped) {
+            return Some(0);
+        }
+    }
+
+    // Tier 1: task-bridge match (e.g. query is promptKey `海棠的【身体改造状态分析】`,
+    // dossier is stored under task `ruby_task_10` / outputKey `海棠_改造状态`)
+    for task in linked_tasks {
+        if let Some(t_tier) = ruby_task_match_tier(task, unwrapped) {
+            let same_task = (!entry.task_id.is_empty()
+                && entry.task_id.eq_ignore_ascii_case(&task.id))
+                || (!entry.output_key.is_empty()
+                    && !task.output_key.is_empty()
+                    && entry.output_key.eq_ignore_ascii_case(&task.output_key));
+            if same_task {
+                return Some(if t_tier <= 1 { 1 } else { 2 });
+            }
+        }
+    }
+
+    // Tier 2: normalized exact match on dossier fields or exact extra_keys
+    let norm_key = normalize_ruby_lookup_token(unwrapped);
+    if norm_key.is_empty() {
+        return None;
+    }
+    for field in [
+        entry.output_key.as_str(),
+        entry.title.as_str(),
+        entry.task_id.as_str(),
+    ] {
+        let nf = normalize_ruby_lookup_token(field);
+        if !nf.is_empty() && nf == norm_key {
+            return Some(2);
+        }
+    }
+    if entry
+        .extra_keys
+        .iter()
+        .any(|ek| strip_ruby_wrapper_chars(ek).eq_ignore_ascii_case(unwrapped))
+    {
+        return Some(2);
+    }
+
+    // Tier 3: fuzzy / surname-alias match (e.g. `顾海棠_改造状态` <-> `海棠_改造状态`)
+    for field in [entry.output_key.as_str(), entry.title.as_str()] {
+        let nf = normalize_ruby_lookup_token(field);
+        if ruby_token_fuzzy_matches(&norm_key, &nf) {
+            return Some(3);
+        }
+    }
+
+    None
+}
+
+/// Walk the active story branch from `node_id` (or `session.active_leaf_id`) to root and
+/// return the latest non-empty RUBY dossier `(matched_key, content)` matching `key`.
+pub(crate) fn find_ruby_dossier_on_branch(
+    session: &TheaterSession,
+    card: Option<&CharacterCard>,
+    node_id: Option<&str>,
+    key: &str,
+) -> Option<(String, String)> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut linked_tasks: Vec<&TheaterPersonaAnalyzerTask> = Vec::new();
+    if let Some(ref cfg) = session.persona_analyzer_config {
+        linked_tasks.extend(cfg.tasks.iter());
+    }
+    if let Some(c) = card {
+        if let Some(ref cfg) = c.ruby_analyzer_config {
+            linked_tasks.extend(cfg.tasks.iter());
+        }
+    }
+
+    let target_leaf = node_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(session.active_leaf_id.as_deref());
+    let path_nodes = session.path_node_refs(target_leaf);
+
+    // Search snapshots from target node back to root so the most recent matching dossier wins.
+    let mut best: Option<(u8, u64, String, String)> = None;
+    let inspect_entries =
+        |entries: &[TheaterPersonaDossierEntry], best: &mut Option<(u8, u64, String, String)>| {
+            for entry in entries {
+                if entry.content.trim().is_empty() {
+                    continue;
+                }
+                if let Some(tier) = ruby_dossier_match_tier(entry, trimmed, &linked_tasks) {
+                    let matched_key = if !entry.output_key.trim().is_empty() {
+                        entry.output_key.trim().to_string()
+                    } else if !entry.title.trim().is_empty() {
+                        entry.title.trim().to_string()
+                    } else {
+                        entry.task_id.clone()
+                    };
+                    let replace = match best {
+                        None => true,
+                        Some((best_tier, best_ts, _, _)) => {
+                            tier < *best_tier || (tier == *best_tier && entry.updated_at > *best_ts)
+                        }
+                    };
+                    if replace {
+                        *best = Some((tier, entry.updated_at, matched_key, entry.content.clone()));
+                    }
+                }
+            }
+        };
+
+    let mut visited_snapshot = false;
+    for node in path_nodes.iter().rev() {
+        if let Some(state) = session.branch_persona_dossiers.get(&node.id) {
+            visited_snapshot = true;
+            inspect_entries(&state.entries, &mut best);
+            if best.as_ref().is_some_and(|(tier, _, _, _)| *tier <= 1) {
+                break;
+            }
+        }
+    }
+    if !visited_snapshot {
+        let resolved = session.resolve_branch_persona_state(target_leaf);
+        inspect_entries(&resolved.entries, &mut best);
+    }
+
+    best.map(|(_, _, k, content)| (k, content))
+}
+
+/// Resolve a single RUBY analysis task from `session.persona_analyzer_config`,
+/// `card.ruby_analyzer_config` (even when `session` uses `living_mind_four`), or as a last
+/// resort from a matching `card.lorebook` prompt entry.
+pub(crate) fn resolve_single_ruby_task_for_card(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    task_spec: &str,
+) -> Option<(TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask)> {
+    let spec = task_spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+
+    let session_provider_override = session
+        .persona_analyzer_config
+        .as_ref()
+        .and_then(|c| c.provider_override.clone());
+    let session_model_override = session
+        .persona_analyzer_config
+        .as_ref()
+        .and_then(|c| c.model_override.clone());
+
+    let normalize_cfg_for_ruby = |mut cfg: TheaterPersonaAnalyzerConfig| {
+        cfg.template_id = Some("ruby".into());
+        if cfg.provider_override.is_none() {
+            cfg.provider_override = session_provider_override.clone();
+        }
+        if cfg.model_override.is_none() {
+            cfg.model_override = session_model_override.clone();
+        }
+        cfg
+    };
+
+    // Collect candidates from (1) session config (excluding built-in living_mind_four joint task)
+    // and (2) card's native RUBY analyzer config.
+    let mut best: Option<(u8, TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask)> = None;
+
+    if let Some(ref sess_cfg) = session.persona_analyzer_config {
+        let is_four = is_living_mind_four_template(sess_cfg.template_id.as_deref());
+        for task in &sess_cfg.tasks {
+            if is_four && task.id == "living_mind_four_joint" {
+                continue;
+            }
+            if let Some(tier) = ruby_task_match_tier(task, spec) {
+                if best.as_ref().is_none_or(|(bt, _, _)| tier < *bt) {
+                    best = Some((tier, normalize_cfg_for_ruby(sess_cfg.clone()), task.clone()));
+                }
+            }
+        }
+    }
+
+    if let Some(ref card_cfg) = card.ruby_analyzer_config {
+        for task in &card_cfg.tasks {
+            if let Some(tier) = ruby_task_match_tier(task, spec) {
+                if best.as_ref().is_none_or(|(bt, _, _)| tier < *bt) {
+                    best = Some((tier, normalize_cfg_for_ruby(card_cfg.clone()), task.clone()));
+                }
+            }
+        }
+    }
+
+    if let Some((_, cfg, task)) = best {
+        return Some((cfg, task));
+    }
+
+    // Fallback: match a card lorebook entry directly by name or trigger key when the card does
+    // not embed `ruby_analyzer_config` JSON.
+    let unwrapped = strip_ruby_wrapper_chars(spec);
+    let norm_spec = normalize_ruby_lookup_token(unwrapped);
+    let matched_lore = card.lorebook.iter().find(|e| {
+        !e.content.trim().is_empty()
+            && (strip_ruby_wrapper_chars(&e.name).eq_ignore_ascii_case(unwrapped)
+                || e.keys
+                    .iter()
+                    .any(|k| strip_ruby_wrapper_chars(k).eq_ignore_ascii_case(unwrapped))
+                || (!norm_spec.is_empty()
+                    && (normalize_ruby_lookup_token(&e.name) == norm_spec
+                        || e.keys
+                            .iter()
+                            .any(|k| normalize_ruby_lookup_token(k) == norm_spec))))
+    })?;
+
+    let prompt_key = matched_lore
+        .keys
+        .iter()
+        .find(|k| !k.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| matched_lore.name.clone());
+    let output_key = unwrapped.to_string();
+    let task = TheaterPersonaAnalyzerTask {
+        id: format!("ruby_lore_{}", matched_lore.id),
+        enabled: true,
+        display_name: output_key.clone(),
+        cycle_positions: vec![1],
+        prompt_key,
+        prompt_template: matched_lore.content.clone(),
+        output_key,
+        extra_keys: matched_lore.keys.clone(),
+        output_var_name: String::new(),
+        output_constant: false,
+        position: 1,
+        depth: 4,
+        order: 120,
+        manual_only: true,
+        read_chat_vars: true,
+        read_tag_mode: String::new(),
+        read_tags: Vec::new(),
+    };
+    let mut cfg = default_universal_persona_analyzer_config();
+    cfg.tasks = vec![task.clone()];
+    Some((normalize_cfg_for_ruby(cfg), task))
+}
+
 #[cfg(test)]
 mod proxy_guard_tests {
     use super::detect_proxy_empty_or_html_error;
@@ -8470,5 +9285,267 @@ mod proxy_guard_tests {
             final_user.contains("霍华德出示了30万G到期借据"),
             "latest incremental delta turns must be preserved, got: {final_user}"
         );
+    }
+
+    #[test]
+    fn ruby_read_matches_exact_tag_task_name_and_aliases_across_branch() {
+        use crate::domain::stage::{
+            CharacterCard, TheaterBranchPersonaState, TheaterPersonaAnalyzerConfig,
+            TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
+        };
+        use crate::runtime::theater::TheaterSession;
+        use serde_json::json;
+
+        let mut card = CharacterCard::default();
+        card.ruby_analyzer_config = Some(TheaterPersonaAnalyzerConfig {
+            enabled_by_default: true,
+            cycle_length: 4,
+            use_kv_safe_depth: true,
+            kv_safe_depth: 2,
+            sanitize_cliches: true,
+            source_label: "海棠方案".into(),
+            template_id: Some("ruby".into()),
+            provider_override: None,
+            model_override: None,
+            format_protection: TheaterPersonaFormatProtection::default(),
+            discipline_note: None,
+            tasks: vec![
+                TheaterPersonaAnalyzerTask {
+                    id: "ruby_task_10".into(),
+                    enabled: true,
+                    display_name: "海棠_改造状态".into(),
+                    cycle_positions: vec![4],
+                    prompt_key: "海棠的【身体改造状态分析】".into(),
+                    prompt_template: String::new(),
+                    output_key: "海棠_改造状态".into(),
+                    extra_keys: vec!["海棠".into()],
+                    output_var_name: "task_10_Output".into(),
+                    output_constant: false,
+                    position: 1,
+                    depth: 4,
+                    order: 110,
+                    manual_only: false,
+                    read_chat_vars: true,
+                    read_tag_mode: String::new(),
+                    read_tags: Vec::new(),
+                },
+                TheaterPersonaAnalyzerTask {
+                    id: "ruby_task_28".into(),
+                    enabled: true,
+                    display_name: "性奴从属".into(),
+                    cycle_positions: vec![4],
+                    prompt_key: "【性奴从属分析】".into(),
+                    prompt_template: String::new(),
+                    output_key: "性奴从属".into(),
+                    extra_keys: Vec::new(),
+                    output_var_name: "task_28_Output".into(),
+                    output_constant: true,
+                    position: 0,
+                    depth: 4,
+                    order: 140,
+                    manual_only: false,
+                    read_chat_vars: true,
+                    read_tag_mode: String::new(),
+                    read_tags: Vec::new(),
+                },
+            ],
+        });
+
+        let mut session: TheaterSession = serde_json::from_value(json!({
+            "id": "sess_ruby",
+            "title": "海棠测试",
+            "cardId": card.id,
+            "memoryScope": "isolated",
+            "presetId": "default",
+            "activeLeafId": "n2",
+            "storyNodes": [
+                {
+                    "id": "n1",
+                    "parentId": null,
+                    "stageTurn": { "id": "t1", "role": "stage", "beats": [], "createdAt": "" },
+                    "createdAt": ""
+                },
+                {
+                    "id": "n2",
+                    "parentId": "n1",
+                    "stageTurn": { "id": "t2", "role": "stage", "beats": [], "createdAt": "" },
+                    "createdAt": ""
+                }
+            ],
+            "createdAt": "",
+            "updatedAt": ""
+        }))
+        .unwrap();
+        session.branch_persona_dossiers.insert(
+            "n1".into(),
+            TheaterBranchPersonaState {
+                entries: vec![
+                    TheaterPersonaDossierEntry {
+                        id: "d1".into(),
+                        task_id: "ruby_task_10".into(),
+                        output_key: "海棠_改造状态".into(),
+                        title: "海棠_改造状态".into(),
+                        content: "改造进度：初始阶段".into(),
+                        extra_keys: vec!["海棠".into()],
+                        group: "active".into(),
+                        enabled: true,
+                        constant: false,
+                        depth_override: None,
+                        order: 110,
+                        updated_at: 100,
+                        source_node_id: Some("n1".into()),
+                        source_floor: Some(1),
+                        sanitized_hits: 0,
+                        ontology_mind: None,
+                    },
+                    TheaterPersonaDossierEntry {
+                        id: "d2".into(),
+                        task_id: "ruby_task_28".into(),
+                        output_key: "性奴从属".into(),
+                        title: "性奴从属".into(),
+                        content: "从属记录：首轮记录".into(),
+                        extra_keys: Vec::new(),
+                        group: "active".into(),
+                        enabled: true,
+                        constant: true,
+                        depth_override: None,
+                        order: 140,
+                        updated_at: 100,
+                        source_node_id: Some("n1".into()),
+                        source_floor: Some(1),
+                        sanitized_hits: 0,
+                        ontology_mind: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+
+        // Exact key, XML-tag wrapped key, linked prompt_key, and surname-prefixed alias
+        for query in [
+            "海棠_改造状态",
+            "<海棠_改造状态>",
+            "海棠的【身体改造状态分析】",
+            "顾海棠_改造状态",
+            "ruby_task_10",
+        ] {
+            let (k, body) = super::find_ruby_dossier_on_branch(&session, Some(&card), None, query)
+                .unwrap_or_else(|| panic!("expected dossier match for query '{query}'"));
+            assert_eq!(k, "海棠_改造状态");
+            assert_eq!(body, "改造进度：初始阶段");
+        }
+
+        for query in ["性奴从属", "【性奴从属分析】", "<性奴从属>"] {
+            let (k, body) = super::find_ruby_dossier_on_branch(&session, Some(&card), None, query)
+                .unwrap_or_else(|| panic!("expected dossier match for query '{query}'"));
+            assert_eq!(k, "性奴从属");
+            assert_eq!(body, "从属记录：首轮记录");
+        }
+
+        assert!(super::find_ruby_dossier_on_branch(&session, Some(&card), None, "不存在的档案").is_none());
+    }
+
+    #[test]
+    fn ruby_single_task_lookup_resolves_native_card_tasks_when_session_uses_living_mind_four() {
+        use crate::domain::stage::{
+            CharacterCard, TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask,
+            TheaterPersonaFormatProtection,
+        };
+        use crate::runtime::theater::TheaterSession;
+        use serde_json::json;
+
+        let mut card = CharacterCard::default();
+        card.ruby_analyzer_config = Some(TheaterPersonaAnalyzerConfig {
+            enabled_by_default: true,
+            cycle_length: 4,
+            use_kv_safe_depth: true,
+            kv_safe_depth: 2,
+            sanitize_cliches: true,
+            source_label: "海棠方案".into(),
+            template_id: Some("ruby".into()),
+            provider_override: None,
+            model_override: None,
+            format_protection: TheaterPersonaFormatProtection::default(),
+            discipline_note: None,
+            tasks: vec![
+                TheaterPersonaAnalyzerTask {
+                    id: "ruby_task_10".into(),
+                    enabled: true,
+                    display_name: "海棠_改造状态".into(),
+                    cycle_positions: vec![4],
+                    prompt_key: "海棠的【身体改造状态分析】".into(),
+                    prompt_template: String::new(),
+                    output_key: "海棠_改造状态".into(),
+                    extra_keys: vec!["海棠".into()],
+                    output_var_name: "task_10_Output".into(),
+                    output_constant: false,
+                    position: 1,
+                    depth: 4,
+                    order: 110,
+                    manual_only: false,
+                    read_chat_vars: true,
+                    read_tag_mode: String::new(),
+                    read_tags: Vec::new(),
+                },
+                TheaterPersonaAnalyzerTask {
+                    id: "ruby_task_28".into(),
+                    enabled: true,
+                    display_name: "性奴从属".into(),
+                    cycle_positions: vec![4],
+                    prompt_key: "【性奴从属分析】".into(),
+                    prompt_template: String::new(),
+                    output_key: "性奴从属".into(),
+                    extra_keys: Vec::new(),
+                    output_var_name: "task_28_Output".into(),
+                    output_constant: true,
+                    position: 0,
+                    depth: 4,
+                    order: 140,
+                    manual_only: false,
+                    read_chat_vars: true,
+                    read_tag_mode: String::new(),
+                    read_tags: Vec::new(),
+                },
+            ],
+        });
+
+        let mut four_cfg = crate::domain::stage::living_mind_four_persona_analyzer_config();
+        four_cfg.provider_override = Some("CustomSidecar".into());
+        four_cfg.model_override = Some("deepseek-chat".into());
+
+        let mut session: TheaterSession = serde_json::from_value(json!({
+            "id": "sess_four",
+            "title": "四元意识测试",
+            "cardId": card.id,
+            "memoryScope": "isolated",
+            "presetId": "default",
+            "createdAt": "",
+            "updatedAt": ""
+        }))
+        .unwrap();
+        session.persona_analyzer_enabled = true;
+        session.persona_analyzer_config = Some(four_cfg);
+
+        let (cfg1, task1) = super::resolve_single_ruby_task_for_card(
+            &session,
+            &card,
+            "海棠的【身体改造状态分析】",
+        )
+        .expect("must resolve native card RUBY task even under living_mind_four");
+        assert_eq!(task1.id, "ruby_task_10");
+        assert_eq!(task1.output_key, "海棠_改造状态");
+        assert_eq!(cfg1.template_id.as_deref(), Some("ruby"));
+        assert_eq!(cfg1.provider_override.as_deref(), Some("CustomSidecar"));
+        assert_eq!(cfg1.model_override.as_deref(), Some("deepseek-chat"));
+
+        let (_, task2) = super::resolve_single_ruby_task_for_card(&session, &card, "性奴从属")
+            .expect("must resolve 性奴从属 task under living_mind_four");
+        assert_eq!(task2.id, "ruby_task_28");
+        assert_eq!(task2.prompt_key, "【性奴从属分析】");
+
+        let (_, task3) =
+            super::resolve_single_ruby_task_for_card(&session, &card, "顾海棠_改造状态")
+                .expect("must resolve surname-prefixed alias");
+        assert_eq!(task3.id, "ruby_task_10");
     }
 }

@@ -3,9 +3,133 @@ import {
   type SandboxDiagnosticsCollector,
 } from "./diagnostics";
 import { createEjsTemplateRuntime } from "./ejsRuntime";
-import type { SandboxRpcClient } from "./rpcClient";
-import type { SandboxSeedChatMessage, SandboxSeedContext } from "./types";
+import type { SandboxRpcClient, SandboxToHostPayload } from "./rpcClient";
+import {
+  SANDBOX_CHANNEL,
+  type SandboxSeedChatMessage,
+  type SandboxSeedContext,
+} from "./types";
 import { createZodShim } from "./zodShim";
+
+export interface ParsedRubySlashCommand {
+  mode: "read" | "run";
+  key?: string;
+  task?: string;
+  json: boolean;
+}
+
+/**
+ * Parses SillyTavern RUBY slash commands emitted by card widgets, e.g.:
+ * - `/ruby key="海棠_改造状态" json=true read`
+ * - `/ruby task="海棠的【身体改造状态分析】" json=true run`
+ * - `/ruby task='性奴从属' json=true run`
+ * - `/ruby key=foo read`
+ */
+export function parseRubySlashCommand(command: string): ParsedRubySlashCommand | null {
+  const trimmed = String(command ?? "").trim();
+  const headMatch = /^\/ruby(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (!headMatch) return null;
+  const rest = (headMatch[1] ?? "").trim();
+  if (!rest) return null;
+
+  let i = 0;
+  let explicitMode: "read" | "run" | null = null;
+  let key: string | undefined;
+  let task: string | undefined;
+  let json = false;
+  const positionals: string[] = [];
+
+  const readQuoted = (quote: string): string => {
+    i += 1;
+    let out = "";
+    while (i < rest.length) {
+      const ch = rest[i];
+      if (ch === "\\" && i + 1 < rest.length) {
+        const next = rest[i + 1];
+        if (next === "n") out += "\n";
+        else if (next === "r") out += "\r";
+        else if (next === "t") out += "\t";
+        else out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        i += 1;
+        break;
+      }
+      out += ch;
+      i += 1;
+    }
+    return out;
+  };
+
+  const readBare = (): string => {
+    const start = i;
+    while (i < rest.length && !/\s/.test(rest[i])) {
+      i += 1;
+    }
+    return rest.slice(start, i);
+  };
+
+  while (i < rest.length) {
+    while (i < rest.length && /\s/.test(rest[i])) i += 1;
+    if (i >= rest.length) break;
+
+    if (rest[i] === '"' || rest[i] === "'") {
+      positionals.push(readQuoted(rest[i]));
+      continue;
+    }
+
+    const eqMatch = /^([A-Za-z_][\w-]*)=/.exec(rest.slice(i));
+    if (eqMatch) {
+      const argName = eqMatch[1].toLowerCase();
+      i += eqMatch[0].length;
+      let argVal = "";
+      if (i < rest.length && (rest[i] === '"' || rest[i] === "'")) {
+        argVal = readQuoted(rest[i]);
+      } else {
+        argVal = readBare();
+      }
+      if (argName === "key") {
+        key = argVal;
+      } else if (argName === "task") {
+        task = argVal;
+      } else if (argName === "json") {
+        const lowerVal = argVal.trim().toLowerCase();
+        json = lowerVal === "true" || lowerVal === "1" || lowerVal === "yes";
+      } else if (argName === "mode" || argName === "action") {
+        const lowerVal = argVal.trim().toLowerCase();
+        if (lowerVal === "read" || lowerVal === "run") {
+          explicitMode = lowerVal;
+        }
+      }
+      continue;
+    }
+
+    const token = readBare();
+    const lowerTok = token.toLowerCase();
+    if (lowerTok === "read" || lowerTok === "run") {
+      explicitMode = lowerTok;
+    } else if (token) {
+      positionals.push(token);
+    }
+  }
+
+  const mode: "read" | "run" =
+    explicitMode ?? (task !== undefined && key === undefined ? "run" : "read");
+  if (mode === "read" && key === undefined && positionals.length > 0) {
+    key = positionals.join(" ");
+  } else if (mode === "run" && task === undefined && positionals.length > 0) {
+    task = positionals.join(" ");
+  }
+
+  return {
+    mode,
+    ...(key !== undefined ? { key } : {}),
+    ...(task !== undefined ? { task } : {}),
+    json,
+  };
+}
 
 type EventCallback = (...args: unknown[]) => unknown;
 
@@ -2466,17 +2590,109 @@ export function installTavernBridge(
     return { worldbook: remaining, deleted_entries: deleted };
   };
 
-  // ── 4. Structured ST Slash Command Engine (slash.exec) ──
+  // ── 4. Structured ST Slash Command Engine (slash.exec + /ruby host bridge) ──
+
+  interface RubyHostResultPayload {
+    ok: boolean;
+    key?: string;
+    content?: string;
+    error?: string;
+  }
+
+  let rubyReqSeq = 0;
+  const pendingRubyRequests = new Map<
+    string,
+    {
+      resolve: (res: RubyHostResultPayload) => void;
+      timer: number;
+    }
+  >();
+
+  const onRubyResultMessage = (event: MessageEvent) => {
+    if (event.source !== window.parent) return;
+    const data = event.data as
+      | (Partial<RubyHostResultPayload> & {
+          channel?: string;
+          instanceId?: string;
+          type?: string;
+          reqId?: string;
+        })
+      | null;
+    if (!data || typeof data !== "object") return;
+    if (data.type !== "elaina_th_ruby_result" || typeof data.reqId !== "string") return;
+    if (data.channel && data.channel !== SANDBOX_CHANNEL) return;
+    if (data.instanceId && data.instanceId !== rpc.instanceId) return;
+    const entry = pendingRubyRequests.get(data.reqId);
+    if (!entry) return;
+    pendingRubyRequests.delete(data.reqId);
+    window.clearTimeout(entry.timer);
+    entry.resolve({
+      ok: Boolean(data.ok),
+      ...(typeof data.key === "string" ? { key: data.key } : {}),
+      ...(typeof data.content === "string" ? { content: data.content } : {}),
+      ...(typeof data.error === "string" ? { error: data.error } : {}),
+    });
+  };
+  window.addEventListener("message", onRubyResultMessage);
+
+  const executeRubySlashCommand = async (parsed: ParsedRubySlashCommand): Promise<string> => {
+    const reqId = `${rpc.instanceId}_ruby_${++rubyReqSeq}_${Date.now()}`;
+    const timeoutMs = parsed.mode === "run" ? 90_000 : 15_000;
+    const fallbackKey = parsed.key ?? parsed.task ?? "";
+    const result = await new Promise<RubyHostResultPayload>((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingRubyRequests.delete(reqId);
+        resolve({
+          ok: false,
+          key: fallbackKey,
+          content: "",
+          error: `RUBY ${parsed.mode} timed out after ${timeoutMs}ms`,
+        });
+      }, timeoutMs);
+      pendingRubyRequests.set(reqId, { resolve, timer });
+      rpc.post({
+        type: "elaina_th_ruby_command",
+        reqId,
+        mode: parsed.mode,
+        ...(parsed.key !== undefined ? { key: parsed.key } : {}),
+        ...(parsed.task !== undefined ? { task: parsed.task } : {}),
+        json: parsed.json,
+      } as unknown as SandboxToHostPayload);
+    });
+
+    const resolvedKey =
+      typeof result.key === "string" && result.key.trim() ? result.key : fallbackKey;
+    const resolvedContent = typeof result.content === "string" ? result.content : "";
+    if (parsed.json) {
+      if (result.ok) {
+        return JSON.stringify({
+          key: resolvedKey,
+          content: resolvedContent,
+        });
+      }
+      return JSON.stringify({
+        key: resolvedKey,
+        content: resolvedContent,
+        ...(result.error ? { error: result.error } : {}),
+      });
+    }
+    return resolvedContent;
+  };
 
   const triggerSlash = async (command: string): Promise<string> => {
     if (typeof command !== "string" || !command.trim()) return "";
+    const trimmed = command.trim();
+    const rubyParsed = parseRubySlashCommand(trimmed);
+    if (rubyParsed) {
+      return executeRubySlashCommand(rubyParsed);
+    }
     try {
       const res = await rpc.request<{ pipeOutput?: string }>("slash.exec", {
-        command: command.trim(),
+        command: trimmed,
       });
       return typeof res?.pipeOutput === "string" ? res.pipeOutput : "";
     } catch {
-      rpc.post({ type: "elaina_th_trigger_slash", command: command.trim() });
+      rpc.post({ type: "elaina_th_trigger_slash", command: trimmed });
       return "";
     }
   };
@@ -5265,6 +5481,8 @@ export function installTavernBridge(
   win.stopAllGeneration = stopAllGeneration;
   win.triggerSlash = triggerSlash;
   win.triggerSlashWithResult = triggerSlash;
+  win.executeSlashCommands = triggerSlash;
+  win.executeSlashCommandsWithOptions = triggerSlash;
   win.STscript = triggerSlash;
   win.stscript = triggerSlash;
   win.eventOn = eventOn;
@@ -5704,6 +5922,12 @@ export function installTavernBridge(
       }
       activeSfxPlayers.clear();
       listeners.clear();
+      window.removeEventListener("message", onRubyResultMessage);
+      for (const [reqId, entry] of pendingRubyRequests.entries()) {
+        window.clearTimeout(entry.timer);
+        entry.resolve({ ok: false, content: "", error: "Sandbox disposed" });
+        pendingRubyRequests.delete(reqId);
+      }
     },
   };
 }

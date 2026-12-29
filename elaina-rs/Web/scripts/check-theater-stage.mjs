@@ -5706,6 +5706,156 @@ try {
     );
   }
 
+  // 64. Track 13: /ruby Slash RPC Bridge & Clean Zero-Error Empty-Render Widget Handling
+  {
+    const bridgePath64 = join(webRoot, "src", "Sandbox", "tavernBridge.ts");
+    const bridgeSrc64 = readFileSync(bridgePath64, "utf8");
+    const widgetSrc64 = readFileSync(theaterHtmlWidgetPath, "utf8");
+    const apiBundleSrc64 = readTheaterApiBundleSrc();
+
+    // 64.1 Executable /ruby slash command parser tests
+    writeFileSync(
+      join(tempDir, "diagnostics64.mjs"),
+      "export function wrapApiWithDiagnostics(x) { return x; }\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(tempDir, "ejsRuntime64.mjs"),
+      "export function createEjsTemplateRuntime() { return {}; }\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(tempDir, "types64.mjs"),
+      'export const SANDBOX_CHANNEL = "elaina_sandbox_v1";\n',
+      "utf8",
+    );
+    writeFileSync(
+      join(tempDir, "zodShim64.mjs"),
+      "export function createZodShim() { return {}; }\n",
+      "utf8",
+    );
+    const bridgeTranspiled64 = ts.transpileModule(bridgeSrc64, {
+      compilerOptions: {
+        module: ts.ModuleKind.ES2022,
+        target: ts.ScriptTarget.ES2022,
+        importsNotUsedAsValues: ts.ImportsNotUsedAsValues.Remove,
+      },
+    }).outputText
+      .replaceAll('from "./diagnostics"', 'from "./diagnostics64.mjs"')
+      .replaceAll('from "./ejsRuntime"', 'from "./ejsRuntime64.mjs"')
+      .replaceAll('from "./types"', 'from "./types64.mjs"')
+      .replaceAll('from "./zodShim"', 'from "./zodShim64.mjs"');
+    const outBridgePath64 = join(tempDir, "tavernBridge64.mjs");
+    writeFileSync(outBridgePath64, bridgeTranspiled64, "utf8");
+    const bridgeMod64 = await import(`${pathToFileURL(outBridgePath64).href}?v64=${Date.now()}`);
+    assert.equal(typeof bridgeMod64.parseRubySlashCommand, "function", "tavernBridge must export parseRubySlashCommand");
+
+    assert.deepEqual(
+      bridgeMod64.parseRubySlashCommand('/ruby key="海棠_改造状态" json=true read'),
+      { mode: "read", key: "海棠_改造状态", json: true },
+      "parseRubySlashCommand must parse quoted key + json=true + read",
+    );
+    assert.deepEqual(
+      bridgeMod64.parseRubySlashCommand('/ruby task="海棠的【身体改造状态分析】" json=true run'),
+      { mode: "run", task: "海棠的【身体改造状态分析】", json: true },
+      "parseRubySlashCommand must parse quoted task + json=true + run",
+    );
+    assert.deepEqual(
+      bridgeMod64.parseRubySlashCommand("/ruby task='性奴从属' json=true run"),
+      { mode: "run", task: "性奴从属", json: true },
+      "parseRubySlashCommand must parse single-quoted task + json=true + run",
+    );
+    assert.deepEqual(
+      bridgeMod64.parseRubySlashCommand("/ruby key=foo read"),
+      { mode: "read", key: "foo", json: false },
+      "parseRubySlashCommand must parse unquoted key + read with json=false default",
+    );
+    assert.deepEqual(
+      bridgeMod64.parseRubySlashCommand("/ruby task=bar json=false run"),
+      { mode: "run", task: "bar", json: false },
+      "parseRubySlashCommand must parse unquoted task + json=false + run",
+    );
+    assert.equal(
+      bridgeMod64.parseRubySlashCommand("/echo hello"),
+      null,
+      "parseRubySlashCommand must ignore non-/ruby slash commands",
+    );
+    assert.equal(
+      bridgeMod64.parseRubySlashCommand("/ruby"),
+      null,
+      "parseRubySlashCommand must return null for bare /ruby without arguments",
+    );
+
+    // 64.2 Correlated /ruby RPC bridge & host wiring
+    assert.match(
+      bridgeSrc64,
+      /type:\s*"elaina_th_ruby_command"/,
+      "tavernBridge must post elaina_th_ruby_command RPC messages",
+    );
+    assert.match(
+      bridgeSrc64,
+      /data\.type !== "elaina_th_ruby_result"/,
+      "tavernBridge must listen for elaina_th_ruby_result responses",
+    );
+    assert.match(
+      bridgeSrc64,
+      /const rubyParsed = parseRubySlashCommand\(trimmed\);\s*if \(rubyParsed\) \{\s*return executeRubySlashCommand\(rubyParsed\);/,
+      "tavernBridge triggerSlash must route /ruby commands through executeRubySlashCommand",
+    );
+    assert.match(
+      apiBundleSrc64,
+      /\brubyRead\s*(?::\s*(?:async\s*)?)?\(/,
+      "theaterApi must expose rubyRead",
+    );
+    assert.match(
+      apiBundleSrc64,
+      /\brubyRun\s*(?::\s*(?:async\s*)?)?\(/,
+      "theaterApi must expose rubyRun",
+    );
+    assert.match(
+      widgetSrc64,
+      /rawData\.type === "elaina_th_ruby_command"[\s\S]*?instanceId === instanceId/,
+      "TheaterHtmlWidget must handle origin-pinned elaina_th_ruby_command RPCs",
+    );
+    assert.match(
+      widgetSrc64,
+      /type:\s*"elaina_th_ruby_result"/,
+      "TheaterHtmlWidget must reply with elaina_th_ruby_result",
+    );
+    assert.match(
+      widgetSrc64,
+      /theaterApi\s*\.\s*rubyRead\(/,
+      "TheaterHtmlWidget must invoke theaterApi.rubyRead for /ruby read",
+    );
+    assert.match(
+      widgetSrc64,
+      /theaterApi\s*\.\s*rubyRun\([\s\S]*?onSessionUpdated\(res\.session\)/,
+      "TheaterHtmlWidget must invoke theaterApi.rubyRun and refresh session store when session is returned",
+    );
+
+    // 64.3 Clean zero-error conditional empty-render handling (non-alarm) vs hard circuit breaker
+    assert.match(
+      widgetSrc64,
+      /const isCleanEmptyRender = Boolean\([\s\S]*?health\.phase === "settled"[\s\S]*?health\.emptyRender[\s\S]*?health\.scriptErrorCount === 0[\s\S]*?health\.missingApiCount === 0[\s\S]*?health\.failedUrlCount === 0/,
+      "TheaterHtmlWidget must isolate clean zero-error empty renders from fatal circuit-breaker errors",
+    );
+    assert.match(
+      widgetSrc64,
+      /data-testid="theater-widget-clean-empty"[\s\S]*?当前幕无匹配展示内容[\s\S]*?重新挂载/,
+      "TheaterHtmlWidget must render quiet muted clean-empty bar with remount action",
+    );
+    assert.match(
+      widgetSrc64,
+      /if \(health\.scriptErrorCount > 0\)[\s\S]*?if \(health\.missingApiCount > 0\)[\s\S]*?if \(health\.failedUrlCount > 0\)/,
+      "TheaterHtmlWidget must preserve hard circuit-breaker banner for real script/API/network failures",
+    );
+    assert.doesNotMatch(
+      widgetSrc64,
+      /组件挂载后未渲染出可见内容（可能是纯占位脚本或受限宿主组件）/,
+      "TheaterHtmlWidget must not trip the scary circuit-breaker banner on clean zero-error empty renders",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

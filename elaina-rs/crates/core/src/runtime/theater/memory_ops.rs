@@ -3204,7 +3204,7 @@ fn apply_generated_sparks_to_session(
     true
 }
 
-fn strip_sparks_markup_and_extract_summary(raw: &str) -> (String, Option<String>) {
+fn strip_sparks_visible_prose(raw: &str) -> String {
     static BACKGROUND_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| {
             regex::Regex::new(r"(?is)<background\b[^>]*>[\s\S]*?(?:</background\s*>|$)")
@@ -3216,9 +3216,13 @@ fn strip_sparks_markup_and_extract_summary(raw: &str) -> (String, Option<String>
     });
     static THINK_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?is)<(?:think|think_nya|thought|thinking)\b[^>]*>[\s\S]*?(?:</(?:think|think_nya|thought|thinking)\s*>|$)",
+            r"(?is)<(?:think_nya~?|report_nya~?|think|thought|thinking|cot)\b[^>]*>[\s\S]*?(?:</(?:think_nya~?|report_nya~?|think|thought|thinking|cot)\s*>|$)",
         )
-        .expect("valid think strip regex")
+        .expect("valid think/cot strip regex")
+    });
+    static DETAILS_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<details\b[^>]*>[\s\S]*?(?:</details\s*>|$)")
+            .expect("valid details strip regex")
     });
     static OPTIONS_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
@@ -3227,28 +3231,22 @@ fn strip_sparks_markup_and_extract_summary(raw: &str) -> (String, Option<String>
         .expect("valid options strip regex")
     });
     static SUMMARY_BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?is)<summary\b[^>]*>([\s\S]*?)</summary\s*>")
-            .expect("valid summary extract regex")
+        regex::Regex::new(r"(?is)<summary\b[^>]*>[\s\S]*?(?:</summary\s*>|$)")
+            .expect("valid summary strip regex")
     });
     static GAME_WRAPPER_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?is)</?game\b[^>]*>").expect("valid game wrapper strip regex")
+        regex::Regex::new(r"(?is)</?(?:game|game_content)\b[^>]*>")
+            .expect("valid game wrapper strip regex")
     });
-
-    let extracted_summary = SUMMARY_BLOCK_RE
-        .captures(raw)
-        .and_then(|caps| caps.get(1))
-        .map(|m| strip_html_widgets_for_sidecar_excerpt(m.as_str()))
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(260).collect::<String>());
 
     let mut text = THINK_BLOCK_RE.replace_all(raw, "").into_owned();
     text = BACKGROUND_BLOCK_RE.replace_all(&text, "").into_owned();
     text = COMMENT_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = DETAILS_BLOCK_RE.replace_all(&text, "").into_owned();
     text = OPTIONS_BLOCK_RE.replace_all(&text, "").into_owned();
     text = SUMMARY_BLOCK_RE.replace_all(&text, "").into_owned();
     text = GAME_WRAPPER_RE.replace_all(&text, "").into_owned();
-    let cleaned = strip_html_widgets_for_sidecar_excerpt(&text);
-    (cleaned, extracted_summary)
+    strip_html_widgets_for_sidecar_excerpt(&text)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3265,7 +3263,6 @@ fn build_generate_sparks_messages(
     let mut recent_parts: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     let mut seen_stage_turn = false;
-    let mut inline_summary_snippet: Option<String> = None;
 
     for turn in active_turns.iter().rev() {
         if recent_parts.len() >= 6 {
@@ -3284,13 +3281,7 @@ fn build_generate_sparks_messages(
         } else {
             let mut beat_texts = Vec::new();
             for beat in &turn.beats {
-                let (cleaned, maybe_summary) =
-                    strip_sparks_markup_and_extract_summary(&beat.display_text);
-                if inline_summary_snippet.is_none() {
-                    if let Some(sum) = maybe_summary {
-                        inline_summary_snippet = Some(sum);
-                    }
-                }
+                let cleaned = strip_sparks_visible_prose(&beat.display_text);
                 if !cleaned.is_empty() {
                     beat_texts.push(cleaned);
                 }
@@ -3327,7 +3318,7 @@ fn build_generate_sparks_messages(
     let style_clean = style_hint
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "综合")
-        .unwrap_or("综合（兼顾情感互动、观察试探、推动剧情与制造小变数）");
+        .unwrap_or("综合（兼顾情感互动、观察试探、推进剧情与制造小变数）");
 
     let groundings = extract_live_scene_groundings_from_stat_data(active_stat_data, &persona.name);
     let live_location = groundings
@@ -3336,24 +3327,28 @@ fn build_generate_sparks_messages(
         .or_else(|| current_scene_tag.map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or("当前场景");
 
-    let card_brief_clean = strip_html_widgets_for_sidecar_excerpt(&card.description);
-    let card_brief: String = card_brief_clean.chars().take(240).collect();
     let persona_desc_clean = strip_html_widgets_for_sidecar_excerpt(&persona.description);
     let persona_desc: String = persona_desc_clean.chars().take(480).collect();
-    let branch_summary_excerpt: String = branch_summary.trim().chars().take(600).collect();
+    let branch_summary_clean = strip_sparks_visible_prose(branch_summary);
+    let branch_summary_excerpt: String = branch_summary_clean.trim().chars().take(600).collect();
+    let player_label = if persona.name.trim().is_empty() {
+        "玩家"
+    } else {
+        persona.name.trim()
+    };
 
-    let sys_prompt = "你是互动剧场的续写灵感策划助手。根据最近几幕剧情，为玩家构思 4 条贴合当下情境、彼此走向截然不同的简短续写灵感。\n要求：\n1. 严格输出纯 JSON 字符串数组，例如：[\"[顺势回应] 轻声应下，顺势凑近观察对方的反应\", \"[试探反问] 故意挑眉反问，把话题引向方才藏起的细节\", ...]。\n2. 每条以 2~4 字方括号方向标签开头（如 [顺势回应] / [试探拉扯] / [推动剧情] / [意外变数]），后接 14~38 字具体可执行的玩家行动或台词。\n3. 紧密承接最后一幕结尾的物件、情绪、对话、门外动静和未解伏笔，绝不写空洞万金油，绝不混淆当前地点与在场角色。\n4. 不要输出任何解释、Markdown 代码块外的文字或思维链。";
+    let sys_prompt = format!(
+        "你是互动剧场的续写灵感策划助手。根据最近几幕可见正文与玩家输入，为「{player_label}」构思 4 条贴合当下情境、彼此走向截然不同的简短续写灵感。\n\
+         要求：\n\
+         1. 严格输出纯 JSON 字符串数组，例如：[\"[推进剧情] 顺着方才的话头问清眼下的安排并提议下一步去向\", \"[顺势回应] 轻声应下，顺势观察对方神色变化\", ...]。\n\
+         2. 必须包含 1 条以 [推进剧情] 开头的灵感，其余 3 条使用不同 2~4 字方括号方向标签（如 [顺势回应] / [试探拉扯] / [意外变数] / [温情互动]），每条标签后接 14~38 字具体可执行的玩家行动或台词。\n\
+         3. 【严格防全知边界】全部 4 条灵感必须严格限定在「{player_label}」当前亲眼所见、亲耳所闻、亲身经历的有限视角内，严禁泄露、暗示、猜测或主动探查「{player_label}」尚不知晓的隐秘设定、上锁暗格/柜子、未翻看的包/手机内容、NPC 未说出口的内心独白、世界书隐藏情报或场外动向。\n\
+         4. 紧密承接最后一幕结尾可见的物件、情绪、对话与眼前动静，绝不写空洞万金油，绝不混淆当前地点与在场角色。\n\
+         5. 不要输出任何解释、Markdown 代码块外的文字或思维链。"
+    );
 
     let mut header_lines = vec![
-        format!(
-            "角色卡：{}（{}）",
-            card.name,
-            if card_brief.is_empty() {
-                "无简述"
-            } else {
-                &card_brief
-            }
-        ),
+        format!("角色卡：{}", card.name),
         format!("玩家称呼：{}", persona.name),
         format!("当前地点：{live_location}"),
     ];
@@ -3374,9 +3369,6 @@ fn build_generate_sparks_messages(
     }
     if !branch_summary_excerpt.is_empty() {
         sections.push(format!("## 前情摘要\n{branch_summary_excerpt}"));
-    }
-    if let Some(ref sum_snip) = inline_summary_snippet {
-        sections.push(format!("## 近期回合摘要\n{sum_snip}"));
     }
     if !recent_parts.is_empty() {
         sections.push(format!("## 最近剧情\n{}", recent_parts.join("\n\n")));
@@ -3739,7 +3731,99 @@ mod chronicle_backfill_tests {
         );
         assert!(usr.contains("敏锐冷静的贵族少女"));
         assert!(usr.contains("此前众人从港湾返回庄园201室过夜"));
-        assert!(usr.contains("昨夜四人在201室共度一夜"));
+        assert!(
+            !usr.contains("昨夜四人在201室共度一夜"),
+            "omniscient <summary> block must NOT be fed into sparks prompt"
+        );
+    }
+
+    #[test]
+    fn generate_sparks_messages_enforces_anti_omniscience_and_omits_card_desc_and_hidden_blocks() {
+        let mut card = CharacterCard::default();
+        card.name = "海棠重置版".into();
+        card.description = "作者秘密设定：浴室带锁小柜里藏着未公开的项圈与手机备份。".into();
+        let persona = UserPersona {
+            id: "p_user".into(),
+            name: "林澈".into(),
+            description: "普通住客".into(),
+            avatar_path: None,
+            updated_at: String::new(),
+        };
+        let raw_turn = concat!(
+            "<think_nya~>内心规划：其实浴室带锁小柜里有隐藏道具</think_nya~>",
+            "<report_nya~>隐藏报告：未翻看的手机里存着秘密</report_nya~>",
+            "<cot>思考链：主角目前还不知道浴室带锁小柜的秘密</cot>",
+            "<background>场外动向：海棠私下在隔壁锁好了柜子</background>",
+            "<game>海棠端着一杯温水走进客厅，轻轻放在茶几上，抬头问你今晚想吃什么。</game>",
+            "<summary>全知摘要：海棠在浴室带锁小柜藏了日记与备用钥匙。</summary>",
+            "<comment>作者评论：别让玩家过早发现暗格</comment>",
+            "<details><summary>折叠调试</summary>隐藏暗格内容不应泄露</details>",
+            "<options><option>直接撬开浴室带锁小柜</option></options>"
+        );
+        let stage_turn: TheaterTurn = serde_json::from_value(json!({
+            "id": "turn_9",
+            "role": "stage",
+            "beats": [{
+                "schemaId": "elaina.stage-beat.v1",
+                "sequence": 1,
+                "surface": "theater",
+                "speakerId": "char",
+                "displayText": raw_turn,
+                "speechText": "",
+                "speechLanguage": "zh",
+                "emotion": "calm",
+                "motion": "none",
+                "pauseAfterMs": 0,
+                "finalBeat": true
+            }],
+            "createdAt": ""
+        }))
+        .unwrap();
+        let framing = SidecarPresetFraming::default();
+
+        let msgs = build_generate_sparks_messages(
+            Some("客厅"),
+            None,
+            &card,
+            &persona,
+            &[stage_turn],
+            "",
+            None,
+            &framing,
+        );
+        let sys = msgs[0]["content"].as_str().unwrap_or("");
+        let usr = msgs[1]["content"].as_str().unwrap_or("");
+
+        assert!(
+            sys.contains("严格防全知边界")
+                && sys.contains("亲眼所见")
+                && sys.contains("[推进剧情]"),
+            "sparks sys_prompt must enforce protagonist finite-knowledge boundary and [推进剧情]"
+        );
+        assert!(
+            !sys.contains("方才藏起的细节") && !sys.contains("未解伏笔"),
+            "sparks sys_prompt must not encourage poking hidden secrets"
+        );
+        assert!(
+            usr.contains("海棠端着一杯温水走进客厅"),
+            "visible prose must remain in sparks prompt"
+        );
+        for forbidden in [
+            "浴室带锁小柜",
+            "作者秘密设定",
+            "未公开的项圈",
+            "未翻看的手机",
+            "隔壁锁好了柜子",
+            "全知摘要",
+            "作者评论",
+            "隐藏暗格内容不应泄露",
+            "近期回合摘要",
+        ] {
+            assert!(
+                !usr.contains(forbidden),
+                "sparks prompt leaked forbidden omniscient source '{forbidden}': {usr}"
+            );
+        }
     }
 
     #[test]

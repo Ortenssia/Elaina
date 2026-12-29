@@ -2410,6 +2410,34 @@ export const commandBus = {
       session_id: sessionId,
     }),
 
+  rubyReadTheater: <T = { found: boolean; key: string; content: string }>(
+    sessionId: string,
+    key: string,
+    nodeId?: string | null,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_ruby_read",
+      sessionId,
+      session_id: sessionId,
+      key,
+      ...(nodeId ? { nodeId, node_id: nodeId } : {}),
+    }),
+
+  rubyRunTheater: <
+    T = { ok: boolean; key: string; content: string; error?: string; session?: unknown },
+  >(
+    sessionId: string,
+    task: string,
+    nodeId?: string | null,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_ruby_run",
+      sessionId,
+      session_id: sessionId,
+      task,
+      ...(nodeId ? { nodeId, node_id: nodeId } : {}),
+    }),
+
   theaterGetMindHistory: async <T = unknown>(params: {
     sessionId: string;
     leafId?: string;
