@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–19 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–20 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -543,3 +543,21 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `0E5B342EA7A5E69ABFD171BF377AB2E373E71E87D28AD79BCA375B90F6BA79F7`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Problems encountered**: None.
 - **Commit**: `fix(theater): strip empty protocol wrappers, guard closed tags, and forward sandbox body flex/grid layout`
+
+---
+
+### Track 20 Planning Record: Revert Consciousness Drawer Track 14C Layout to Compact `487f09e9` Design
+
+- **Problem**: Track 14C (`5728c4ee`) over-padded the Consciousness Drawer (`TheaterPersonaAnalyzerPanel.tsx`, `persona/WorldLawsAndObligationsSection.tsx`, `overlays/TheaterConsciousnessDrawer.tsx`), introducing excessive vertical scatter, a duplicate subtitle row, and truncated or awkwardly wrapped controls.
+- **Scope & Affected Surfaces**: Restore `elaina-rs/Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,persona/WorldLawsAndObligationsSection.tsx,overlays/TheaterConsciousnessDrawer.tsx}` cleanly to their compact pre-14C design at `487f09e9` while preserving Track 17B's (`882db3e2`) `formatPersonaAnalyzerError` Chinese error-mapping helper in `TheaterPersonaAnalyzerPanel.tsx`.
+- **Path/OS compatibility check**: Pure React/TypeScript UI layout restoration; zero OS-specific APIs or hard-coded paths; identical across desktop and Android.
+- **Verification & Startup sync**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14 gates incl. `check:docs` & `check:theater-unit`), `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Confirm `formatPersonaAnalyzerError` remains wired on analyzer error surfaces and all existing `data-testid` selectors stay intact.
+
+### Track 20 Result Record
+
+- **Changed**: Restored compact pre-14C (`487f09e9`) Consciousness Drawer layout across `TheaterPersonaAnalyzerPanel.tsx`, `persona/WorldLawsAndObligationsSection.tsx`, and `overlays/TheaterConsciousnessDrawer.tsx` while preserving Track 17B's (`882db3e2`) `formatPersonaAnalyzerError` Chinese error-mapping helper.
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 9.02s, `TheaterConsciousnessDrawer` `116.87 kB`), `check:theater-compat` (first-run clean; vendor gzip `142.7 KB / 700 KB`; Playwright Scenarios A–N, M2, P, Q), and Debug-only `cargo build -p elaina-tauri` (`51.18s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Playwright compat suite, and Windows Debug compilation passed; live desktop visual inspection of the restored compact Consciousness Drawer remains pending user confirmation.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `17F03AEA07289402911BB7D64DEE21E867A4B915C35F39A35B2F15F108809989`, stopped locked PID 31028, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Commit**: `fix(theater): restore compact consciousness drawer layout while preserving localized error mapping`
