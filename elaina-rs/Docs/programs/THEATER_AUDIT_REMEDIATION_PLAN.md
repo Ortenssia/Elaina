@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–9 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Tracks 1–10 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
 
 ## Scope
 
@@ -280,3 +280,40 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Problems encountered**: None.
 - **Remaining risks/follow-up**: Monitor third-party card widgets mixing unclosed HTML containers with Markdown lines; `htmlContainerDepth === 0` scoping protects nested card `<div>`/`<table>` layouts.
 - **Commit**: `fix(theater): render block-level Markdown inside light-HTML details foldouts`
+
+---
+
+## Track 10 Planning Record: Character Card Bio & Creator Notes Viewer
+
+- **Scope**: Add a pure-frontend, read-only Character Card Bio & Creator Notes viewer accessible from both the Catalog bookshelf and Worldbooks inspection view while preserving slim catalog IPC performance:
+  1. **New `elaina-rs/Web/src/UI/Theater/overlays/TheaterCardBioModal.tsx`**:
+     - Read-only modal fetching full card details on demand via existing `theaterApi.getCard(cardId)` (`theater_card` IPC), keeping slim catalog snapshot payloads unchanged.
+     - Display `creatorNotes` prioritized at the top with safe Markdown / light-HTML rendering, followed by `description`, `personality`, `scenario`, `tags`, and card metadata/stats.
+     - Support one-click text copy, Escape-to-close / backdrop close, light and dark Theater themes, and responsive mobile layout (`390x844` zero horizontal overflow).
+  2. **Catalog Bookshelf Entry (`elaina-rs/Web/src/UI/Theater/overlays/TheaterCatalogDrawer.tsx`)**:
+     - Make the 2-line card preview clickable and add a clear "View Bio" action button on the selected card detail panel to open `TheaterCardBioModal`.
+  3. **Worldbooks Inspection Strip (`elaina-rs/Web/src/UI/Theater/Codex/WorldbooksTab.tsx`)**:
+     - Add a compact collapsible "Card Bio / Creator Notes" strip at the top when inspecting a card's embedded worldbook, paired with a quick action button to open the full `TheaterCardBioModal`.
+- **Affected surfaces**: `elaina-rs/Web/src/UI/Theater/overlays/{TheaterCardBioModal.tsx,TheaterCatalogDrawer.tsx}`, `elaina-rs/Web/src/UI/Theater/Codex/WorldbooksTab.tsx`, `elaina-rs/Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`.
+- **Path/OS compatibility check**: Pure React/TypeScript frontend UI consuming existing `theaterApi.getCard(cardId)` IPC; zero OS-specific APIs, zero backend schema changes, zero hard-coded paths; works identically on desktop and Android.
+- **Implementation steps**:
+  1. Implement `TheaterCardBioModal.tsx` with on-demand `theaterApi.getCard(cardId)` hydration, stale-request cancellation, safe Markdown/light-HTML rendering for `creatorNotes`, copy-text action, Escape-to-close, and light/dark + mobile responsive styling.
+  2. Wire clickable preview + "View Bio" button in `TheaterCatalogDrawer.tsx` and collapsible bio/creator-notes strip + modal trigger in `Codex/WorldbooksTab.tsx`.
+  3. Run full Web build (`tsc`, all 14+ gates incl. `check:docs` & `check:theater-unit`), Playwright `check:theater-compat`, Debug `cargo build -p elaina-tauri`, and atomic deploy to `Startup/elaina-tauri-debug.exe` (Release untouched).
+- **Verification**:
+  - `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` & `check:theater-unit`, `vite build`)
+  - `npm --prefix elaina-rs/Web run check:theater-compat` (Playwright)
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug)
+- **Real-run plan**: Verify TypeScript compilation, static stage/protocol/docs gates, headless Chromium Playwright compat suite (desktop & mobile), and Windows Debug binary compilation; visual layout and long `creatorNotes` scrolling ergonomics remain for user desktop confirmation.
+- **Startup sync plan**: Deploy verified Debug build to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+- **Rollback/follow-up risks**: Untrusted HTML inside third-party card `creatorNotes` must be sanitized / rendered safely without executing inline `<script>` or `on*` handlers; rapid card switching must discard stale `getCard(cardId)` responses cleanly.
+
+### Track 10 Result Record
+
+- **Changed**: Added `Web/src/UI/Theater/overlays/TheaterCardBioModal.tsx` (portal-rendered read-only modal with bounded 64-entry LRU cache `fetchFullCardCached` over existing `theaterApi.getCard(cardId)` IPC, 4 tabs prioritizing `creatorNotes` -> `description` -> `personality`/`scenario` -> full overview, script-free rich Markdown/light-HTML rendering via `TheaterLightShadowWidget`, one-click copy, Escape-to-close, light/dark + mobile-safe layout); wired clickable 2-line preview and "View Bio" button in `Web/src/UI/Theater/overlays/TheaterCatalogDrawer.tsx`; added collapsible card bio/creator-notes strip with full-modal trigger in `Web/src/UI/Theater/Codex/WorldbooksTab.tsx`.
+- **Verified**: `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [249 links / 57 files], `check:protocol`, `check:core-boundaries` [0 violations], `check:release-gate` [v1.0.0], `check:theater-unit`, new chunk `TheaterCardBioModal` `12.07 kB`), `npm --prefix E:\Elaina\elaina-rs\Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Web build, pure-Node stage/protocol/docs gates, headless Chromium Playwright compat suite, and Windows Debug compilation passed; live desktop visual layout and long `creatorNotes` scrolling ergonomics remain for user confirmation.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 76.0 MB, SHA-256 `B5128A3B3E4194ED12538E7DC325D8299CB38888624F94BCAEF9A9CC7FB71D3E`, relaunched cleanly after stopping PID 12244; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Remaining risks/follow-up**: Monitor third-party card `creatorNotes` edge-case HTML formatting; `TheaterLightShadowWidget` keeps untrusted markup script-free.
+- **Commit**: `feat(theater): add full card bio and creator notes viewer in catalog and worldbooks`

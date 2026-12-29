@@ -22,6 +22,11 @@ import {
   worldbookMatchesCardLinks,
 } from "../theaterAssetBadges";
 import { makeClientId, POS_LABEL } from "./codexHelpers";
+import {
+  fetchFullCardCached,
+  getCachedFullCard,
+  TheaterCardBioModal,
+} from "../overlays/TheaterCardBioModal";
 import type {
   CodexHydrationBridge,
   CodexSharedTabProps,
@@ -107,6 +112,9 @@ export default function WorldbooksTab({
   >({});
   const [hydratingCardId, setHydratingCardId] = useState<string | null>(null);
   const cardHydratingIdsRef = useRef<Set<string>>(new Set());
+  const [bioStripExpanded, setBioStripExpanded] = useState<boolean>(false);
+  const [bioStripLoading, setBioStripLoading] = useState<boolean>(false);
+  const [bioModalCard, setBioModalCard] = useState<TheaterCharacterCard | null>(null);
 
   const hydrateSlimCard = useCallback(
     (cardId: string) => {
@@ -146,6 +154,60 @@ export default function WorldbooksTab({
     if (hydrated && !hydrated.isSummary) return hydrated;
     return activeCard;
   }, [activeCard, hydratedCardsById]);
+
+  const draftWbClassification = useMemo(() => {
+    if (selectedWbKey.startsWith("card:") || !wbDraft) return null;
+    return classifyTheaterWorldbook(wbDraft, globalRegexScripts, {
+      cards,
+      cardWorldbookPrefs,
+      sessions,
+    });
+  }, [selectedWbKey, wbDraft, globalRegexScripts, cards, cardWorldbookPrefs, sessions]);
+
+  const bioStripTargetCard = useMemo(() => {
+    let base: TheaterCharacterCard | null = null;
+    if (selectedWbKey.startsWith("card:")) {
+      base = effectiveActiveCard;
+    } else if (draftWbClassification && draftWbClassification.cardBinding.boundCards.length > 0) {
+      const boundIds = draftWbClassification.cardBinding.boundCards.map((bc) => bc.id);
+      if (effectiveActiveCard && boundIds.includes(effectiveActiveCard.id)) {
+        base = effectiveActiveCard;
+      } else {
+        base = cards.find((c) => boundIds.includes(c.id)) ?? null;
+      }
+    }
+    if (!base) return null;
+    if (base.isSummary === false) return base;
+    return hydratedCardsById[base.id] ?? getCachedFullCard(base.id) ?? base;
+  }, [selectedWbKey, effectiveActiveCard, draftWbClassification, cards, hydratedCardsById]);
+
+  useEffect(() => {
+    setBioStripExpanded(false);
+    setBioStripLoading(false);
+  }, [selectedWbKey, bioStripTargetCard?.id]);
+
+  const handleToggleBioStrip = () => {
+    const nextExpanded = !bioStripExpanded;
+    setBioStripExpanded(nextExpanded);
+    if (nextExpanded && bioStripTargetCard && bioStripTargetCard.isSummary) {
+      setBioStripLoading(true);
+      void fetchFullCardCached(bioStripTargetCard.id, bioStripTargetCard)
+        .then((full) => {
+          if (!hydration.isCodexMountedRef.current) return;
+          setHydratedCardsById((prev) => ({ ...prev, [full.id]: full }));
+        })
+        .catch((err) => {
+          if (hydration.isCodexMountedRef.current) {
+            setNotice(`按需读取角色卡简介失败：${String(err)}`);
+          }
+        })
+        .finally(() => {
+          if (hydration.isCodexMountedRef.current) {
+            setBioStripLoading(false);
+          }
+        });
+    }
+  };
 
   const isEditingCardLore = selectedWbKey.startsWith("card:") && Boolean(effectiveActiveCard);
   const isCardLoreHydrating = Boolean(
@@ -1277,6 +1339,119 @@ export default function WorldbooksTab({
               </div>
             )}
 
+            {/* Collapsible Card Bio / Creator Notes Strip */}
+            {bioStripTargetCard && (
+              <div
+                data-testid="worldbook-card-bio-strip"
+                className={`rounded-[9px] border text-[12px] ${
+                  isDarkCodex
+                    ? "border-white/12 bg-white/[0.03] text-[#D8CFC2]"
+                    : "border-[#DFCFAF] bg-[#FAF4E8]/85 text-[#4E3D2C]"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                  <button
+                    type="button"
+                    aria-expanded={bioStripExpanded}
+                    data-testid="worldbook-card-bio-toggle"
+                    onClick={handleToggleBioStrip}
+                    className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium cursor-pointer"
+                  >
+                    <span className="shrink-0 text-[10px] opacity-75">
+                      {bioStripExpanded ? "▾" : "▸"}
+                    </span>
+                    <span className="truncate">
+                      角色卡简介 / 作者备注 · {bioStripTargetCard.name}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="worldbook-card-bio-open-modal"
+                    onClick={() => setBioModalCard(bioStripTargetCard)}
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                      isDarkCodex
+                        ? "border-[#D8B986]/45 bg-[#D8B986]/12 text-[#EBD6AC] hover:bg-[#D8B986]/22"
+                        : "border-[#CFB88E] bg-[#FFFDF8] text-[#6B4E2B] hover:bg-[#EFE4CE]"
+                    }`}
+                  >
+                    弹窗查看全文
+                  </button>
+                </div>
+
+                {bioStripExpanded && (
+                  <div
+                    className={`space-y-2 border-t px-3 py-2.5 ${
+                      isDarkCodex ? "border-white/10" : "border-[#E5D5B6]"
+                    }`}
+                  >
+                    {bioStripLoading ? (
+                      <div className="text-[12px] opacity-75">正在按需读取完整角色卡简介与作者备注……</div>
+                    ) : (
+                      <>
+                        {(bioStripTargetCard.tags?.length ?? 0) > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {bioStripTargetCard.tags.slice(0, 10).map((tag) => {
+                              const t = tag.trim();
+                              if (!t) return null;
+                              return (
+                                <span
+                                  key={t}
+                                  className={`rounded-full border px-2 py-0 text-[10.5px] ${
+                                    isDarkCodex
+                                      ? "border-white/12 bg-white/[0.05] text-[#C8BBA4]"
+                                      : "border-[#D9C5A0] bg-[#FFFDF8] text-[#6D563B]"
+                                  }`}
+                                >
+                                  #{t}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {bioStripTargetCard.creatorNotes?.trim() && (
+                          <div className="space-y-0.5">
+                            <div
+                              className={`text-[11px] font-semibold ${
+                                isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
+                              }`}
+                            >
+                              作者备注摘要
+                            </div>
+                            <p className="line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
+                              {bioStripTargetCard.creatorNotes.trim()}
+                            </p>
+                          </div>
+                        )}
+                        {(bioStripTargetCard.description?.trim() ||
+                          bioStripTargetCard.summaryPreview?.trim()) && (
+                          <div className="space-y-0.5">
+                            <div
+                              className={`text-[11px] font-semibold ${
+                                isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
+                              }`}
+                            >
+                              角色设定摘要
+                            </div>
+                            <p className="line-clamp-3 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
+                              {bioStripTargetCard.description?.trim() ||
+                                bioStripTargetCard.summaryPreview?.trim()}
+                            </p>
+                          </div>
+                        )}
+                        {!bioStripTargetCard.creatorNotes?.trim() &&
+                          !bioStripTargetCard.description?.trim() &&
+                          !bioStripTargetCard.summaryPreview?.trim() && (
+                            <div className="text-[12px] opacity-70">
+                              该角色卡暂无作者备注或角色设定文本。
+                            </div>
+                          )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Live Trigger Test Bar */}
             <div className="flex items-center gap-1.5">
               <input
@@ -1782,6 +1957,13 @@ export default function WorldbooksTab({
           请新建或导入一本世界书
         </div>
       )}
+
+      <TheaterCardBioModal
+        card={bioModalCard}
+        isDark={isDarkCodex}
+        onClose={() => setBioModalCard(null)}
+        onNotice={setNotice}
+      />
     </div>
   );
 }

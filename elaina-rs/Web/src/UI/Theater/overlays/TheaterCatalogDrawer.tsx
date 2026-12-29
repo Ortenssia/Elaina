@@ -21,6 +21,7 @@ import {
 } from "../theaterAssetBadges";
 import { detectCardNativeUserProfile } from "../utils/cardNativeUserDetector";
 import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
+import { TheaterCardBioModal } from "./TheaterCardBioModal";
 import {
   BookmarkIcon,
   BookOpenIcon,
@@ -243,6 +244,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   const [importingJsonl, setImportingJsonl] = useState(false);
   const [updatingCover, setUpdatingCover] = useState(false);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [bioModalCard, setBioModalCard] = useState<TheaterCharacterCard | null>(null);
   const [booksPerShelf, setBooksPerShelf] = useState(4);
   const [wbPickerOpen, setWbPickerOpen] = useState(false);
   const [wbSearch, setWbSearch] = useState("");
@@ -1686,11 +1688,38 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                       )}
                     </div>
 
-                    {(selectedCard.summaryPreview || selectedCard.description) && (
-                      <p className="line-clamp-2 text-[12.5px] leading-relaxed text-[#6F6256]">
-                        {selectedCard.summaryPreview || selectedCard.description}
-                      </p>
-                    )}
+                    <div className="space-y-1">
+                      {(selectedCard.summaryPreview || selectedCard.description) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setBioModalCard(selectedCard);
+                          }}
+                          title="点击查看完整简介与作者备注"
+                          className="group -mx-1.5 block w-[calc(100%+0.75rem)] rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[#EFE7D6]/75 cursor-pointer"
+                        >
+                          <p className="line-clamp-2 text-[12.5px] leading-relaxed text-[#6F6256] group-hover:text-[#3A2B1F]">
+                            {selectedCard.summaryPreview || selectedCard.description}
+                          </p>
+                        </button>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="catalog-view-card-bio-btn"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setBioModalCard(selectedCard);
+                          }}
+                          title="查看完整角色设定、性格场景与作者备注"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#D4C09B]/85 bg-[#FFFDF8]/90 px-2 py-0.5 text-[11.5px] font-medium text-[#6C5234] transition-colors hover:border-[#B68E53] hover:bg-[#F5EBD7] cursor-pointer"
+                        >
+                          <BookOpenIcon size={12} />
+                          <span>查看简介</span>
+                        </button>
+                      </div>
+                    </div>
 
                     {(selectedCard.tags?.length ?? 0) > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
@@ -2854,6 +2883,13 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
           </button>
         </div>
       )}
+
+      <TheaterCardBioModal
+        card={bioModalCard}
+        avatarSrc={bioModalCard ? resolveCardThumbPath(bioModalCard) : null}
+        onClose={() => setBioModalCard(null)}
+        onNotice={onShowNotice}
+      />
     </aside>
   );
 };
