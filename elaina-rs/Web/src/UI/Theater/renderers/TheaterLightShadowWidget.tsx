@@ -572,6 +572,7 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
         img { max-width: 100%; height: auto; border-radius: 6px; cursor: zoom-in; }
         [role="img"] { cursor: zoom-in; }
         details > summary { cursor: pointer; }
+        details[open] > summary { margin-bottom: 6px; }
         details > summary.elaina-auto-summary {
           display: inline-flex;
           align-items: center;
@@ -611,6 +612,41 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           border-radius: 0 7px 7px 0;
           background: ${isDarkHost ? "rgba(148, 163, 184, 0.08)" : "rgba(197, 162, 101, 0.10)"};
           color: inherit;
+        }
+        hr.elaina-md-hr {
+          border: 0;
+          height: 1px;
+          margin: 10px 0;
+          background: ${isDarkHost ? "rgba(148, 163, 184, 0.24)" : "rgba(197, 162, 101, 0.36)"};
+        }
+        .elaina-md-heading {
+          margin: 10px 0 6px;
+          font-weight: 650;
+          line-height: 1.4;
+          color: var(--SmartThemeBodyColor);
+          letter-spacing: 0.01em;
+        }
+        .elaina-md-h1 { font-size: 1.24em; }
+        .elaina-md-h2 { font-size: 1.15em; }
+        .elaina-md-h3 { font-size: 1.08em; }
+        .elaina-md-h4 { font-size: 1.02em; }
+        .elaina-md-h5 { font-size: 0.96em; opacity: 0.92; }
+        .elaina-md-h6 { font-size: 0.92em; opacity: 0.86; }
+        ul.elaina-md-list,
+        ol.elaina-md-olist {
+          margin: 6px 0 8px;
+          padding-left: 1.45em;
+          line-height: 1.65;
+        }
+        ul.elaina-md-list { list-style-type: disc; }
+        ol.elaina-md-olist { list-style-type: decimal; }
+        .elaina-md-list > li { margin: 2px 0; }
+        .elaina-md-list > li::marker {
+          color: ${isDarkHost ? "rgba(216, 185, 134, 0.78)" : "rgba(138, 104, 59, 0.78)"};
+        }
+        p.elaina-md-p {
+          margin: 6px 0;
+          line-height: 1.65;
         }
         code.elaina-md-inline-code {
           padding: 0.1em 0.38em;

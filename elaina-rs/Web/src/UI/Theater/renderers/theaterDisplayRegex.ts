@@ -1088,7 +1088,18 @@ function escapeHtmlText(raw: string): string {
 }
 
 const LIGHT_HTML_BLOCK_TAG_RE =
-  /^<\/?(?:div|p|section|article|aside|header|footer|details|summary|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|blockquote|pre|h[1-6]|hr|br)\b/i;
+  /^<\/?(?:div|p|section|article|aside|header|footer|nav|details|summary|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|blockquote|pre|h[1-6]|hr|br|style|script|dl|dt|dd|figure|figcaption|form|fieldset)\b/i;
+
+const LIGHT_HTML_CONTAINER_TAG_RE =
+  /<(\/?)(div|p|section|article|aside|header|footer|nav|details|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|blockquote|dl|dt|dd|figure|figcaption|form|fieldset)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+
+const LIGHT_HTML_HR_RE = /^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/;
+const LIGHT_HTML_HEADING_RE = /^[ \t]*(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const LIGHT_HTML_UL_RE = /^[ \t]*[-*+][ \t]+(.+)$/;
+const LIGHT_HTML_OL_RE = /^[ \t]*\d+\.[ \t]+(.+)$/;
+const LIGHT_HTML_BQ_RE = /^[ \t]*>[ \t]?(.*)$/;
+const LIGHT_HTML_ANY_BLOCK_MD_RE =
+  /^[ \t]*(?:>|(?:---+|\*\*\*+|___+)[ \t]*$|#{1,6}[ \t]+\S|(?:[-*+]|\d+\.)[ \t]+\S)/m;
 
 function hasLightHtmlMarkdownTokens(raw: string): boolean {
   return (
@@ -1097,19 +1108,41 @@ function hasLightHtmlMarkdownTokens(raw: string): boolean {
     raw.includes("~~") ||
     raw.includes("`") ||
     raw.includes("*") ||
-    /^[ \t]*>/m.test(raw)
+    LIGHT_HTML_ANY_BLOCK_MD_RE.test(raw)
   );
 }
 
-function convertBlockquoteLinesInLightHtml(source: string): string {
-  if (!/^[ \t]*>/m.test(source)) return source;
-  const lines = source.split(/\r?\n/);
+function convertBlockMarkdownLinesInLightHtml(
+  source: string,
+  wrapBareProse: boolean,
+): string {
+  const hasBlockMd = LIGHT_HTML_ANY_BLOCK_MD_RE.test(source);
+  if (!hasBlockMd && !wrapBareProse) return source;
+
+  const rawLines = source.split(/\r?\n/);
+  // If a protected `<summary>` token shares a line with trailing body content
+  // (e.g. `<summary>标题</summary>### 小节`), split so the body content is parsed as a block line.
+  const lines: string[] = [];
+  for (const rawLine of rawLines) {
+    const splitSummary = rawLine.match(/^([ \t]*@@ELAINA_LHTML_SUMMARY_\d+@@)[ \t]*(\S.*)$/);
+    if (splitSummary) {
+      lines.push(splitSummary[1]);
+      lines.push(splitSummary[2]);
+    } else {
+      lines.push(rawLine);
+    }
+  }
+
   const outLines: string[] = [];
   let quoteBuf: string[] = [];
+  let listKind: "ul" | "ol" | null = null;
+  let listBuf: string[] = [];
+  let paraBuf: string[] = [];
   let inTag = false;
   let attrQuote: string | null = null;
+  let htmlContainerDepth = 0;
 
-  const advanceTagState = (text: string) => {
+  const advanceHtmlState = (text: string) => {
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
       if (inTag) {
@@ -1124,11 +1157,24 @@ function convertBlockquoteLinesInLightHtml(source: string): string {
         inTag = true;
       }
     }
+    if (!inTag && text.includes("<")) {
+      LIGHT_HTML_CONTAINER_TAG_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = LIGHT_HTML_CONTAINER_TAG_RE.exec(text)) !== null) {
+        const isClose = m[1] === "/";
+        const attrs = m[3] || "";
+        const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
+        if (isClose) {
+          htmlContainerDepth = Math.max(0, htmlContainerDepth - 1);
+        } else if (!isSelfClosing) {
+          htmlContainerDepth += 1;
+        }
+      }
+    }
   };
 
   const flushQuotes = () => {
     if (quoteBuf.length === 0) return;
-    // Trim leading/trailing empty quote lines; skip emitting an empty blockquote shell.
     let start = 0;
     let end = quoteBuf.length;
     while (start < end && !quoteBuf[start].trim()) start += 1;
@@ -1141,19 +1187,127 @@ function convertBlockquoteLinesInLightHtml(source: string): string {
     quoteBuf = [];
   };
 
+  const flushList = () => {
+    if (!listKind || listBuf.length === 0) {
+      listKind = null;
+      listBuf = [];
+      return;
+    }
+    const itemsHtml = listBuf.map((item) => `<li>${item}</li>`).join("");
+    if (listKind === "ul") {
+      outLines.push(`<ul class="elaina-md-list">${itemsHtml}</ul>`);
+    } else {
+      outLines.push(`<ol class="elaina-md-list elaina-md-olist">${itemsHtml}</ol>`);
+    }
+    listKind = null;
+    listBuf = [];
+  };
+
+  const flushPara = () => {
+    if (paraBuf.length === 0) return;
+    outLines.push(`<p class="elaina-md-p">${paraBuf.join("<br>")}</p>`);
+    paraBuf = [];
+  };
+
+  const flushAllBlocks = () => {
+    flushQuotes();
+    flushList();
+    flushPara();
+  };
+
+  const isHtmlOrProtectedLine = (trimmed: string): boolean =>
+    LIGHT_HTML_BLOCK_TAG_RE.test(trimmed) ||
+    /^@@ELAINA_LHTML_(?:KEEP|SUMMARY)_\d+@@/.test(trimmed) ||
+    /^<!--/.test(trimmed);
+
   for (const line of lines) {
-    const bqMatch = !inTag ? line.match(/^[ \t]*>[ \t]?(.*)$/) : null;
+    const trimmed = line.trim();
+
+    if (inTag) {
+      flushAllBlocks();
+      outLines.push(line);
+      advanceHtmlState(line);
+      continue;
+    }
+
+    if (!trimmed) {
+      flushAllBlocks();
+      outLines.push(line);
+      continue;
+    }
+
+    // 1. Horizontal rule (`---`, `***`, `___`)
+    if (LIGHT_HTML_HR_RE.test(line)) {
+      flushAllBlocks();
+      outLines.push('<hr class="elaina-md-hr" />');
+      continue;
+    }
+
+    // 2. ATX headings (`#`..`######` followed by whitespace)
+    const headingMatch = line.match(LIGHT_HTML_HEADING_RE);
+    if (headingMatch) {
+      flushAllBlocks();
+      const level = headingMatch[1].length;
+      const content = headingMatch[2].trim();
+      outLines.push(
+        `<h${level} class="elaina-md-heading elaina-md-h${level}">${content}</h${level}>`,
+      );
+      advanceHtmlState(content);
+      continue;
+    }
+
+    // 3. Blockquotes (`> ...`)
+    const bqMatch = line.match(LIGHT_HTML_BQ_RE);
     if (bqMatch) {
+      flushList();
+      flushPara();
       const innerLine = bqMatch[1] ?? "";
       quoteBuf.push(innerLine);
-      advanceTagState(innerLine);
-    } else {
-      flushQuotes();
-      outLines.push(line);
-      advanceTagState(line);
+      advanceHtmlState(innerLine);
+      continue;
     }
+
+    // 4. Unordered lists (`- `, `* `, `+ `)
+    const ulMatch = line.match(LIGHT_HTML_UL_RE);
+    if (ulMatch) {
+      flushQuotes();
+      flushPara();
+      if (listKind && listKind !== "ul") flushList();
+      listKind = "ul";
+      const itemText = ulMatch[1].trim();
+      listBuf.push(itemText);
+      advanceHtmlState(itemText);
+      continue;
+    }
+
+    // 5. Ordered lists (`1. `)
+    const olMatch = line.match(LIGHT_HTML_OL_RE);
+    if (olMatch) {
+      flushQuotes();
+      flushPara();
+      if (listKind && listKind !== "ol") flushList();
+      listKind = "ol";
+      const itemText = olMatch[1].trim();
+      listBuf.push(itemText);
+      advanceHtmlState(itemText);
+      continue;
+    }
+
+    // 6. Bare prose lines inside `<details>` (or block-Markdown bodies) outside HTML containers
+    if (wrapBareProse && htmlContainerDepth === 0 && !isHtmlOrProtectedLine(trimmed)) {
+      flushQuotes();
+      flushList();
+      paraBuf.push(trimmed);
+      advanceHtmlState(trimmed);
+      continue;
+    }
+
+    // 7. Existing HTML block lines / protected tokens / content inside HTML containers
+    flushAllBlocks();
+    outLines.push(line);
+    advanceHtmlState(line);
   }
-  flushQuotes();
+  flushAllBlocks();
 
   return outLines.join("\n");
 }
@@ -1189,13 +1343,22 @@ function convertInlineMarkdownInLightHtmlSegment(text: string): string {
     );
 }
 
-function convertMarkdownInsideLightHtmlBody(body: string): string {
+function convertMarkdownInsideLightHtmlBody(
+  body: string,
+  options?: { isDetailsInner?: boolean },
+): string {
   if (!body) return body;
   const preserved: string[] = [];
   const stash = (fragment: string) => {
     const idx = preserved.length;
     preserved.push(fragment);
     return `@@ELAINA_LHTML_KEEP_${idx}@@`;
+  };
+  const summaryPreserved: string[] = [];
+  const stashSummary = (fragment: string) => {
+    const idx = summaryPreserved.length;
+    summaryPreserved.push(fragment);
+    return `@@ELAINA_LHTML_SUMMARY_${idx}@@`;
   };
   const inlineCodes: string[] = [];
   const stashInlineCode = (fragment: string) => {
@@ -1223,9 +1386,30 @@ function convertMarkdownInsideLightHtmlBody(body: string): string {
     );
   }
 
-  // Convert consecutive Markdown blockquote lines (`> ...`) outside HTML tags into styled `<blockquote>`.
-  if (/^[ \t]*>/m.test(working)) {
-    working = convertBlockquoteLinesInLightHtml(working);
+  // Protect `<summary>...</summary>` from block-level Markdown transforms (headings/hr/lists/p)
+  // while restoring it before the inline pass so inline `**`/`*`/code inside `<summary>` still renders.
+  if (/<summary\b/i.test(working)) {
+    working = working.replace(
+      /<summary\b[^>]*>[\s\S]*?<\/summary\s*>/gi,
+      (m) => stashSummary(m),
+    );
+  }
+
+  // Convert block-level Markdown (`---`/`***`/`___`, `#`..`######`, `-`/`*`/`+`, `1.`, `> `)
+  // and wrap bare prose lines inside `<details>` (or block-Markdown bodies with blank-line paragraphs).
+  const hasBlockMd = LIGHT_HTML_ANY_BLOCK_MD_RE.test(working);
+  const wrapBareProse =
+    Boolean(options?.isDetailsInner) ||
+    (hasBlockMd && /\r?\n[ \t]*\r?\n/.test(working));
+  if (hasBlockMd || wrapBareProse) {
+    working = convertBlockMarkdownLinesInLightHtml(working, wrapBareProse);
+  }
+
+  if (summaryPreserved.length > 0) {
+    working = working.replace(
+      /@@ELAINA_LHTML_SUMMARY_(\d+)@@/g,
+      (_m, idx: string) => summaryPreserved[Number(idx)] ?? "",
+    );
   }
 
   // Convert inline backtick code first and stash with a non-tag placeholder so `**`/`*`/`~~`
@@ -1389,7 +1573,9 @@ export function normalizeStaticLightHtmlFragment(
       const closeTagStart = out.lastIndexOf("</", closeEnd);
       const inner = out.slice(openEnd, closeTagStart);
       const hasSummary = /<summary\b/i.test(inner);
-      const normalizedInner = convertMarkdownInsideLightHtmlBody(inner);
+      const normalizedInner = convertMarkdownInsideLightHtmlBody(inner, {
+        isDetailsInner: true,
+      });
       let finalInner = normalizedInner;
       if (!hasSummary) {
         const kvLineCount = (inner.match(/^[^\n:：]{1,24}[:：]\s*\S+/gm) ?? []).length;

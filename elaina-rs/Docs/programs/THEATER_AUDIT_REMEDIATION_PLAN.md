@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–8 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Tracks 1–9 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
 
 ## Scope
 
@@ -246,3 +246,37 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Problems encountered**: None.
 - **Remaining risks/follow-up**: Monitor cards that use dynamic keys containing macro placeholders; non-destructive read-time expansion preserves historical nodes untouched while rendering resolved names.
 - **Commit**: `fix(theater): expand {{user}} and {{char}} macros in MVU InitVar and legacy stat_data`
+
+---
+
+## Track 9 Planning Record: Light-HTML `<details>` Block-Level Markdown Rendering
+
+- **Scope**: Fix missing block-level Markdown rendering inside light-HTML `<details>` blocks so raw horizontal rules (`---`), headings (`###`/`####`), lists (`- ` / `1.`), and bare prose lines render cleanly with proper vertical structure instead of collapsing onto one inline run:
+  1. **Light-HTML block-level Markdown converter (`elaina-rs/Web/src/UI/Theater/renderers/theaterDisplayRegex.ts`)**:
+     - Extend `hasLightHtmlMarkdownTokens` and `convertMarkdownInsideLightHtmlBody` while strictly preserving `<style>`, `<script>`, `<pre>`, `<code>`, `<summary>`, and existing HTML tags/attributes untouched.
+     - Convert Markdown horizontal rules (`---`, `***`, `___`) -> `<hr class="elaina-md-hr">`, ATX headings (`#`..`######`) -> `<h1..h6 class="elaina-md-heading elaina-md-hN">`, unordered lists (`-`, `*`, `+`) -> `<ul class="elaina-md-list">`, ordered lists (`1.`) -> `<ol class="elaina-md-list elaina-md-olist">`, and bare Markdown prose lines inside `<details>` bodies -> structured paragraphs (`<p class="elaina-md-p">`).
+  2. **Shadow DOM theme styling (`elaina-rs/Web/src/UI/Theater/renderers/TheaterLightShadowWidget.tsx`)**:
+     - Add light and dark theme CSS rules for `.elaina-md-hr`, `.elaina-md-heading` / `.elaina-md-h1..h6`, `.elaina-md-list` / `.elaina-md-olist`, and `.elaina-md-p` alongside `.elaina-md-blockquote`.
+- **Affected surfaces**: `elaina-rs/Web/src/UI/Theater/renderers/{theaterDisplayRegex.ts,TheaterLightShadowWidget.tsx}`, `elaina-rs/Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`.
+- **Path/OS compatibility check**: Pure TypeScript/HTML/CSS transformation inside the existing Shadow DOM renderer; zero OS-specific APIs or hard-coded paths; works identically across desktop and Android WebViews.
+- **Implementation steps**:
+  1. Extend `hasLightHtmlMarkdownTokens` and `convertMarkdownInsideLightHtmlBody` in `theaterDisplayRegex.ts` with protected-tag masking (`<style>`/`<script>`/`<pre>`/`<code>`/`<summary>` + existing HTML tags) and block-level Markdown conversions (`hr`, `h1..h6`, `ul`/`ol`, `p`).
+  2. Add matching light/dark styles for `.elaina-md-hr`, `.elaina-md-heading` / `.elaina-md-h1..h6`, `.elaina-md-list` / `.elaina-md-olist`, and `.elaina-md-p` in `TheaterLightShadowWidget.tsx`.
+  3. Add unit/stage regression tests, run full Web build + Playwright compat checks, rebuild Debug `elaina-tauri`, and deploy atomically to `Startup/elaina-tauri-debug.exe` (Release untouched).
+- **Verification**:
+  - `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` & `check:theater-unit`, `vite build`)
+  - `npm --prefix elaina-rs/Web run check:theater-compat` (Playwright)
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug)
+- **Real-run plan**: Verify deterministic stage tests covering `<details>` bodies containing `---`, `###`/`####`, unordered/ordered lists, bare prose, and mixed raw HTML/`<style>`/`<pre>` preservation, plus full Web build, Playwright compat checks, and Windows Debug compilation; visual typography polish remains for user desktop inspection.
+- **Startup sync plan**: Deploy verified Debug build to repository-root `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (leaving `Startup/elaina-tauri.exe` release artifact untouched).
+- **Rollback/follow-up risks**: Converter must leave multi-line HTML elements, CSS declarations inside `<style>`, and indented code blocks inside `<pre>`/`<code>` untouched so card-authored light-HTML widgets never break.
+
+### Track 9 Result Record
+
+- **Changed**: Extended `hasLightHtmlMarkdownTokens` and replaced `convertBlockquoteLinesInLightHtml` with tag-aware, container-depth-aware `convertBlockMarkdownLinesInLightHtml` in `Web/src/UI/Theater/renderers/theaterDisplayRegex.ts` (converting `---`/`***`/`___` -> `<hr class="elaina-md-hr">`, ATX `#{1,6}` -> `<hN class="elaina-md-heading elaina-md-hN">`, `-`/`*`/`+` -> `<ul class="elaina-md-list">`, `1.` -> `<ol class="elaina-md-list elaina-md-olist">`, `> ` -> `<blockquote class="elaina-md-blockquote">`, and bare `<details>` prose -> `<p class="elaina-md-p">` while stashing `<style>`/`<script>`/`<pre>`/`<code>`/`<summary>` and preserving card-authored HTML layouts); added matching light/dark Shadow DOM `baseReset` styles in `Web/src/UI/Theater/renderers/TheaterLightShadowWidget.tsx`.
+- **Verified**: `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [249 links / 57 files], `check:protocol`, `check:core-boundaries` [0 violations], `check:release-gate` [v1.0.0], `check:theater-unit`, fresh `TheaterWindow` `1,156.14 kB`), `npm --prefix E:\Elaina\elaina-rs\Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), targeted 4/4 Node converter checks, and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Web build, pure-Node stage/converter checks, headless Chromium Playwright compat suite, and Windows Debug compilation passed; live desktop visual typography polish inside `<details>` foldouts remains for user confirmation.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 76.0 MB, SHA-256 `D378C27F1443E49A585FF4AF6B323D461D8C9B3FAFA7CDD501A136FCD522B5CD`; no running copy stopped; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Remaining risks/follow-up**: Monitor third-party card widgets mixing unclosed HTML containers with Markdown lines; `htmlContainerDepth === 0` scoping protects nested card `<div>`/`<table>` layouts.
+- **Commit**: `fix(theater): render block-level Markdown inside light-HTML details foldouts`
