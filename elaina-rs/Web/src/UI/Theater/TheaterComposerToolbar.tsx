@@ -451,24 +451,24 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         {toolkitMenuOpen && (
           <TheaterPopoverSurface
             placement="top"
-            widthClassName="w-[392px]"
-            maxHeightClassName="max-h-[min(76vh,580px)]"
-            bodyClassName="p-3.5"
+            widthClassName="w-[420px]"
+            maxHeightClassName="max-h-[min(76vh,600px)]"
+            bodyClassName="p-4 space-y-3"
             className="grimoire-sheet theater-subpanel"
             title={
               <>
                 <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#B08A4E)]" />
-                <span style={{ fontFamily: "var(--font-display)" }}>剧场设定</span>
+                <span>剧场设定</span>
               </>
             }
             onClose={() => setToolkitMenuOpen(false)}
             closeAriaLabel="关闭剧场设定"
           >
 
-            <div className="grid grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-2 gap-4 text-[13px] leading-[1.5]">
               {/* Column 1: Audio & Stage */}
-              <div>
-                <div className="grimoire-section-rule mb-1 !text-[12px]">
+              <div className="space-y-0.5">
+                <div className="grimoire-section-rule mb-1.5 !text-[12.5px] font-semibold">
                   <span>I</span>
                   <span>声画与演出</span>
                 </div>
@@ -573,8 +573,8 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               </div>
 
               {/* Column 2: Reading & Page Switches */}
-              <div className="border-l border-[#E2D1B2] pl-3">
-                <div className="grimoire-section-rule mb-1 !text-[12px]">
+              <div className="border-l border-[var(--th-border,#E2D1B2)] pl-3.5 space-y-0.5">
+                <div className="grimoire-section-rule mb-1.5 !text-[12.5px] font-semibold">
                   <span>II</span>
                   <span>书页与显隐</span>
                 </div>
@@ -788,19 +788,19 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
 
             {/* Consciousness Engine Quick Toggle & Drawer Entry */}
             {activeSession && (onToggleConsciousnessEnabled || onOpenConsciousnessDrawer) && (
-              <div className="mt-2 border-t border-[#E2D1B2] pt-2">
-                <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+              <div className="border-t border-[var(--th-border,#E2D1B2)] pt-3">
+                <div className="flex items-center justify-between gap-2.5 px-0.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2418)] shrink-0">
                       意识引擎
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-tight truncate ${
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] leading-[1.5] truncate ${
                         consciousnessRunning
-                          ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#8A2E3A]"
+                          ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent-soft,rgba(158,59,73,0.1))] font-medium text-[var(--th-accent,#8A2E3A)]"
                           : consciousnessEnabled
-                            ? "border-[#C5A265]/55 bg-[#F5EBDA] font-medium text-[#5C4426]"
-                            : "border-[#DFCEA9] bg-[#F7EEDC] text-[#7D6A50]"
+                            ? "border-[var(--th-border-strong,#C5A265)] bg-[var(--th-bg-subtle,#F5EBDA)] font-medium text-[var(--th-ink-secondary,#5C4426)]"
+                            : "border-[var(--th-border,#DFCEA9)] bg-[var(--th-bg-subtle,#F7EEDC)] text-[var(--th-ink-muted,#7D6A50)]"
                       }`}
                     >
                       <span
@@ -833,7 +833,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           void theaterMemoryStore.getHandlers().onCancelPersonaAnalyzer();
                         }}
                         title="立即中止当前进行中的动态人设分析"
-                        className="rounded-md border border-[#9E3B49] bg-[#9E3B49] px-2 py-0.5 text-[11.5px] font-medium text-[#FFF9F2] transition-colors hover:bg-[#822B38] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                        className="rounded-md border border-[#9E3B49] bg-[#9E3B49] px-2.5 py-1 text-[12px] font-medium text-[#FFF9F2] transition-colors hover:bg-[#822B38] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
                       >
                         {personaAnalyzerCancelling ? "正在中止…" : "中止分析"}
                       </button>
@@ -854,10 +854,10 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                             ? "点击快捷关闭意识引擎（关闭即零缓存损耗）"
                             : "点击快捷开启意识引擎（首次默认日常松弛）"
                         }
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
                           consciousnessEnabled
-                            ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
-                            : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                            ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent,#9E3B49)] text-[var(--th-accent-ink,#FDF8EE)] hover:opacity-90"
+                            : "border-[var(--th-border,#D4BD95)] bg-[var(--th-bg-subtle,#FAF2E2)] text-[var(--th-ink-secondary,#6D5B47)] hover:border-[var(--th-border-strong,#A88652)] hover:text-[var(--th-ink-primary,#2F2418)]"
                         }`}
                       >
                         <span>{consciousnessEnabled ? "已开" : "已关"}</span>
@@ -871,7 +871,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           setToolkitMenuOpen(false);
                           onOpenConsciousnessDrawer();
                         }}
-                        className="rounded-[6px] border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[12px] text-[#5C4426] hover:border-[#A88652] hover:text-[#2F2418] transition-colors cursor-pointer"
+                        className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D4BD95)] bg-[var(--th-bg-elevated,#FAF2E2)] px-2.5 py-1 text-[12px] text-[var(--th-ink-secondary,#5C4426)] hover:border-[var(--th-border-strong,#A88652)] hover:text-[var(--th-ink-primary,#2F2418)] transition-colors cursor-pointer"
                         title="打开意识抽屉配置模式、节奏与旁路模型"
                       >
                         配置
@@ -884,13 +884,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
 
             {/* World Inference (0 extra LLM calls) Quick Toggle */}
             {activeSession && onToggleWorldInference && (
-              <div className="mt-2 border-t border-[#E2D1B2] pt-2">
-                <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+              <div className="border-t border-[var(--th-border,#E2D1B2)] pt-3">
+                <div className="flex items-center justify-between gap-2.5 px-0.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2418)] shrink-0">
                       世界细节
                     </span>
-                    <span className="truncate text-[11.5px] text-[#7D6A50]">
+                    <span className="truncate text-[12px] leading-[1.5] text-[var(--th-ink-muted,#7D6A50)]">
                       本地推演 · 0 额外调用
                     </span>
                   </div>
@@ -911,10 +911,10 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           ? "点击关闭世界细节（纯本地规则推演，0 额外模型调用）"
                           : "点击开启世界细节（纯本地推演，0 额外模型调用，自动检查公开前提与故事时钟）"
                       }
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                         worldInferenceEnabled
-                          ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
-                          : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                          ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent,#9E3B49)] text-[var(--th-accent-ink,#FDF8EE)] hover:opacity-90"
+                          : "border-[var(--th-border,#D4BD95)] bg-[var(--th-bg-subtle,#FAF2E2)] text-[var(--th-ink-secondary,#6D5B47)] hover:border-[var(--th-border-strong,#A88652)] hover:text-[var(--th-ink-primary,#2F2418)]"
                       }`}
                     >
                       <span>
@@ -931,13 +931,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             )}
 
             {/* Global Desktop Completion Bubble Quick Toggle */}
-            <div className="mt-2 border-t border-[#E2D1B2] pt-2">
-              <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+            <div className="border-t border-[var(--th-border,#E2D1B2)] pt-3">
+              <div className="flex items-center justify-between gap-2.5 px-0.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2418)] shrink-0">
                     后台完成提醒
                   </span>
-                  <span className="truncate text-[11.5px] text-[#7D6A50]">
+                  <span className="truncate text-[12px] leading-[1.5] text-[var(--th-ink-muted,#7D6A50)]">
                     {desktopNotifyEnabled ? "切出时弹气泡一键切回" : "已关闭"}
                   </span>
                 </div>
@@ -967,10 +967,10 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         ? "切出剧场等待生成时，写好后弹出桌面浮窗提醒（点击可立即切回剧场）"
                         : "点击开启后台生成完成桌面气泡提醒"
                     }
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
                       desktopNotifyEnabled
-                        ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
-                        : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                        ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent,#9E3B49)] text-[var(--th-accent-ink,#FDF8EE)] hover:opacity-90"
+                        : "border-[var(--th-border,#D4BD95)] bg-[var(--th-bg-subtle,#FAF2E2)] text-[var(--th-ink-secondary,#6D5B47)] hover:border-[var(--th-border-strong,#A88652)] hover:text-[var(--th-ink-primary,#2F2418)]"
                     }`}
                   >
                     <span>{desktopNotifyEnabled ? "已开" : "已关"}</span>
@@ -989,7 +989,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           })
                           .catch(() => {});
                       }}
-                      className="rounded-[6px] border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[12px] text-[#5C4426] hover:border-[#A88652] hover:text-[#2F2418] transition-colors cursor-pointer"
+                      className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D4BD95)] bg-[var(--th-bg-elevated,#FAF2E2)] px-2.5 py-1 text-[12px] text-[var(--th-ink-secondary,#5C4426)] hover:border-[var(--th-border-strong,#A88652)] hover:text-[var(--th-ink-primary,#2F2418)] transition-colors cursor-pointer"
                       title="立刻在当前屏幕右下角预览桌面完成提醒气泡"
                     >
                       预览
@@ -1001,19 +1001,19 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
 
             {/* Universal Fallback Status Bar Quick Toggle */}
             {activeSession && onToggleUniversalStatus && (
-              <div className="mt-2 border-t border-[#E2D1B2] pt-2">
-                <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+              <div className="border-t border-[var(--th-border,#E2D1B2)] pt-3">
+                <div className="flex items-center justify-between gap-2.5 px-0.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2418)] shrink-0">
                       通用状态栏
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-tight truncate ${
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] leading-[1.5] truncate ${
                         universalStatusRunning
-                          ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#8A2E3A]"
+                          ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent-soft,rgba(158,59,73,0.1))] font-medium text-[var(--th-accent,#8A2E3A)]"
                           : universalStatusEnabled
-                            ? "border-[#C5A265]/55 bg-[#F5EBDA] font-medium text-[#5C4426]"
-                            : "border-[#DFCEA9] bg-[#F7EEDC] text-[#7D6A50]"
+                            ? "border-[var(--th-border-strong,#C5A265)] bg-[var(--th-bg-subtle,#F5EBDA)] font-medium text-[var(--th-ink-secondary,#5C4426)]"
+                            : "border-[var(--th-border,#DFCEA9)] bg-[var(--th-bg-subtle,#F7EEDC)] text-[var(--th-ink-muted,#7D6A50)]"
                       }`}
                     >
                       <span
@@ -1057,10 +1057,10 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                             ? "原卡自带状态栏；点击仍可手动开启通用状态栏补全"
                             : "点击开启通用状态栏（自动按题材补全人物/场景/关系/互动地图）"
                       }
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
                         universalStatusEnabled
-                          ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
-                          : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                          ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent,#9E3B49)] text-[var(--th-accent-ink,#FDF8EE)] hover:opacity-90"
+                          : "border-[var(--th-border,#D4BD95)] bg-[var(--th-bg-subtle,#FAF2E2)] text-[var(--th-ink-secondary,#6D5B47)] hover:border-[var(--th-border-strong,#A88652)] hover:text-[var(--th-ink-primary,#2F2418)]"
                       }`}
                     >
                       <span>{universalStatusEnabled ? "已开" : "已关"}</span>
@@ -1072,7 +1072,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
 
             {/* SillyTavern Quick Reply (.json) Entry inside Settings Popover */}
             {onToggleQuickReplyBar && (
-              <div className="mt-2 border-t border-[#E2D1B2] pt-1.5">
+              <div className="border-t border-[var(--th-border,#E2D1B2)] pt-2">
                 <button
                   type="button"
                   data-testid="settings-quick-reply-toggle"
@@ -1081,15 +1081,15 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     setToolkitMenuOpen(false);
                     onToggleQuickReplyBar();
                   }}
-                  className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                  className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 text-[13px] cursor-pointer"
                   title="展开或收起酒馆 Quick Reply（.json）快捷指令栏，可导入或管理快捷指令集"
                 >
                   <span>快捷指令 (酒馆 QR)</span>
                   <span
                     className={`inline-flex items-center gap-1.5 text-[12px] ${
                       quickReplyBarOpen || quickReplyCount > 0
-                        ? "text-[#7A2A34] font-medium"
-                        : "text-[#8D7B64]"
+                        ? "text-[var(--th-accent,#7A2A34)] font-medium"
+                        : "text-[var(--th-ink-muted,#8D7B64)]"
                     }`}
                   >
                     <span
@@ -1110,7 +1110,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             )}
 
             {/* Unified Quiet Marginalia Jump Bar */}
-            <div className="mt-2.5 flex items-center justify-around border-t border-[#DECBA8] pt-2 text-[12px]">
+            <div className="flex items-center justify-around border-t border-[var(--th-border,#DECBA8)] pt-2.5 text-[12.5px]">
               <button
                 type="button"
                 onClick={() => {
@@ -1118,11 +1118,11 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   setToolkitMenuOpen(false);
                   onOpenCodex("typography", null);
                 }}
-                className="theater-marginalia-btn !text-[12px]"
+                className="theater-marginalia-btn !text-[12.5px]"
               >
                 墨韵排版
               </button>
-              <span className="text-[#D4BF98]">·</span>
+              <span className="text-[var(--th-border-strong,#D4BF98)]">·</span>
               <button
                 type="button"
                 onClick={() => {
@@ -1133,11 +1133,11 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     effectiveModel ? { provider: effectiveProvider, model: effectiveModel } : null,
                   );
                 }}
-                className="theater-marginalia-btn !text-[12px] !text-[#7A2A34]"
+                className="theater-marginalia-btn !text-[12.5px] !text-[var(--th-accent,#7A2A34)]"
               >
                 当前模型配置
               </button>
-              <span className="text-[#D4BF98]">·</span>
+              <span className="text-[var(--th-border-strong,#D4BF98)]">·</span>
               <button
                 type="button"
                 onClick={() => {
@@ -1145,7 +1145,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   setToolkitMenuOpen(false);
                   onOpenCodex("inspector", null);
                 }}
-                className="theater-marginalia-btn !text-[12px] !text-[#38487E]"
+                className="theater-marginalia-btn !text-[12.5px]"
               >
                 拼装透视
               </button>
@@ -1195,16 +1195,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         {directorPopoverOpen && (
           <TheaterPopoverSurface
             placement="top"
-            widthClassName="w-[424px]"
-            maxHeightClassName="max-h-[min(78vh,620px)]"
-            bodyClassName="p-3.5 space-y-2.5"
+            widthClassName="w-[420px]"
+            maxHeightClassName="max-h-[min(78vh,640px)]"
+            bodyClassName="p-4 space-y-4"
             className="grimoire-sheet theater-subpanel"
             title={
               <>
-                <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#B08A4E)]" />
-                <span style={{ fontFamily: "var(--font-display)" }}>
-                  导戏引导 · 本场硬约束 · 替我发言
-                </span>
+                <PencilIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#B08A4E)]" />
+                <span>导戏 · 约束 · 代写</span>
               </>
             }
             onClose={() => setDirectorPopoverOpen(false)}
@@ -1212,14 +1210,22 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           >
 
             {/* Single-Turn OOC Guided Instruction */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[12px] text-[#7D6A50]">
-                <span>本轮导演引导（仅下一幕生效，发送后自动清空）</span>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <PencilIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#9E3B49)]" />
+                  <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2318)]">
+                    本轮导演引导
+                  </span>
+                  <span className="truncate text-[12px] leading-[1.5] text-[var(--th-ink-muted,#8A7354)]">
+                    仅下一幕生效
+                  </span>
+                </div>
                 {guidedNote.trim().length > 0 && (
                   <button
                     type="button"
                     onClick={() => setGuidedNote("")}
-                    className="text-[#963434] hover:underline cursor-pointer"
+                    className="shrink-0 text-[12px] font-medium text-[var(--th-danger,#963434)] hover:underline cursor-pointer"
                   >
                     清空
                   </button>
@@ -1229,36 +1235,34 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 rows={2}
                 value={guidedNote}
                 onChange={(e) => setGuidedNote(e.target.value)}
-                placeholder="例：推进到次日清晨，让角色主动提起昨夜的约定；或作为「替我发言」的意图提示……"
-                className="w-full resize-none rounded-md border border-[#D8C29B] bg-[#FBF6EB] px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[#2F231D] focus:border-[#7A2A34] focus:outline-none"
+                placeholder="例：推进到次日清晨，主动提起昨夜的约定；或作为「替我发言」的意图提示……"
+                className="w-full resize-none rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-elevated,#FFFDF8)] px-3 py-2 text-[13px] leading-[1.6] text-[var(--th-ink-primary,#2F2318)] placeholder:text-[var(--th-ink-muted,#8A7354)] focus:border-[var(--th-accent,#9E3B49)] focus:outline-none"
               />
             </div>
 
             {/* Pinned Scene Constraints (`本场硬约束`) */}
             <div
               data-testid="director-scene-constraints-section"
-              className={`rounded-lg border p-2.5 space-y-2 ${
-                isDarkResolvedSurface
-                  ? "border-white/12 bg-white/[0.04]"
-                  : "border-[#DEC9A4] bg-[#FBF6EB]/85"
-              }`}
+              className="border-t border-[var(--th-border,#D8C29B)] pt-3.5 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className={`text-[12px] font-semibold ${
-                      isDarkResolvedSurface ? "text-[#F0DFB9]" : "text-[#463423]"
-                    }`}
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#9E3B49)]"
+                    aria-hidden="true"
                   >
-                    本场硬约束（Pin · 跨预设生效）
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                  <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2318)]">
+                    本场硬约束
                   </span>
-                  <span
-                    className={`rounded-full px-1.5 py-0 font-mono text-[10.5px] ${
-                      isDarkResolvedSurface
-                        ? "bg-white/10 text-[#D8CFC2]"
-                        : "bg-[#EFE3CA] text-[#6B5439]"
-                    }`}
-                  >
+                  <span className="rounded-full bg-[var(--th-bg-subtle,#EFE3CA)] px-2 py-0.5 font-mono text-[12px] leading-none tabular-nums text-[var(--th-ink-secondary,#6B5439)]">
                     {pinnedConstraints.length}/{SCENE_CONSTRAINT_MAX_COUNT}
                   </span>
                 </div>
@@ -1271,33 +1275,23 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       theaterFoley.playClick("soft");
                       void persistSceneConstraints([]);
                     }}
-                    className={`text-[11.5px] hover:underline cursor-pointer disabled:opacity-50 ${
-                      isDarkResolvedSurface ? "text-rose-300" : "text-[#963434]"
-                    }`}
+                    className="shrink-0 text-[12px] font-medium text-[var(--th-danger,#963434)] hover:underline cursor-pointer disabled:opacity-50"
                   >
                     清空
                   </button>
                 )}
               </div>
-              <p
-                className={`m-0 text-[11px] leading-snug ${
-                  isDarkResolvedSurface ? "text-[#9CA3AF]" : "text-[#7D6A50]"
-                }`}
-              >
-                置顶注入近端上下文，切预设/更新预设不丢失，换场景可一键清空
+              <p className="m-0 text-[12px] leading-[1.5] text-[var(--th-ink-muted,#8A7354)]">
+                跨预设置顶生效，换场景可一键清空
               </p>
 
               {pinnedConstraints.length > 0 && (
-                <div className="space-y-1">
+                <div className="space-y-2">
                   {pinnedConstraints.map((item, idx) => (
                     <div
                       key={`${idx}-${item}`}
                       data-testid="scene-constraint-pill"
-                      className={`flex items-start justify-between gap-1.5 rounded-md border px-2 py-1 text-[11.5px] leading-snug ${
-                        isDarkResolvedSurface
-                          ? "border-[#D8B986]/35 bg-[#D8B986]/10 text-[#EFE7D8]"
-                          : "border-[#D4BA8B] bg-[#FFFDF8] text-[#3B2C1D]"
-                      }`}
+                      className="flex items-start justify-between gap-2 rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D4BA8B)] bg-[var(--th-bg-elevated,#FFFDF8)] px-3 py-2 text-[13px] leading-[1.6] text-[var(--th-ink-primary,#2F2318)]"
                     >
                       <span className="min-w-0 flex-1 break-words">{item}</span>
                       <button
@@ -1311,20 +1305,16 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                             pinnedConstraints.filter((_, i) => i !== idx),
                           );
                         }}
-                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors cursor-pointer disabled:opacity-40 ${
-                          isDarkResolvedSurface
-                            ? "text-[#B8B0A2] hover:bg-white/10 hover:text-rose-300"
-                            : "text-[#8E7858] hover:bg-black/5 hover:text-[#8E313D]"
-                        }`}
+                        className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--th-ink-muted,#8E7858)] transition-colors hover:bg-[var(--th-bg-hover,rgba(0,0,0,0.06))] hover:text-[var(--th-danger,#8E313D)] cursor-pointer disabled:opacity-40"
                       >
-                        <XIcon className="h-3 w-3" />
+                        <XIcon className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   ))}
                 </div>
               )}
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <input
                   type="text"
                   maxLength={SCENE_CONSTRAINT_MAX_CHARS}
@@ -1344,18 +1334,15 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   placeholder={
                     pinnedConstraints.length >= SCENE_CONSTRAINT_MAX_COUNT
                       ? "已达 8 条上限，可先移除旧约束"
-                      : "输入本场硬约束（回车钉选，最多 160 字）……"
+                      : "输入硬约束，回车钉选（≤160字）……"
                   }
-                  className={`min-w-0 flex-1 rounded border px-2.5 py-1 text-[12px] focus:outline-none disabled:opacity-55 ${
-                    isDarkResolvedSurface
-                      ? "border-white/15 bg-[#161920] text-[#E5E7EB] placeholder:text-[#7E8694] focus:border-[#D8B986]"
-                      : "border-[#D8C29B] bg-white/90 text-[#2F231D] focus:border-[#7A2A34]"
-                  }`}
+                  className="min-w-0 flex-1 rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-elevated,#FFFDF8)] px-3 py-1.5 text-[13px] leading-[1.6] text-[var(--th-ink-primary,#2F2318)] placeholder:text-[var(--th-ink-muted,#8A7354)] focus:border-[var(--th-accent,#9E3B49)] focus:outline-none disabled:opacity-55"
                 />
                 <GrimoireButton
                   variant="seal"
-                  size="xs"
+                  size="sm"
                   data-testid="scene-constraint-pin-btn"
+                  className="shrink-0 !text-[13px]"
                   disabled={
                     !activeSession?.id ||
                     savingConstraints ||
@@ -1368,7 +1355,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 </GrimoireButton>
               </div>
 
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-2">
                 {QUICK_PIN_SCENE_CONSTRAINTS.map((presetText) => {
                   const alreadyPinned = pinnedConstraintKeySet.has(
                     normalizeSceneConstraintKey(presetText),
@@ -1385,16 +1372,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       disabled={disabled}
                       data-testid="scene-constraint-quick-pin"
                       onClick={() => handleAddSceneConstraint(presetText)}
-                      className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                      className={`rounded-full border px-2.5 py-1.5 text-[12px] leading-[1.5] transition-colors ${
                         alreadyPinned
                           ? isDarkResolvedSurface
-                            ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-200 cursor-default"
+                            ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 cursor-default"
                             : "border-[#8FB89D] bg-[#EAF4EC] text-[#2F5334] cursor-default"
                           : disabled
-                            ? "border-[#D6C3A0]/50 opacity-45 cursor-not-allowed"
-                            : isDarkResolvedSurface
-                              ? "border-white/15 bg-white/[0.04] text-[#D1C7B7] hover:bg-white/10 cursor-pointer"
-                              : "border-[#D6BE96] bg-[#FFFDF8] text-[#5B452E] hover:bg-[#EFE2C6] cursor-pointer"
+                            ? "border-[var(--th-border,#D6C3A0)] opacity-45 cursor-not-allowed"
+                            : "border-[var(--th-border,#D6BE96)] bg-[var(--th-bg-elevated,#FFFDF8)] text-[var(--th-ink-secondary,#5B452E)] hover:border-[var(--th-border-strong,#C5A265)] hover:bg-[var(--th-bg-hover,rgba(235,224,202,0.72))] hover:text-[var(--th-ink-primary,#2F2318)] cursor-pointer"
                       }`}
                     >
                       {alreadyPinned ? `✓ ${presetText}` : `+ ${presetText}`}
@@ -1404,24 +1389,21 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               </div>
 
               {constraintError && (
-                <div
-                  className={`text-[11px] ${
-                    isDarkResolvedSurface ? "text-rose-300" : "text-[#963434]"
-                  }`}
-                >
+                <div className="text-[12px] leading-[1.5] text-[var(--th-danger,#963434)]">
                   {constraintError}
                 </div>
               )}
             </div>
 
             {/* Impersonate Action */}
-            <div className="flex items-center justify-between gap-2 border-y border-[#E6D7BA] py-2">
-              <span className="text-[12px] text-[#6E5B48]">
-                让模型以玩家视角代写回复并填入输入框
+            <div className="flex items-center justify-between gap-3 border-t border-[var(--th-border,#E6D7BA)] pt-3.5">
+              <span className="text-[12.5px] leading-[1.5] text-[var(--th-ink-secondary,#6E5B48)]">
+                以玩家视角代写回复并填入输入框
               </span>
               <GrimoireButton
                 variant="seal"
-                size="xs"
+                size="sm"
+                className="shrink-0 !text-[13px]"
                 disabled={impersonating || sending}
                 onClick={onImpersonate}
               >
@@ -1431,22 +1413,30 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             </div>
 
             {/* Quick Prompt Chips */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12px] text-[#7D6A50]">
-                <span>快捷指令签（点击即填入导戏或直接预填正文）</span>
+            <div className="border-t border-[var(--th-border,#E6D7BA)] pt-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-accent,#9E3B49)]" />
+                  <span className="text-[13px] font-semibold text-[var(--th-ink-primary,#2F2318)]">
+                    快捷指令签
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setAddingQuickPrompt((v) => !v)}
-                  className="text-[#38487E] hover:underline cursor-pointer"
+                  className="shrink-0 text-[12px] font-medium text-[var(--th-accent,#38487E)] hover:underline cursor-pointer"
                 >
                   {addingQuickPrompt ? "收起" : "+ 自定义"}
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <p className="m-0 text-[12px] leading-[1.5] text-[var(--th-ink-muted,#8A7354)]">
+                点击追加到导戏，或直接预填到正文框
+              </p>
+              <div className="flex flex-wrap gap-2">
                 {(typography.quickPrompts ?? []).map((qp) => (
                   <div
                     key={qp.id}
-                    className="group inline-flex items-center rounded-full border border-[#D6BE96] bg-[#FBF6EB] text-[12px] text-[#463628] overflow-hidden"
+                    className="group inline-flex items-center rounded-full border border-[var(--th-border,#D6BE96)] bg-[var(--th-bg-elevated,#FFFDF8)] text-[12px] leading-[1.5] text-[var(--th-ink-primary,#463628)] overflow-hidden"
                   >
                     <button
                       type="button"
@@ -1462,13 +1452,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         }
                       }}
                       title={`${qp.kind === "ooc" ? "[单次导戏] " : "[填入发言] "}${qp.text}`}
-                      className="px-2.5 py-0.5 hover:bg-[#EFE2C6] cursor-pointer flex items-center gap-1"
+                      className="px-2.5 py-1.5 hover:bg-[var(--th-bg-hover,rgba(235,224,202,0.72))] cursor-pointer flex items-center gap-1.5"
                     >
                       <span
                         className={
                           qp.kind === "ooc"
-                            ? "text-[11px] font-semibold text-[#7A2A34]"
-                            : "text-[11px] font-semibold text-[#38487E]"
+                            ? "text-[11.5px] font-semibold text-[var(--th-accent,#7A2A34)]"
+                            : "text-[11.5px] font-semibold text-[var(--th-ink-secondary,#38487E)]"
                         }
                       >
                         {qp.kind === "ooc" ? "导" : "言"}
@@ -1486,7 +1476,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       }}
                       title="移除该快捷签"
                       aria-label={`移除快捷签 ${qp.label}`}
-                      className="inline-flex h-5 w-5 items-center justify-center text-[#9B8568] hover:text-[#8E313D] cursor-pointer"
+                      className="inline-flex h-6 w-6 items-center justify-center text-[var(--th-ink-muted,#9B8568)] hover:bg-[var(--th-bg-hover,rgba(0,0,0,0.06))] hover:text-[var(--th-danger,#8E313D)] cursor-pointer"
                     >
                       <XIcon className="h-3 w-3" />
                     </button>
@@ -1495,14 +1485,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               </div>
 
               {addingQuickPrompt && (
-                <div className="rounded-md border border-[#D8C29B] bg-[#FBF6EB] p-2.5 space-y-2">
-                  <div className="flex items-center gap-1.5">
+                <div className="border-t border-[var(--th-border,#D8C29B)] pt-3 space-y-2.5">
+                  <div className="flex items-center gap-2">
                     <input
                       type="text"
                       value={newQpLabel}
                       onChange={(e) => setNewQpLabel(e.target.value)}
                       placeholder="短标题（如：加快节奏）"
-                      className="flex-1 rounded border border-[#D8C29B] bg-white/85 px-2.5 py-1 text-[12px] focus:border-[#7A2A34] focus:outline-none"
+                      className="flex-1 rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-elevated,#FFFDF8)] px-3 py-1.5 text-[13px] leading-[1.6] text-[var(--th-ink-primary,#2F2318)] placeholder:text-[var(--th-ink-muted,#8A7354)] focus:border-[var(--th-accent,#9E3B49)] focus:outline-none"
                     />
                     <Select
                       tone="auto"
@@ -1510,7 +1500,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       aria-label="快捷指令类型"
                       value={newQpKind}
                       onChange={(val) => setNewQpKind(val as "ooc" | "send")}
-                      className="w-auto min-w-[92px] shrink-0"
+                      className="w-auto min-w-[96px] shrink-0"
                       options={[
                         { value: "ooc", label: "单次导戏" },
                         { value: "send", label: "填入发言" },
@@ -1522,12 +1512,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     value={newQpText}
                     onChange={(e) => setNewQpText(e.target.value)}
                     placeholder="指令内容…"
-                    className="w-full rounded border border-[#D8C29B] bg-white/85 px-2.5 py-1 text-[12px] focus:border-[#7A2A34] focus:outline-none"
+                    className="w-full rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-elevated,#FFFDF8)] px-3 py-1.5 text-[13px] leading-[1.6] text-[var(--th-ink-primary,#2F2318)] placeholder:text-[var(--th-ink-muted,#8A7354)] focus:border-[var(--th-accent,#9E3B49)] focus:outline-none"
                   />
                   <div className="flex justify-end">
                     <GrimoireButton
                       variant="seal"
-                      size="xs"
+                      size="sm"
+                      className="!text-[13px]"
                       onClick={() => {
                         const label = newQpLabel.trim();
                         const text = newQpText.trim();
@@ -1678,19 +1669,16 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             <TheaterPopoverSurface
               placement="top"
               widthClassName="w-[448px]"
-              maxHeightClassName="max-h-[min(76vh,580px)]"
-              bodyClassName="p-3.5"
+              maxHeightClassName="max-h-[min(76vh,600px)]"
+              bodyClassName="p-4 space-y-3"
               className="grimoire-sheet theater-subpanel"
               title={
                 <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    style={{ fontFamily: "var(--font-display)" }}
-                    className="inline-flex shrink-0 items-center gap-1"
-                  >
+                  <span className="inline-flex shrink-0 items-center gap-1.5">
                     <SparklesIcon className="h-3.5 w-3.5 text-[var(--th-accent,#B08A4E)]" />
                     <span>{isViewingHistory ? "本页历史选项" : "续写灵感"}</span>
                   </span>
-                  <span className="truncate font-normal text-[11.5px] tracking-normal text-[var(--th-ink-muted,#856F52)]">
+                  <span className="truncate font-normal text-[12px] tracking-normal text-[var(--th-ink-muted,#856F52)]">
                     {isViewingHistory
                       ? "点选填入输入框参考"
                       : generatingSparks
@@ -1700,7 +1688,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           : sparksSourceInfo.source === "native"
                             ? "本幕剧情选项"
                             : sparksSourceInfo.source === "generic"
-                              ? "默认兜底 · 可点右侧实时生成"
+                              ? "默认兜底 · 可点右侧生成"
                               : sparksSourceInfo.source === "saved"
                                 ? "已绑定本幕灵感"
                                 : "点击生成剧情分支"}
@@ -1714,10 +1702,10 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     disabled={generatingSparks || sending}
                     onClick={() => onGenerateSparks(sparksStyleHint)}
                     title="调用轻量化副模型（不污染主对话 Prompt Cache），基于最近几幕实时生成 3-4 条剧情续写灵感"
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--th-border-strong,#B08A4E)] bg-[var(--th-bg-subtle,#F9F0DD)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary,#6B4A23)] hover:border-[var(--th-accent,#8E3535)] hover:text-[var(--th-accent,#7D2828)] disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--th-border-strong,#B08A4E)] bg-[var(--th-bg-subtle,#F9F0DD)] px-2.5 py-1 text-[12px] font-medium text-[var(--th-ink-secondary,#6B4A23)] hover:border-[var(--th-accent,#8E3535)] hover:text-[var(--th-accent,#7D2828)] disabled:opacity-50 cursor-pointer"
                   >
                     <RefreshCwIcon
-                      className={`h-3 w-3 ${generatingSparks ? "animate-spin" : ""}`}
+                      className={`h-3.5 w-3.5 ${generatingSparks ? "animate-spin" : ""}`}
                     />
                     <span>{generatingSparks ? "构思中…" : "换一批"}</span>
                   </button>
@@ -1729,7 +1717,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
 
               {/* Direction Style Chips (live page only) */}
               {!isViewingHistory && (
-                <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {(["综合", "情感拉近", "推进剧情", "试探拉扯", "意外转折"] as const).map(
                     (chip) => {
                       const active = sparksStyleHint === chip;
@@ -1744,19 +1732,19 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           type="button"
                           disabled={sending}
                           onClick={() => onSelectSparksChip(chip)}
-                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer disabled:opacity-50 ${
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] leading-[1.5] transition-colors cursor-pointer disabled:opacity-50 ${
                             active
-                              ? "border-[#9E3B49]/60 bg-[#F6E4DE] font-medium text-[#7D2828]"
-                              : "border-[#D8C29B]/75 bg-[#FBF6EA] text-[#6D5B47] hover:border-[#B08A4E] hover:text-[#2F2418]"
+                              ? "border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent-soft,rgba(158,59,73,0.12))] font-medium text-[var(--th-accent,#7D2828)]"
+                              : "border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-elevated,#FFFDF8)] text-[var(--th-ink-secondary,#6D5B47)] hover:border-[var(--th-border-strong,#B08A4E)] hover:text-[var(--th-ink-primary,#2F2418)]"
                           }`}
                         >
                           <span>{chip}</span>
                           {isChipLoading ? (
-                            <span className="h-1.5 w-1.5 rounded-full bg-[#9E3B49] animate-pulse" />
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--th-accent,#9E3B49)] animate-pulse" />
                           ) : isCached ? (
                             <span
                               aria-hidden="true"
-                              className="h-1.5 w-1.5 rounded-full bg-[#B08A4E]"
+                              className="h-1.5 w-1.5 rounded-full bg-[var(--th-border-strong,#B08A4E)]"
                               title="已缓存本幕该方向灵感"
                             />
                           ) : null}
@@ -1767,16 +1755,16 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 </div>
               )}
 
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-2">
                 {!isViewingHistory && generatingSparks ? (
-                  <div className="space-y-1.5 rounded-[8px] border border-[#DFCFAF]/80 bg-[#FAF4E7]/80 px-3 py-2.5">
-                    <div className="inline-flex items-center gap-1.5 text-[12px] text-[#7A5E36]">
+                  <div className="space-y-2 rounded-[var(--th-radius-control,8px)] border border-[var(--th-border,#DFCFAF)] bg-[var(--th-bg-subtle,#FAF4E7)] px-3.5 py-3">
+                    <div className="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--th-ink-secondary,#7A5E36)]">
                       <SparklesIcon className="h-3.5 w-3.5" />
                       <span>副模型正在构思「{sparksStyleHint}」方向灵感……</span>
                     </div>
-                    <div className="h-5 w-[92%] animate-pulse rounded bg-[#EADBC0]/75" />
-                    <div className="h-5 w-[84%] animate-pulse rounded bg-[#EADBC0]/65" />
-                    <div className="h-5 w-[76%] animate-pulse rounded bg-[#EADBC0]/55" />
+                    <div className="h-5 w-[92%] animate-pulse rounded bg-[var(--th-bg-hover,rgba(234,219,192,0.75))]" />
+                    <div className="h-5 w-[84%] animate-pulse rounded bg-[var(--th-bg-hover,rgba(234,219,192,0.65))]" />
+                    <div className="h-5 w-[76%] animate-pulse rounded bg-[var(--th-bg-hover,rgba(234,219,192,0.55))]" />
                   </div>
                 ) : (
                   <>
@@ -1784,18 +1772,18 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       <div
                         role="alert"
                         data-testid="sparks-inline-error"
-                        className={`flex items-start justify-between gap-2.5 rounded-[8px] border px-3 py-2 text-[12px] leading-snug ${
+                        className={`flex items-start justify-between gap-2.5 rounded-[var(--th-radius-control,8px)] border px-3 py-2.5 text-[12.5px] leading-[1.5] ${
                           isDarkResolvedSurface
-                            ? "border-[#E07A86]/45 bg-[#2A1B1E]/90 text-[#FDE8EA]"
+                            ? "border-[#E07A86]/45 bg-[#2A1B1E] text-[#FDE8EA]"
                             : "border-[#C8646E]/50 bg-[#FDF2F0] text-[#7A232D]"
                         }`}
                       >
-                        <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="min-w-0 flex-1 space-y-1">
                           <div className="font-medium">
                             生成「{sparksStyleHint}」方向灵感失败
                           </div>
                           <div
-                            className={`line-clamp-3 break-words text-[11.5px] ${
+                            className={`line-clamp-3 break-words text-[12px] leading-[1.5] ${
                               isDarkResolvedSurface ? "text-[#F4C4CA]" : "text-[#8A3B44]"
                             }`}
                           >
@@ -1807,20 +1795,20 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           disabled={generatingSparks || sending}
                           onClick={() => onGenerateSparks(sparksStyleHint)}
                           data-testid="sparks-inline-retry-btn"
-                          className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                          className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                             isDarkResolvedSurface
                               ? "border-[#E07A86]/55 bg-[#9E3B49]/35 text-[#FDE8EA] hover:bg-[#9E3B49]/55"
                               : "border-[#9E3B49]/60 bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
                           }`}
                         >
-                          <RefreshCwIcon className="h-3 w-3" />
+                          <RefreshCwIcon className="h-3.5 w-3.5" />
                           <span>重试</span>
                         </button>
                       </div>
                     )}
                     {displayedSparksList.length === 0 ? (
                       !sparksError ? (
-                        <div className="rounded-[8px] border border-dashed border-[#D8C29B] bg-[#FAF4E7]/75 px-3 py-3 text-center text-[12.5px] text-[#7D6A50]">
+                        <div className="rounded-[var(--th-radius-control,8px)] border border-dashed border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-subtle,#FAF4E7)] px-3.5 py-3.5 text-center text-[12.5px] leading-[1.6] text-[var(--th-ink-muted,#7D6A50)]">
                           {sparksStyleHint === "综合"
                             ? "当前幕尚未附带选项，点击右上角「换一批」由副模型结合近文即时构思。"
                             : `暂无「${sparksStyleHint}」方向灵感，点击右上角「换一批」重试生成。`}
@@ -1830,7 +1818,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       displayedSparksList.map((spark, idx) => {
                         const isExpanding = !isViewingHistory && expandingSparkIdx === idx;
                         return (
-                          <div key={`pop-spark-${idx}-${spark}`} className="flex items-center gap-1.5">
+                          <div key={`pop-spark-${idx}-${spark}`} className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => {
@@ -1843,7 +1831,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                                 setSparksPopoverOpen(false);
                               }}
                               title="点击填入输入框微调后再发送"
-                              className="theater-ink-choice flex-1"
+                              className="theater-ink-choice flex-1 !text-[13px] !leading-[1.6]"
                             >
                               <svg
                                 viewBox="0 0 12 12"
@@ -1853,7 +1841,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                               >
                                 <path d="M6 0.8 L11.2 6 L6 11.2 L0.8 6 Z" />
                               </svg>
-                              <span className="leading-snug">{spark}</span>
+                              <span className="leading-[1.6]">{spark}</span>
                             </button>
                             {!isViewingHistory && (
                               <>
@@ -1862,7 +1850,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                                   disabled={sending || impersonating || expandingSparkIdx !== null}
                                   onClick={() => onExpandSpark(spark, idx)}
                                   title="以这条灵感为方向，让 AI 替你扩写成完整动作与台词并填入输入框"
-                                  className="shrink-0 rounded-md border border-[#D8C29B]/80 bg-[#F7EFE0]/90 px-2 py-1 text-[12px] text-[#6E5637] hover:border-[#B08A4E] hover:text-[#2F2418] disabled:opacity-45 cursor-pointer"
+                                  className="shrink-0 rounded-[var(--th-radius-control,7px)] border border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-elevated,#FFFDF8)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--th-ink-secondary,#6E5637)] hover:border-[var(--th-border-strong,#B08A4E)] hover:text-[var(--th-ink-primary,#2F2418)] disabled:opacity-45 cursor-pointer"
                                 >
                                   {isExpanding ? "扩写…" : "扩写"}
                                 </button>
@@ -1875,7 +1863,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                                     onSend(spark);
                                   }}
                                   title="不经修改直接作为本轮行动发送"
-                                  className="shrink-0 rounded-md border border-[#9E3B49]/45 bg-[#F8E9E4]/90 px-2 py-1 text-[12px] font-medium text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
+                                  className="shrink-0 rounded-[var(--th-radius-control,7px)] border border-[var(--th-accent,#9E3B49)] bg-[var(--th-accent-soft,rgba(158,59,73,0.1))] px-2.5 py-1.5 text-[12px] font-medium text-[var(--th-accent,#862D3A)] hover:bg-[var(--th-accent,#9E3B49)] hover:text-[var(--th-accent-ink,#FDF8EE)] disabled:opacity-45 cursor-pointer"
                                 >
                                   直发
                                 </button>

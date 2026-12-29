@@ -6,6 +6,291 @@ import type {
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import { theaterFoley } from "./theaterFoley";
 
+export type LedgerFieldPillTone = "info" | "warn" | "rose" | "ok" | "neutral";
+
+export interface LedgerFieldDisplayItem {
+  tag?: string;
+  tone?: LedgerFieldPillTone;
+  text: string;
+}
+
+const LEDGER_OK_TAGS = new Set([
+  "已承认",
+  "已完成",
+  "已兑现",
+  "已确认",
+  "已获得",
+  "已达成",
+  "已解决",
+  "已解锁",
+]);
+
+const LEDGER_INFO_TAGS = new Set([
+  "已知",
+  "情报",
+  "线索",
+  "穿着",
+  "衣着",
+  "外貌",
+  "发型",
+  "配饰",
+  "身体",
+  "情绪",
+  "位置",
+  "所在",
+  "状态",
+  "态度",
+  "目标",
+  "关系",
+  "氛围",
+  "天气",
+  "时间",
+]);
+
+const LEDGER_WARN_TAGS = new Set([
+  "未兑现",
+  "待办",
+  "约定",
+  "期限",
+  "怀疑",
+  "动摇",
+  "警戒",
+  "注意",
+  "待确认",
+  "未完成",
+]);
+
+const LEDGER_ROSE_TAGS = new Set([
+  "未揭穿",
+  "未明",
+  "秘密",
+  "风险",
+  "隐瞒",
+  "隐患",
+  "弱点",
+  "危机",
+  "伤势",
+  "禁忌",
+]);
+
+const INLINE_KNOWN_PREFIX_SPLIT_RE =
+  /\s+(?=(?:已知|未兑现|未揭穿|未明|已承认|待办|秘密|风险|穿着|衣着|外貌|发型|身体|情绪|位置|状态|态度|目标)[:：])/;
+
+function splitClausesRespectingBrackets(line: string): string[] {
+  const result: string[] = [];
+  let buf = "";
+  let depth = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "(" || ch === "（" || ch === "【" || ch === "[") {
+      depth += 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === ")" || ch === "）" || ch === "】" || ch === "]") {
+      if (depth > 0) depth -= 1;
+      buf += ch;
+      continue;
+    }
+    if ((ch === "；" || ch === ";") && depth === 0) {
+      const trimmed = buf.trim();
+      if (trimmed) result.push(trimmed);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  const tail = buf.trim();
+  if (tail) result.push(tail);
+  return result;
+}
+
+function classifyLedgerPrefixTone(tag: string): LedgerFieldPillTone {
+  if (LEDGER_OK_TAGS.has(tag)) return "ok";
+  if (LEDGER_WARN_TAGS.has(tag)) return "warn";
+  if (LEDGER_ROSE_TAGS.has(tag)) return "rose";
+  if (LEDGER_INFO_TAGS.has(tag)) return "info";
+  return "neutral";
+}
+
+/**
+ * Pure display formatter that splits dense semicolon/newline-joined memory ledger cell values
+ * into structured clauses with optional semantic prefix tags (without mutating underlying data).
+ */
+export function parseLedgerFieldDisplayItems(rawValue: string): LedgerFieldDisplayItem[] {
+  const normalized = String(rawValue ?? "").trim();
+  if (!normalized) return [];
+
+  const rawLines = normalized
+    .split(/\r?\n+/)
+    .map((line) => line.trim().replace(/^[-•·*]\s*/, ""))
+    .filter(Boolean);
+
+  const clauses: string[] = [];
+  for (const line of rawLines) {
+    const semiParts = splitClausesRespectingBrackets(line);
+    for (const part of semiParts) {
+      const subParts = part
+        .split(INLINE_KNOWN_PREFIX_SPLIT_RE)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      clauses.push(...subParts);
+    }
+  }
+
+  return clauses.map((clause) => {
+    const prefixMatch = /^([^\s：:，,。；;、()（）【】\[\]]{1,8})[:：]\s*(.+)$/.exec(clause);
+    if (prefixMatch) {
+      const candidateTag = prefixMatch[1].trim();
+      const body = prefixMatch[2].trim();
+      const isKnownTag =
+        LEDGER_OK_TAGS.has(candidateTag) ||
+        LEDGER_INFO_TAGS.has(candidateTag) ||
+        LEDGER_WARN_TAGS.has(candidateTag) ||
+        LEDGER_ROSE_TAGS.has(candidateTag);
+      if (
+        body &&
+        !/^https?$/i.test(candidateTag) &&
+        (isKnownTag || candidateTag.length <= 6)
+      ) {
+        return {
+          tag: candidateTag,
+          tone: classifyLedgerPrefixTone(candidateTag),
+          text: body,
+        };
+      }
+    }
+    return { text: clause };
+  });
+}
+
+function getLedgerPillClasses(tone: LedgerFieldPillTone | undefined): {
+  pill: string;
+  dot: string;
+} {
+  switch (tone) {
+    case "ok":
+      return {
+        pill: "border border-[rgba(16,185,129,0.34)] bg-[rgba(16,185,129,0.11)] text-[var(--th-ink-primary)]",
+        dot: "bg-[#10B981]",
+      };
+    case "info":
+      return {
+        pill: "border border-[rgba(59,130,246,0.34)] bg-[rgba(59,130,246,0.11)] text-[var(--th-ink-primary)]",
+        dot: "bg-[#3B82F6]",
+      };
+    case "warn":
+      return {
+        pill: "border border-[rgba(217,119,6,0.38)] bg-[rgba(217,119,6,0.12)] text-[var(--th-ink-primary)]",
+        dot: "bg-[#D97706]",
+      };
+    case "rose":
+      return {
+        pill: "border border-[rgba(225,29,72,0.34)] bg-[rgba(225,29,72,0.11)] text-[var(--th-ink-primary)]",
+        dot: "bg-[#E11D48]",
+      };
+    default:
+      return {
+        pill: "border border-[var(--th-border)] bg-[var(--th-bg-subtle)] text-[var(--th-ink-secondary)]",
+        dot: "bg-[var(--th-ink-muted)]",
+      };
+  }
+}
+
+function renderLedgerFieldIcon(columnName: string, sheetId: string): React.ReactNode {
+  const col = columnName.trim();
+  const baseProps = {
+    width: 14,
+    height: 14,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.85,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    className: "shrink-0 text-[var(--th-ink-muted)]",
+    "aria-hidden": true as const,
+  };
+
+  if (/外貌|衣装|穿着|衣着|服饰|外观|发型|造型/.test(col)) {
+    return (
+      <svg {...baseProps}>
+        <path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z" />
+      </svg>
+    );
+  }
+  if (/身心|情绪|健康|状态|体感|心理|好感|心境/.test(col)) {
+    return (
+      <svg {...baseProps}>
+        <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+      </svg>
+    );
+  }
+  if (/态度|关系|玩家|数值|信任|身份|人物|角色/.test(col)) {
+    return (
+      <svg {...baseProps}>
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </svg>
+    );
+  }
+  if (/情报|秘密|承诺|约定|未兑现|线索|隐瞒|风险|目标|任务/.test(col) || sheetId === "tbl_quests") {
+    return (
+      <svg {...baseProps}>
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+        <path d="m9 12 2 2 4-4" />
+      </svg>
+    );
+  }
+  if (/地点|位置|地图|区域|路径|出口|连通|去向|场所/.test(col) || sheetId === "tbl_map") {
+    return (
+      <svg {...baseProps}>
+        <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+        <circle cx="12" cy="10" r="3" />
+      </svg>
+    );
+  }
+  if (/时间|时空|天气|氛围|日期|阶段/.test(col) || sheetId === "tbl_scene") {
+    return (
+      <svg {...baseProps}>
+        <circle cx="12" cy="12" r="10" />
+        <polyline points="12 6 12 12 16 14" />
+      </svg>
+    );
+  }
+  if (/物品|背包|道具|存放|数量|装备|持有/.test(col) || sheetId === "tbl_items") {
+    return (
+      <svg {...baseProps}>
+        <path d="m7.5 4.27 9 5.15" />
+        <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+        <path d="m3.3 7 8.7 5 8.7-5" />
+        <path d="M12 22V12" />
+      </svg>
+    );
+  }
+  if (/事件|伏笔|进展|结果|影响/.test(col) || sheetId === "tbl_events") {
+    return (
+      <svg {...baseProps}>
+        <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...baseProps}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+      <line x1="16" y1="13" x2="8" y2="13" />
+      <line x1="16" y1="17" x2="8" y2="17" />
+    </svg>
+  );
+}
+
+const LONG_FIELD_COLLAPSE_ITEMS = 4;
+const LONG_FIELD_COLLAPSE_CHARS = 220;
+const LONG_FIELD_PREVIEW_CHARS = 200;
+
 /**
  * Parses SillyTavern `st-memory-enhancement` table template JSON (`sheets`,
  * `table_database_templates`, `templates`, keyed sheet objects with `content: [[null, ...cols], ...]`,
@@ -341,9 +626,9 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
       draftTables.some((t) => t.id === "tbl_items" && t.columns.length < 5));
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden text-[13px]">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden text-[13px] text-[var(--th-ink-primary)]">
       {/* Ledger Master Controls */}
-      <div className="shrink-0 border-b border-[#DECBA8] bg-[#F7EEDD]/60 px-4 py-3.5 space-y-3">
+      <div className="shrink-0 border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3 text-[13px]">
             <button
@@ -354,14 +639,16 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                 void onUpdate({ enabled: !enabled });
               }}
               className={`cursor-pointer font-medium transition-colors ${
-                enabled ? "text-[#7A2A34]" : "text-[#7D6A50] hover:text-[#2F2418]"
+                enabled
+                  ? "text-[var(--th-accent)]"
+                  : "text-[var(--th-ink-muted)] hover:text-[var(--th-ink-primary)]"
               }`}
             >
               {enabled ? "● 已启用记忆表册" : "○ 未启用记忆表册"}
             </button>
-            <span className="text-[#D4BE96]">|</span>
+            <span className="text-[var(--th-border-strong)]">|</span>
             <div
-              className="inline-flex items-center rounded-md border border-[#D8C5A0] bg-[#FBF6EB] p-0.5 text-[12px]"
+              className="inline-flex items-center rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] p-0.5 text-[12.5px]"
               title="后台旁路：由摘要模型在回复后异步更新，不向主提示词注入任何填表指令（推荐）；正文内联：由主模型在回复末尾输出隐藏更新标签；仅手动：仅通过手动编辑或 AI 梳理更新"
             >
               {(
@@ -384,8 +671,8 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                   }}
                   className={`cursor-pointer rounded px-2.5 py-1 transition-colors disabled:opacity-45 ${
                     effectiveMode === mode && enabled
-                      ? "bg-[#38487E] text-[#FBF6EA] font-medium"
-                      : "text-[#6E5B43] hover:text-[#2F2418]"
+                      ? "bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-medium"
+                      : "text-[var(--th-ink-secondary)] hover:text-[var(--th-ink-primary)]"
                   }`}
                 >
                   {label}
@@ -393,7 +680,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
               ))}
             </div>
           </div>
-          <span className="font-mono text-[12px] tabular-nums text-[#836E55]">
+          <span className="font-mono text-[12px] tabular-nums text-[var(--th-ink-muted)]">
             {draftTables.length} 册 · {totalRows} 行
           </span>
         </div>
@@ -433,7 +720,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
               theaterFoley.playClick("soft");
               void onUpdate({ initDefault: true, enabled: true });
             }}
-            className="!text-[12px]"
+            className="!text-[12.5px]"
             title="重置为默认六册模板（时空与场景 / 地图与区域 / 人物与实时状态 / 背包与物品 / 任务与约定 / 重要事件与伏笔）"
           >
             重置六表模板
@@ -446,7 +733,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
               theaterFoley.playClick("soft");
               setAddingSheet((v) => !v);
             }}
-            className="!text-[12px]"
+            className="!text-[12.5px]"
           >
             {addingSheet ? "取消建表" : "+ 新增分表"}
           </GrimoireButton>
@@ -465,19 +752,19 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
               theaterFoley.playClick("soft");
               stTemplateInputRef.current?.click();
             }}
-            className="!text-[12px]"
+            className="!text-[12.5px]"
             title="导入 SillyTavern st-memory-enhancement（记忆表格）JSON 模板并合并表头结构"
           >
             导入酒馆表格 JSON
           </GrimoireButton>
         </div>
         {importFeedback && (
-          <div className="flex items-center justify-between gap-2 rounded-md border border-[#D4BD95]/80 bg-[#FBF6EB] px-3 py-1.5 text-[12.5px] text-[#5C4426]">
+          <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--th-ink-secondary)]">
             <span className="truncate">{importFeedback}</span>
             <button
               type="button"
               onClick={() => setImportFeedback(null)}
-              className="shrink-0 px-1 text-[13px] text-[#8E7757] hover:text-[#2F2418] cursor-pointer"
+              className="shrink-0 px-1 text-[13px] text-[var(--th-ink-muted)] hover:text-[var(--th-ink-primary)] cursor-pointer"
               aria-label="关闭提示"
             >
               ×
@@ -486,21 +773,21 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
         )}
 
         {addingSheet && (
-          <div className="rounded-lg border border-[#D4BD95] bg-[#FBF6EB] p-3 space-y-2.5">
+          <div className="rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-elevated)] p-3 space-y-2.5">
             <div className="grid grid-cols-2 gap-2">
               <input
                 type="text"
                 value={newSheetName}
                 onChange={(e) => setNewSheetName(e.target.value)}
                 placeholder="分表名称（如：势力声望）"
-                className="rounded-md border border-[#D8C29B] bg-white/80 px-2.5 py-1.5 text-[12.5px] text-[#2F2418] focus:border-[#7A2A34] focus:outline-none"
+                className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1.5 text-[13px] text-[var(--th-ink-primary)] focus:border-[var(--th-accent)] focus:outline-none"
               />
               <input
                 type="text"
                 value={newSheetCols}
                 onChange={(e) => setNewSheetCols(e.target.value)}
                 placeholder="列名（逗号分隔）"
-                className="rounded-md border border-[#D8C29B] bg-white/80 px-2.5 py-1.5 text-[12.5px] text-[#2F2418] focus:border-[#7A2A34] focus:outline-none"
+                className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1.5 text-[13px] text-[var(--th-ink-primary)] focus:border-[var(--th-accent)] focus:outline-none"
               />
             </div>
             <div className="flex justify-end">
@@ -514,12 +801,12 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
 
       {/* Sheet Selector Tabs */}
       {draftTables.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[#7A6850] space-y-3.5">
-          <div className="text-[14px] font-semibold text-[#463628]">
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[var(--th-ink-secondary)] space-y-3.5">
+          <div className="text-[14px] font-semibold text-[var(--th-ink-primary)]">
             当前篇章尚未启用通用记忆表册
           </div>
-          <p className="max-w-[360px] text-[13px] leading-relaxed">
-            适合所有角色卡的精细世界账簿：以六册结构（时空场景、地图与区域、人物衣装与状态、背包与物品、任务约定、事件伏笔）由后台副模型低成本同步，且在 @D1 注入不破坏云端缓存。
+          <p className="max-w-[360px] text-[13px] leading-[1.68] text-[var(--th-ink-muted)]">
+            适合所有角色卡的精细世界账簿：以六册结构（时空场景、地图与区域、人物衣装与状态、背包与物品、任务约定、事件伏笔）由后台副模型低成本同步，不打断主回复节奏。
           </p>
           <GrimoireButton
             variant="seal"
@@ -535,7 +822,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
         </div>
       ) : (
         <>
-          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[#E2D1B2] bg-[#FBF6EB]/90 px-3.5 py-2">
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--th-border)] bg-[var(--th-bg-surface)] px-3.5 py-2">
             {draftTables.map((sheet) => {
               const isActive = activeSheet?.id === sheet.id;
               return (
@@ -548,8 +835,8 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                   }}
                   className={`shrink-0 rounded-md px-3 py-1.5 text-[12.5px] transition-colors cursor-pointer ${
                     isActive
-                      ? "bg-[#7A2A34] text-[#FBF5E8] font-medium"
-                      : "text-[#634E36] hover:bg-[#EFE3CA]"
+                      ? "bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-medium"
+                      : "text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)]"
                   }`}
                 >
                   {sheet.name} ({sheet.rows.length})
@@ -558,16 +845,16 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
             })}
           </div>
 
-          {/* Active Sheet Editable Parchment Table */}
+          {/* Active Sheet Editable Table */}
           {activeSheet && (
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2 text-[12.5px] text-[#7D6A50]">
+              <div className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--th-ink-muted)]">
                 <span className="truncate">{activeSheet.note || "点击任意单元格可直接改写，失焦自动保存。"}</span>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
                     onClick={handleAddRow}
-                    className="rounded-full border border-[#38487E]/35 bg-[#38487E]/[0.06] px-2.5 py-0.5 text-[12px] font-medium text-[#38487E] transition-colors hover:bg-[#38487E]/14 cursor-pointer"
+                    className="rounded-full border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-primary)] transition-colors hover:bg-[var(--th-bg-hover)] cursor-pointer"
                   >
                     + 添加一行
                   </button>
@@ -575,7 +862,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                     <button
                       type="button"
                       onClick={() => handleDeleteSheet(activeSheet.id)}
-                      className="rounded-full border border-[#9E3B49]/35 bg-[#9E3B49]/[0.05] px-2.5 py-0.5 text-[12px] font-medium text-[#963434] transition-colors hover:bg-[#9E3B49]/14 cursor-pointer"
+                      className="rounded-full border border-[var(--th-danger)] bg-[var(--th-danger-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-danger)] transition-opacity hover:opacity-85 cursor-pointer"
                       title="删除当前分表"
                     >
                       删表
@@ -584,35 +871,35 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-lg border border-[#D8C29B] bg-[#FCF8EE]">
-                <table className="w-full border-collapse text-left text-[12.5px]">
+              <div className="overflow-x-auto rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-elevated)]">
+                <table className="w-full border-collapse text-left text-[13px]">
                   <thead>
-                    <tr className="border-b border-[#D8C29B] bg-[#F3E8D3]/80 text-[#5C4426]">
-                      <th className="w-8 px-2 py-2 text-center font-mono text-[12px] opacity-75">
+                    <tr className="border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] text-[var(--th-ink-secondary)]">
+                      <th className="w-8 px-2 py-2.5 text-center font-mono text-[12px] text-[var(--th-ink-muted)]">
                         #
                       </th>
                       {activeSheet.columns.map((col, cIdx) => (
-                        <th key={cIdx} className="px-2.5 py-2 font-semibold whitespace-nowrap">
+                        <th key={cIdx} className="px-2.5 py-2.5 text-[12.5px] font-semibold whitespace-nowrap">
                           {col}
                         </th>
                       ))}
-                      <th className="w-9 px-1 py-2" />
+                      <th className="w-9 px-1 py-2.5" />
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E7D8BC]">
+                  <tbody className="divide-y divide-[var(--th-border)]">
                     {activeSheet.rows.length === 0 ? (
                       <tr>
                         <td
                           colSpan={activeSheet.columns.length + 2}
-                          className="px-4 py-6 text-center text-[12.5px] text-[#8E7B60]"
+                          className="px-4 py-6 text-center text-[13px] text-[var(--th-ink-muted)]"
                         >
                           暂无记录；点击上方「✦ AI 梳理填表」自动填充，或点「+ 添加一行」手写录入。
                         </td>
                       </tr>
                     ) : (
                       activeSheet.rows.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-[#F7EEDD]/55 align-top">
-                          <td className="px-2 py-2 text-center font-mono text-[12px] text-[#8E7B60]">
+                        <tr key={rIdx} className="hover:bg-[var(--th-bg-hover)] align-top">
+                          <td className="px-2 py-2 text-center font-mono text-[12px] text-[var(--th-ink-muted)]">
                             {rIdx}
                           </td>
                           {activeSheet.columns.map((_, cIdx) => (
@@ -623,7 +910,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                                 onChange={(e) => handleCellChange(rIdx, cIdx, e.target.value)}
                                 onBlur={handleCellBlur}
                                 placeholder="—"
-                                className="w-full rounded bg-transparent px-1.5 py-1 text-[12.5px] text-[#2F231D] focus:bg-white/90 focus:outline-none focus:ring-1 focus:ring-[#C5A265]"
+                                className="w-full rounded bg-transparent px-1.5 py-1 text-[13px] leading-[1.55] text-[var(--th-ink-primary)] focus:bg-[var(--th-bg-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--th-accent)]"
                               />
                             </td>
                           ))}
@@ -633,7 +920,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                               onClick={() => handleDeleteRow(rIdx)}
                               title="删除此行"
                               aria-label={`删除第 ${rIdx + 1} 行`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[13px] text-[#9A8468] transition-colors hover:bg-[#9E3B49]/10 hover:text-[#8E313D] cursor-pointer"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[13px] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-danger-soft)] hover:text-[var(--th-danger)] cursor-pointer"
                             >
                               ×
                             </button>
@@ -707,12 +994,20 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
   const [activeSheetId, setActiveSheetId] = useState<string>(tables[0]?.id ?? "");
   const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
   const [editRowDraft, setEditRowDraft] = useState<string[]>([]);
+  const [expandedFields, setExpandedFields] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setActiveSheetId((prev) =>
       tables.some((t) => t.id === prev) ? prev : (tables[0]?.id ?? ""),
     );
   }, [tables]);
+
+  const toggleFieldExpanded = (fieldKey: string) => {
+    setExpandedFields((prev) => ({
+      ...prev,
+      [fieldKey]: !prev[fieldKey],
+    }));
+  };
 
   const activeSheet = tables.find((t) => t.id === activeSheetId) ?? tables[0] ?? null;
   const needsSixSheetUpgrade =
@@ -724,9 +1019,11 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
 
   if (!enabled || tables.length === 0) {
     return (
-      <div className="rounded-lg border border-dashed border-[#C5A265]/45 p-4 text-center space-y-3 text-[13px]">
-        <div className="text-[13.5px] font-semibold">六表世界与细节账簿</div>
-        <p className="opacity-85 leading-relaxed text-[12.5px]">
+      <div className="rounded-[var(--th-radius-card,12px)] border border-dashed border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] p-4 text-center space-y-3 text-[13px]">
+        <div className="text-[13.5px] font-semibold text-[var(--th-ink-primary)]">
+          六表世界与细节账簿
+        </div>
+        <p className="text-[12.5px] leading-[1.65] text-[var(--th-ink-secondary)]">
           实时记录当前时空场景、地图区域与连通路径、人物衣装与状态、背包物品存放处、任务约定及伏笔，后台副模型同步且不破坏缓存。
         </p>
         <button
@@ -741,7 +1038,7 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
               autoExtract: true,
             });
           }}
-          className="rounded-full border border-[#9E3B49]/55 bg-[#9E3B49] px-3.5 py-1.5 text-[12.5px] font-medium text-[#FDF8EE] hover:bg-[#862D3A] disabled:opacity-50 cursor-pointer"
+          className="rounded-full border border-[var(--th-accent)] bg-[var(--th-accent)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--th-accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
         >
           ✦ 启用并后台自动记账
         </button>
@@ -794,13 +1091,14 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
   };
 
   const modeBadge =
-    updateMode === "inline" ? "内联" : updateMode === "manual" ? "手动" : "旁路同步";
+    updateMode === "inline" ? "内联同步" : updateMode === "manual" ? "仅手动" : "旁路同步";
 
   return (
-    <div className="flex flex-col gap-2.5 text-[12.5px]">
+    <div className="flex flex-col gap-3 text-[13px] text-[var(--th-ink-primary)]">
       {/* Compact Dock Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="rounded-full border border-[#C5A265]/45 px-2.5 py-0.5 text-[12px] opacity-85">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary)]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--th-accent)]" aria-hidden="true" />
           {modeBadge}
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -812,7 +1110,7 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
                 theaterFoley.playClick("brass");
                 void onUpdate({ upgradeTemplate: true, enabled: true });
               }}
-              className="rounded-md border border-[#9E3B49]/45 px-2 py-1 text-[12px] font-medium text-[#9E3B49] transition-colors hover:bg-[#9E3B49]/10 cursor-pointer"
+              className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-accent)] bg-[var(--th-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--th-accent)] transition-opacity hover:opacity-85 cursor-pointer"
               title="无损补齐地图/任务及人物衣装、背包细节列"
             >
               升六表
@@ -825,16 +1123,19 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
               theaterFoley.playClick("brass");
               void onRefreshWithAi();
             }}
-            className="rounded-md border border-[#C5A265]/50 px-2 py-1 text-[12px] transition-colors hover:border-[#A88652] disabled:opacity-45 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-[var(--th-radius-control,7px)] border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--th-ink-primary)] transition-colors hover:bg-[var(--th-bg-hover)] disabled:opacity-45 cursor-pointer"
             title="立即调用副模型通读近文并增量更新细节"
           >
-            {refreshing ? "梳理中…" : "✦ AI梳理"}
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+            </svg>
+            <span>{refreshing ? "梳理中…" : "AI梳理"}</span>
           </button>
           <button
             type="button"
             disabled={busy || !activeSheet}
             onClick={addQuickRow}
-            className="rounded-md border border-[#C5A265]/45 px-2 py-1 text-[12px] transition-colors hover:border-[#A88652] cursor-pointer"
+            className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] disabled:opacity-45 cursor-pointer"
             title="在当前分表新增一条记录"
           >
             + 记一条
@@ -845,7 +1146,7 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
               theaterFoley.playDrawerRustle();
               onOpenFullEditor();
             }}
-            className="rounded-md border border-[#C5A265]/40 px-2 py-1 text-[12px] opacity-85 transition-opacity hover:opacity-100 cursor-pointer"
+            className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2.5 py-1 text-[12.5px] text-[var(--th-ink-secondary)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
             title="在备忘抽屉中以完整表格模式编辑与建表"
           >
             全表
@@ -866,16 +1167,20 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
                 setEditingRowKey(null);
                 setActiveSheetId(sheet.id);
               }}
-              className={`rounded-md border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-[var(--th-radius-control,7px)] border px-2.5 py-1 text-[12.5px] transition-colors cursor-pointer ${
                 active
-                  ? "border-[#9E3B49]/65 bg-[#9E3B49] font-medium text-[#FDF8EE]"
-                  : "border-[#C5A265]/35 opacity-85 hover:border-[#B08A4E] hover:opacity-100"
+                  ? "border-[var(--th-accent)] bg-[var(--th-accent)] font-medium text-[var(--th-accent-ink)]"
+                  : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:border-[var(--th-border-strong)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]"
               }`}
               title={sheet.name}
             >
               <span>{shortSheetLabel(sheet)}</span>
               {sheet.rows.length > 0 && (
-                <span className="ml-1 font-mono text-[12px] tabular-nums opacity-85">
+                <span
+                  className={`font-mono text-[12px] tabular-nums ${
+                    active ? "opacity-90" : "text-[var(--th-ink-muted)]"
+                  }`}
+                >
                   {sheet.rows.length}
                 </span>
               )}
@@ -884,12 +1189,12 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
         })}
       </div>
 
-      {/* Active Sheet Detail Cards */}
+      {/* Active Sheet Structured Reading Cards */}
       {activeSheet && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {activeSheet.rows.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#C5A265]/40 px-3 py-4 text-center text-[12.5px] leading-relaxed opacity-80">
-              「{activeSheet.name}」尚无条目，推进剧情后将自动入账，也可点上方「✦ AI梳理」或「+ 记一条」。
+            <div className="rounded-[var(--th-radius-card,12px)] border border-dashed border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-5 text-center text-[13px] leading-[1.65] text-[var(--th-ink-muted)]">
+              「{activeSheet.name}」尚无条目，推进剧情后将自动入账，也可点上方「AI梳理」或「+ 记一条」。
             </div>
           ) : (
             activeSheet.rows.map((row, rIdx) => {
@@ -899,38 +1204,64 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
                 return (
                   <div
                     key={rowKey}
-                    className="rounded-lg border border-[#B08A4E]/65 bg-black/[0.03] p-2.5 space-y-2"
+                    className="rounded-[var(--th-radius-card,12px)] border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] p-3.5 space-y-3"
                   >
-                    {activeSheet.columns.map((col, cIdx) => (
-                      <label key={cIdx} className="block space-y-1">
-                        <span className="text-[12px] opacity-80">{col}</span>
-                        <input
-                          type="text"
-                          value={editRowDraft[cIdx] ?? ""}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setEditRowDraft((prev) => {
-                              const copy = [...prev];
-                              copy[cIdx] = val;
-                              return copy;
-                            });
-                          }}
-                          className="w-full rounded-md border border-[#C5A265]/50 bg-transparent px-2 py-1 text-[12.5px] focus:border-[#9E3B49] focus:outline-none"
-                        />
-                      </label>
-                    ))}
+                    <div className="text-[12.5px] font-semibold text-[var(--th-ink-secondary)]">
+                      编辑记录 #{rIdx + 1}
+                    </div>
+                    {activeSheet.columns.map((col, cIdx) => {
+                      const val = editRowDraft[cIdx] ?? "";
+                      const useTextarea = val.length > 48 || val.includes("\n") || val.includes("；");
+                      return (
+                        <label key={cIdx} className="block space-y-1.5">
+                          <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--th-ink-secondary)]">
+                            {renderLedgerFieldIcon(col, activeSheet.id)}
+                            <span>{col}</span>
+                          </span>
+                          {useTextarea ? (
+                            <textarea
+                              rows={3}
+                              value={val}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setEditRowDraft((prev) => {
+                                  const copy = [...prev];
+                                  copy[cIdx] = nextVal;
+                                  return copy;
+                                });
+                              }}
+                              className="w-full rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-2 text-[13px] leading-[1.6] text-[var(--th-ink-primary)] focus:border-[var(--th-accent)] focus:outline-none resize-y"
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              value={val}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setEditRowDraft((prev) => {
+                                  const copy = [...prev];
+                                  copy[cIdx] = nextVal;
+                                  return copy;
+                                });
+                              }}
+                              className="w-full rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1.5 text-[13px] leading-[1.55] text-[var(--th-ink-primary)] focus:border-[var(--th-accent)] focus:outline-none"
+                            />
+                          )}
+                        </label>
+                      );
+                    })}
                     <div className="flex justify-end gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => setEditingRowKey(null)}
-                        className="rounded-md border border-[#C5A265]/45 px-2.5 py-1 text-[12px] cursor-pointer"
+                        className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-3 py-1 text-[12.5px] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] cursor-pointer"
                       >
                         取消
                       </button>
                       <button
                         type="button"
                         onClick={() => saveEditRow(rIdx)}
-                        className="rounded-md bg-[#9E3B49] px-2.5 py-1 text-[12px] font-medium text-[#FDF8EE] cursor-pointer"
+                        className="rounded-[var(--th-radius-control,7px)] bg-[var(--th-accent)] px-3 py-1 text-[12.5px] font-medium text-[var(--th-accent-ink)] hover:opacity-90 cursor-pointer"
                       >
                         保存
                       </button>
@@ -941,30 +1272,41 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
 
               const title = (row[0] ?? "").trim() || `记录 #${rIdx + 1}`;
               const isMapSheet = activeSheet.id === "tbl_map";
+              const visibleFieldIndices: number[] = [];
+              for (let cIdx = 1; cIdx < activeSheet.columns.length; cIdx += 1) {
+                if (activeSheet.id === "tbl_scene" && cIdx === 1 && row[1]?.trim()) continue;
+                if ((row[cIdx] ?? "").trim()) visibleFieldIndices.push(cIdx);
+              }
 
               return (
-                <div
+                <article
                   key={rowKey}
-                  className="group rounded-lg border border-[#C5A265]/35 bg-black/[0.02] p-2.5 space-y-1.5 transition-colors hover:border-[#B08A4E]/65 focus-within:border-[#B08A4E]/65"
+                  className="group rounded-[var(--th-radius-card,12px)] border border-[var(--th-border)] bg-[var(--th-bg-elevated)] p-3.5 space-y-3 transition-colors hover:border-[var(--th-border-strong)] focus-within:border-[var(--th-border-strong)]"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="font-semibold text-[13px] leading-snug break-words">
-                      {activeSheet.id === "tbl_scene" && row[1]?.trim()
-                        ? `${row[1].trim()} · ${title}`
-                        : title}
+                  {/* Record Header */}
+                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-[var(--th-border)]">
+                    <div className="min-w-0 flex items-baseline gap-2">
+                      <span className="shrink-0 font-mono text-[11.5px] text-[var(--th-ink-muted)]">
+                        #{rIdx + 1}
+                      </span>
+                      <h4 className="font-semibold text-[13.5px] leading-snug text-[var(--th-ink-primary)] break-words">
+                        {activeSheet.id === "tbl_scene" && row[1]?.trim()
+                          ? `${row[1].trim()} · ${title}`
+                          : title}
+                      </h4>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
                         onClick={() => startEditRow(rIdx, row)}
-                        className="rounded-md border border-[#C5A265]/45 px-2 py-0.5 text-[12px] font-medium transition-colors hover:border-[#A88652] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#9E3B49] cursor-pointer"
+                        className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary)] transition-colors hover:border-[var(--th-border-strong)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--th-accent)] cursor-pointer"
                       >
                         编辑
                       </button>
                       <button
                         type="button"
                         onClick={() => deleteRow(rIdx)}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[13px] opacity-75 transition-colors hover:opacity-100 hover:bg-[#9E3B49]/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#9E3B49] cursor-pointer"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--th-radius-control,7px)] text-[13px] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-danger-soft)] hover:text-[var(--th-danger)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--th-danger)] cursor-pointer"
                         title="删除此条"
                         aria-label={`删除 ${title}`}
                       >
@@ -973,46 +1315,144 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Detail Fields */}
-                  <div className="space-y-1 text-[12.5px] leading-relaxed">
-                    {activeSheet.columns.map((col, cIdx) => {
-                      if (cIdx === 0) return null;
-                      if (activeSheet.id === "tbl_scene" && cIdx === 1 && row[1]?.trim()) return null;
-                      const val = (row[cIdx] ?? "").trim();
-                      if (!val) return null;
+                  {/* Icon-Led Stacked Vertical Field Sections */}
+                  {visibleFieldIndices.length > 0 && (
+                    <div className="space-y-3">
+                      {visibleFieldIndices.map((cIdx, fieldPos) => {
+                        const col = activeSheet.columns[cIdx];
+                        const val = (row[cIdx] ?? "").trim();
+                        const fieldKey = `${rowKey}:${cIdx}`;
+                        const isExpanded = Boolean(expandedFields[fieldKey]);
 
-                      // Render connected map exits as visual path chips
-                      if (isMapSheet && cIdx === 2) {
-                        const exits = val
-                          .split(/[；;、,，\n]+/)
-                          .map((s) => s.trim())
-                          .filter(Boolean);
+                        // Render connected map exits as visual path chips
+                        if (isMapSheet && cIdx === 2) {
+                          const exits = val
+                            .split(/[；;、,，\n]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          return (
+                            <section
+                              key={cIdx}
+                              className={fieldPos > 0 ? "border-t border-[var(--th-border)] pt-2.5 space-y-1.5" : "space-y-1.5"}
+                            >
+                              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--th-ink-secondary)]">
+                                {renderLedgerFieldIcon(col, activeSheet.id)}
+                                <span>{col}</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {exits.map((ex, exIdx) => (
+                                  <span
+                                    key={exIdx}
+                                    className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[12.5px] text-[var(--th-ink-primary)]"
+                                  >
+                                    → {ex}
+                                  </span>
+                                ))}
+                              </div>
+                            </section>
+                          );
+                        }
+
+                        const items = parseLedgerFieldDisplayItems(val);
+                        const isSingleUntaggedProse =
+                          items.length === 1 && !items[0].tag;
+                        const isLongSingleProse =
+                          isSingleUntaggedProse &&
+                          items[0].text.length > LONG_FIELD_COLLAPSE_CHARS;
+                        const isCollapsibleList =
+                          items.length > LONG_FIELD_COLLAPSE_ITEMS;
+                        const visibleItems =
+                          isCollapsibleList && !isExpanded
+                            ? items.slice(0, LONG_FIELD_COLLAPSE_ITEMS)
+                            : items;
+                        const hiddenCount = items.length - visibleItems.length;
+
                         return (
-                          <div key={cIdx} className="space-y-1">
-                            <div className="text-[12px] opacity-75">{col}</div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {exits.map((ex, exIdx) => (
-                                <span
-                                  key={exIdx}
-                                  className="rounded-md border border-[#C5A265]/45 px-2 py-0.5 text-[12px]"
-                                >
-                                  → {ex}
+                          <section
+                            key={cIdx}
+                            className={fieldPos > 0 ? "border-t border-[var(--th-border)] pt-2.5 space-y-1.5" : "space-y-1.5"}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--th-ink-secondary)]">
+                                {renderLedgerFieldIcon(col, activeSheet.id)}
+                                <span className="truncate">{col}</span>
+                              </div>
+                              {items.length > 1 && (
+                                <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-[var(--th-ink-muted)]">
+                                  {items.length} 项
                                 </span>
-                              ))}
+                              )}
                             </div>
-                          </div>
-                        );
-                      }
 
-                      return (
-                        <div key={cIdx} className="flex gap-1.5">
-                          <span className="shrink-0 opacity-70">{col}：</span>
-                          <span className="break-words opacity-95">{val}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                            {isSingleUntaggedProse ? (
+                              <div className="text-[13px] leading-[1.68] text-[var(--th-ink-primary)] break-words">
+                                <p className="m-0">
+                                  {isLongSingleProse && !isExpanded
+                                    ? `${items[0].text.slice(0, LONG_FIELD_PREVIEW_CHARS).trimEnd()}…`
+                                    : items[0].text}
+                                </p>
+                                {isLongSingleProse && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFieldExpanded(fieldKey)}
+                                    className="mt-1.5 inline-flex items-center gap-1 text-[12px] font-medium text-[var(--th-accent)] hover:underline cursor-pointer"
+                                  >
+                                    {isExpanded ? "收起 ▴" : "展开全文 ▾"}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5 text-[13px] leading-[1.68] text-[var(--th-ink-primary)]">
+                                {visibleItems.map((item, itemIdx) => {
+                                  const pillTheme = item.tag
+                                    ? getLedgerPillClasses(item.tone)
+                                    : null;
+                                  return (
+                                    <div
+                                      key={itemIdx}
+                                      className="flex items-start gap-2"
+                                    >
+                                      {item.tag && pillTheme ? (
+                                        <span
+                                          className={`mt-[2px] inline-flex shrink-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium leading-tight ${pillTheme.pill}`}
+                                        >
+                                          <span
+                                            className={`h-1.5 w-1.5 rounded-full ${pillTheme.dot}`}
+                                            aria-hidden="true"
+                                          />
+                                          {item.tag}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--th-border-strong)]"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span className="min-w-0 flex-1 break-words">
+                                        {item.text}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                                {isCollapsibleList && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFieldExpanded(fieldKey)}
+                                    className="pt-0.5 inline-flex items-center gap-1 text-[12px] font-medium text-[var(--th-accent)] hover:underline cursor-pointer"
+                                  >
+                                    {isExpanded
+                                      ? "收起 ▴"
+                                      : `展开其余 ${hiddenCount} 项 ▾`}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </section>
+                        );
+                      })}
+                    </div>
+                  )}
+                </article>
               );
             })
           )}

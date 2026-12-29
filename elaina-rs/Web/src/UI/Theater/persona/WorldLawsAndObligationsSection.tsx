@@ -21,11 +21,22 @@ import { theaterSessionStore, useTheaterSessionStore } from "../stores/theaterSe
 import { theaterFoley } from "../theaterFoley";
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   PlusIcon,
   RefreshCwIcon,
+  ScrollTextIcon,
   SparklesIcon,
   Trash2Icon,
 } from "../TheaterIcons";
+
+function formatCompactTokCount(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1)}K`;
+  }
+  return String(Math.round(tokens));
+}
 
 const OBLIGATION_KIND_LABELS: Record<TheaterLedgerObligationKind, string> = {
   debt: "欠款",
@@ -116,6 +127,14 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
   const [ledgerBusyId, setLedgerBusyId] = useState<string | null>(null);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [closedObligationsExpanded, setClosedObligationsExpanded] = useState(false);
+  const [obligationsSectionExpanded, setObligationsSectionExpanded] = useState<boolean>(() => {
+    const initial = activeSession.resourceLedgerSummary;
+    return Boolean(
+      (initial?.openObligations?.length ?? 0) > 0 ||
+        (initial?.closedObligations?.length ?? 0) > 0 ||
+        (initial?.resources?.length ?? 0) > 0,
+    );
+  });
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [newAccLabel, setNewAccLabel] = useState("");
   const [newAccBalance, setNewAccBalance] = useState("");
@@ -221,6 +240,14 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
     setActiveLedgerAction(null);
     setLedgerError(null);
     setClosedObligationsExpanded(false);
+    const initial = activeSession.resourceLedgerSummary;
+    setObligationsSectionExpanded(
+      Boolean(
+        (initial?.openObligations?.length ?? 0) > 0 ||
+          (initial?.closedObligations?.length ?? 0) > 0 ||
+          (initial?.resources?.length ?? 0) > 0,
+      ),
+    );
   }, [activeSessionId]);
 
   // Spoiler-safe: only fetch active offstage agendas when Director Mode + new obligation form are open.
@@ -384,6 +411,14 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
   const openObligations = ledgerSummary?.openObligations ?? [];
   const closedObligations = ledgerSummary?.closedObligations ?? [];
   const ledgerResources = ledgerSummary?.resources ?? [];
+  const hasLedgerItems =
+    openObligations.length > 0 || closedObligations.length > 0 || ledgerResources.length > 0;
+
+  useEffect(() => {
+    if (hasLedgerItems || newAccountOpen || newObligationOpen || Boolean(ledgerError)) {
+      setObligationsSectionExpanded(true);
+    }
+  }, [hasLedgerItems, newAccountOpen, newObligationOpen, ledgerError]);
 
   const linkableRuleOptions = useMemo(() => {
     const out: Array<{ id: string; title: string; source: "world_law" | "curated" }> = [];
@@ -667,42 +702,50 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
     }
   };
 
+  const isObligationsOpen = obligationsSectionExpanded || hasLedgerItems;
+
   return (
     <>
       {/* ==================================================================== */}
       {/* PHASE 5A + 5B: WORLD LAWS CACHE & DETERMINISTIC OBLIGATIONS TRACKER */}
       {/* ==================================================================== */}
-      <section aria-label="世界规律与契约核销" className="space-y-3">
+      <section aria-label="世界规律与契约核销" className="space-y-3.5">
         {/* Phase 5A: Universal Per-Card World Laws */}
         <div
           data-testid="card-world-laws-section"
-          className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3 space-y-2.5"
+          className="rounded-xl border border-[var(--th-border)] bg-[var(--th-bg-elevated)] p-4 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               aria-expanded={worldLawsExpanded}
+              title="按当前角色卡缓存常驻规则，后续回合零额外模型开销"
               onClick={() => {
                 theaterFoley.playClick("soft");
                 setWorldLawsExpanded((v) => !v);
               }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+              className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
             >
-              <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[#38487E]" />
-              <span className="truncate font-semibold text-[12.5px] text-[#2F231D]">
-                世界基本规律（按卡缓存 · 0 额外回合开销）
+              <SparklesIcon className="h-4 w-4 shrink-0 text-[var(--th-accent)]" />
+              <span className="truncate font-semibold text-[13.5px] text-[var(--th-ink-primary)]">
+                世界基本规律
               </span>
-              <span className="shrink-0 grimoire-stamp indigo !py-0.5 !px-1.5 !text-[10.5px]">
+              <span className="shrink-0 rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary)]">
                 {worldLawsLoading
                   ? "读取中"
                   : worldLaws.length > 0
-                    ? `${enabledWorldLawsCount}/${worldLaws.length}`
+                    ? `${enabledWorldLawsCount}/${worldLaws.length} 条`
                     : "0 条"}
               </span>
               {worldLawsStale && (
-                <span className="shrink-0 rounded-full border border-[#C5A265] bg-[#FBF3E0] px-2 py-0.5 text-[10.5px] font-medium text-[#7A541C]">
-                  卡内容已变 · 建议刷新
+                <span className="shrink-0 rounded-full border border-[var(--th-accent)] bg-[var(--th-accent-soft)] px-2 py-0.5 text-[12px] font-medium text-[var(--th-accent)]">
+                  建议刷新
                 </span>
+              )}
+              {worldLawsExpanded ? (
+                <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-ink-muted)]" />
+              ) : (
+                <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-[var(--th-ink-muted)]" />
               )}
             </button>
 
@@ -714,7 +757,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                 disabled={!activeCardId || worldLawsDistilling || worldLawsSaving}
                 onClick={() => void handleDistillCardWorldLaws(worldLaws.length > 0)}
               >
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center gap-1.5">
                   <RefreshCwIcon
                     className={`h-3.5 w-3.5 shrink-0 ${worldLawsDistilling ? "animate-spin" : ""}`}
                   />
@@ -722,7 +765,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                     {worldLawsDistilling
                       ? "提炼中…"
                       : worldLaws.length === 0
-                        ? "AI 提炼本卡世界规律"
+                        ? "AI 提炼规律"
                         : "重新提炼"}
                   </span>
                 </span>
@@ -733,7 +776,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           {worldLawsError && (
             <div
               data-testid="card-world-laws-error"
-              className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-2.5 py-1.5 text-[11.5px] leading-snug text-[#7A2A34]"
+              className="rounded-lg border border-[var(--th-danger)] bg-[var(--th-danger-soft)] px-3 py-2 text-[12.5px] leading-[1.55] text-[var(--th-danger)]"
             >
               {worldLawsError}
             </div>
@@ -742,112 +785,79 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           {worldLawsPreview && (
             <div
               data-testid="card-world-laws-preview"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-2.5 py-1.5 text-[11px] text-[#5D4A35]"
+              title={`预计提炼输入 ~${worldLawsPreview.estimatedInputTokens.toLocaleString()} / ${Math.round(worldLawsPreview.budgetTokens / 1024)}K tok（提炼 1 次后按卡缓存，后续 0 额外调用）`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-3 py-2 text-[12px] leading-[1.5] text-[var(--th-ink-secondary)]"
             >
               <span>
-                {typeof worldLawsPreview.fullEntryCount === "number" ? (
-                  <>
-                    完整纳入{" "}
-                    <strong className="font-mono text-[#2F231D]">
-                      {worldLawsPreview.fullEntryCount}
-                    </strong>{" "}
-                    条 · 截取{" "}
-                    <strong className="font-mono text-[#7A541C]">
-                      {worldLawsPreview.truncatedEntryCount}
-                    </strong>{" "}
-                    条 / 共{" "}
-                    <strong className="font-mono text-[#2F231D]">
-                      {worldLawsPreview.eligibleEntryCount}
-                    </strong>{" "}
-                    条（完整覆盖{" "}
-                    {typeof worldLawsPreview.fullCoveragePct === "number"
-                      ? worldLawsPreview.fullCoveragePct
-                      : Math.round(
-                          (worldLawsPreview.fullEntryCount /
-                            Math.max(1, worldLawsPreview.eligibleEntryCount)) *
-                            100,
-                        )}
-                    %）
-                  </>
-                ) : (
-                  <>
-                    取材覆盖{" "}
-                    <strong className="font-mono text-[#2F231D]">
-                      {worldLawsPreview.includedEntryCount} / {worldLawsPreview.eligibleEntryCount}
-                    </strong>{" "}
-                    条世界书（{worldLawsPreview.coveragePct}%
-                    {worldLawsPreview.truncatedEntryCount > 0
-                      ? ` · 含截取 ${worldLawsPreview.truncatedEntryCount} 条`
-                      : ""}
-                    ）
-                  </>
-                )}
-                · 目标 {worldLawsPreview.targetLawsMin}–{worldLawsPreview.targetLawsMax} 条
+                世界书覆盖{" "}
+                <strong className="font-mono font-semibold text-[var(--th-ink-primary)]">
+                  {worldLawsPreview.includedEntryCount}/{worldLawsPreview.eligibleEntryCount}
+                </strong>{" "}
+                条
+                {worldLawsPreview.truncatedEntryCount > 0
+                  ? `（含精简 ${worldLawsPreview.truncatedEntryCount} 条）`
+                  : ""}
+                {" · "}目标 {worldLawsPreview.targetLawsMin}–{worldLawsPreview.targetLawsMax} 条
               </span>
-              <span className="font-mono text-[#6E5C48]">
-                预计提炼输入 ~{worldLawsPreview.estimatedInputTokens.toLocaleString()} /{" "}
-                {Math.round(worldLawsPreview.budgetTokens / 1024)}K tok（1 次调用 · 后续缓存 0 调用）
+              <span className="font-mono text-[var(--th-ink-muted)]">
+                预计 ~{formatCompactTokCount(worldLawsPreview.estimatedInputTokens)} tok · 缓存复用
               </span>
             </div>
           )}
 
           {worldLawsExpanded && (
-            <div className="space-y-2 border-t border-[#E4D3B3] pt-2.5">
+            <div className="space-y-2.5 border-t border-[var(--th-border)] pt-3">
               {worldLaws.length === 0 ? (
-                <p className="text-[11.5px] leading-relaxed text-[#6E5C48]">
-                  一次性从当前角色卡与绑定世界书中按主题分层取材，提炼{" "}
-                  {worldLawsPreview
-                    ? `${worldLawsPreview.targetLawsMin}–${worldLawsPreview.targetLawsMax}`
-                    : "6–12"}{" "}
-                  条结构性世界规律并按卡指纹缓存；后续回合按场景关键词本地投影，0 额外模型请求。
+                <p className="text-[12px] leading-[1.65] text-[var(--th-ink-muted)]">
+                  一次性从当前角色卡与世界书中提炼常驻世界规则并按卡缓存，后续回合自动按场景生效，不额外消耗模型调用。
                 </p>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {worldLaws.map((law) => (
                     <div
                       key={law.id}
                       data-testid="card-world-law-item"
-                      className={`rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-1.5 transition-opacity ${
+                      className={`rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-surface)] p-3 space-y-2 transition-opacity ${
                         law.enabled ? "" : "opacity-60"
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <label className="flex min-w-0 flex-1 items-start gap-2 cursor-pointer">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <label className="flex min-w-0 flex-1 items-start gap-2.5 cursor-pointer">
                           <GrimoireCheckbox
                             checked={law.enabled}
                             disabled={worldLawsSaving || worldLawsDistilling}
                             ariaLabel={`启用世界规律 ${law.title}`}
                             onChange={(checked) => handleToggleWorldLawEnabled(law, checked)}
                           />
-                          <div className="min-w-0 flex-1 space-y-1">
+                          <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-[12.5px] text-[#2F231D]">
+                              <span className="font-semibold text-[13px] text-[var(--th-ink-primary)]">
                                 {law.title}
                               </span>
                               {law.audience === "restricted" && (
-                                <span className="rounded bg-[#F8E7E2] px-1.5 py-0.5 text-[10.5px] font-medium text-[#7A2A34]">
+                                <span className="rounded-full bg-[var(--th-danger-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--th-danger)]">
                                   受限
                                 </span>
                               )}
                               {law.userEdited && (
-                                <span className="rounded bg-[#EEF1F8] px-1.5 py-0.5 text-[10.5px] text-[#38487E]">
-                                  保留编辑
+                                <span className="rounded-full bg-[var(--th-accent-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--th-accent)]">
+                                  已微调
                                 </span>
                               )}
                             </div>
-                            <p className="text-[12px] leading-relaxed text-[#4A3826] break-words">
+                            <p className="text-[12.5px] leading-[1.6] text-[var(--th-ink-secondary)] break-words">
                               <span>{law.premise}</span>
-                              <span className="mx-1.5 font-mono text-[#7D6A50]">→</span>
-                              <span className="font-medium text-[#2F231D]">
+                              <span className="mx-1.5 font-mono text-[var(--th-ink-muted)]">→</span>
+                              <span className="font-medium text-[var(--th-ink-primary)]">
                                 {law.consequencePattern}
                               </span>
                             </p>
                             {law.triggerKeywords.length > 0 && (
-                              <div className="flex flex-wrap gap-1 pt-0.5">
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
                                 {law.triggerKeywords.map((kw, idx) => (
                                   <span
                                     key={`${law.id}-kw-${idx}`}
-                                    className="rounded border border-[#D4C09B] bg-[#FFFDF8] px-1.5 py-0.5 text-[10.5px] text-[#5D4A35]"
+                                    className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--th-ink-secondary)]"
                                   >
                                     {kw}
                                   </span>
@@ -863,7 +873,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                           onClick={() => handleDeleteWorldLaw(law)}
                           aria-label={`删除世界规律 ${law.title}`}
                           title="删除该条世界规律"
-                          className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded border border-transparent text-[#8A7455] transition-colors hover:border-[#9E3B49]/40 hover:bg-[#F8E7E2] hover:text-[#9E3B49] disabled:opacity-45 cursor-pointer"
+                          className="shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-[var(--th-ink-muted)] transition-colors hover:border-[var(--th-danger)] hover:bg-[var(--th-danger-soft)] hover:text-[var(--th-danger)] disabled:opacity-45 cursor-pointer"
                         >
                           <Trash2Icon className="h-3.5 w-3.5" />
                         </button>
@@ -876,613 +886,691 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           )}
         </div>
 
-        {/* Lean Phase 5B: Deterministic Obligations / Contracts */}
+        {/* Lean Phase 5B: Progressive-Disclosure Obligations & Resource Accounts */}
         <div
           data-testid="resource-ledger-obligations-section"
-          className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3 space-y-2.5"
+          className="rounded-xl border border-[var(--th-border)] bg-[var(--th-bg-elevated)] transition-colors"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span className="font-semibold text-[12.5px] text-[#2F231D]">
-                契约与未决事项（确定性核销）
-              </span>
-              <span className="grimoire-stamp brass !py-0.5 !px-1.5 !text-[10.5px]">
-                {ledgerLoading ? "读取中" : `未决 ${openObligations.length}`}
-              </span>
-              {closedObligations.length > 0 && (
-                <span className="grimoire-stamp indigo !py-0.5 !px-1.5 !text-[10.5px]">
-                  已结 {closedObligations.length}
-                </span>
-              )}
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <GrimoireButton
-                variant="parchment"
-                size="sm"
-                data-testid="toggle-new-account-form-btn"
-                disabled={ledgerBusyId !== null}
+          {!isObligationsOpen ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <button
+                type="button"
+                aria-expanded={false}
                 onClick={() => {
                   theaterFoley.playClick("soft");
-                  setLedgerError(null);
-                  setNewAccountOpen((v) => !v);
+                  setObligationsSectionExpanded(true);
                 }}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
               >
-                <span className="inline-flex items-center gap-1">
-                  <PlusIcon className="h-3.5 w-3.5" />
-                  <span>新建资源账户</span>
+                <ScrollTextIcon className="h-4 w-4 shrink-0 text-[var(--th-ink-muted)]" />
+                <span className="truncate font-semibold text-[13px] text-[var(--th-ink-primary)]">
+                  契约与账本
                 </span>
-              </GrimoireButton>
-              <GrimoireButton
-                variant="parchment"
-                size="sm"
-                data-testid="toggle-new-obligation-form-btn"
-                disabled={ledgerBusyId !== null}
-                onClick={() => {
-                  theaterFoley.playClick("soft");
-                  setLedgerError(null);
-                  setNewObligationOpen((v) => !v);
-                }}
-              >
-                <span className="inline-flex items-center gap-1">
-                  <PlusIcon className="h-3.5 w-3.5" />
-                  <span>记录新契约</span>
+                <span className="shrink-0 rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[12px] text-[var(--th-ink-muted)]">
+                  {ledgerLoading ? "读取中" : "暂无未决"}
                 </span>
-              </GrimoireButton>
-            </div>
-          </div>
+              </button>
 
-          {ledgerError && (
-            <div
-              data-testid="resource-ledger-error"
-              className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-2.5 py-1.5 text-[11.5px] leading-snug text-[#7A2A34]"
-            >
-              {ledgerError}
-            </div>
-          )}
-
-          {ledgerResources.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              {ledgerResources.map((res) => (
-                <span
-                  key={res.id}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#DECBA8] bg-[#FBF6EA] px-2 py-0.5 text-[#4A3826]"
-                >
-                  <span className="font-medium">{res.label}</span>
-                  <span className="font-mono text-[#38487E]">
-                    {formatTheaterLedgerQuantity(res.balance, res.unit, res.scale)}
-                  </span>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {/* Compact collapsible "+ 新建资源账户" form (P1-2) */}
-          {newAccountOpen && (
-            <div
-              data-testid="new-resource-account-form"
-              className="rounded-lg border border-[#4F6D52]/45 bg-[#FBF6EA] p-2.5 space-y-2"
-            >
-              <div className="text-[11.5px] font-medium text-[#3B5940]">
-                新建资源账户（剧场托管 · 可在核销契约时同步扣款）
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_120px_96px]">
-                <input
-                  type="text"
-                  value={newAccLabel}
-                  onChange={(e) => setNewAccLabel(e.target.value)}
-                  placeholder="账户名称（如：旅费钱包、宗门贡献）"
-                  aria-label="资源账户名称"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                />
-                <input
-                  type="text"
-                  value={newAccBalance}
-                  onChange={(e) => setNewAccBalance(e.target.value)}
-                  placeholder="初始余额（留空=未知）"
-                  aria-label="初始余额"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px] tabular-nums"
-                />
-                <input
-                  type="text"
-                  value={newAccUnit}
-                  onChange={(e) => setNewAccUnit(e.target.value)}
-                  placeholder="单位（如 G）"
-                  aria-label="账户单位"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                />
-              </div>
-              <div className="flex items-center justify-end gap-1.5">
-                <GrimoireButton
-                  variant="parchment"
-                  size="sm"
-                  disabled={ledgerBusyId === "__create_account__"}
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="toggle-new-obligation-form-btn"
+                  disabled={ledgerBusyId !== null}
                   onClick={() => {
-                    setNewAccountOpen(false);
+                    theaterFoley.playClick("soft");
                     setLedgerError(null);
+                    setObligationsSectionExpanded(true);
+                    setNewObligationOpen(true);
                   }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--th-ink-secondary)] transition-colors hover:border-[var(--th-border-strong)] hover:text-[var(--th-ink-primary)] disabled:opacity-45 cursor-pointer"
                 >
-                  取消
-                </GrimoireButton>
-                <GrimoireButton
-                  variant="seal"
-                  size="sm"
-                  disabled={ledgerBusyId === "__create_account__"}
-                  onClick={() => void handleCreateResourceAccount()}
-                >
-                  {ledgerBusyId === "__create_account__" ? "创建中…" : "确认建户"}
-                </GrimoireButton>
-              </div>
-            </div>
-          )}
-
-          {/* Compact collapsible "+ 记录新契约" form */}
-          {newObligationOpen && (
-            <div
-              data-testid="new-obligation-form"
-              className="rounded-lg border border-[#38487E]/40 bg-[#FBF6EA] p-2.5 space-y-2"
-            >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_104px]">
-                <input
-                  type="text"
-                  value={newObTitle}
-                  onChange={(e) => setNewObTitle(e.target.value)}
-                  placeholder="契约/事项标题（如：修缮费欠款、月租）"
-                  aria-label="契约标题"
-                  className="grimoire-ledger-input w-full !py-1.5 text-[12px]"
-                />
-                <Select
-                  tone="auto"
-                  size="sm"
-                  aria-label="契约类型"
-                  value={newObKind}
-                  onChange={(val) => setNewObKind(val as TheaterLedgerObligationKind)}
-                  options={[
-                    { value: "debt", label: "欠款" },
-                    { value: "delivery", label: "交付" },
-                    { value: "supply_contract", label: "供货" },
-                    { value: "lease", label: "租约" },
-                    { value: "custom", label: "其他" },
-                  ]}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={newObCreditor}
-                  onChange={(e) => setNewObCreditor(e.target.value)}
-                  placeholder="债权方（收方）"
-                  aria-label="债权方"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                />
-                <input
-                  type="text"
-                  value={newObDebtor}
-                  onChange={(e) => setNewObDebtor(e.target.value)}
-                  placeholder="债务方（付方）"
-                  aria-label="债务方"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <input
-                  type="text"
-                  value={newObAmount}
-                  onChange={(e) => setNewObAmount(e.target.value)}
-                  placeholder="剩余数量（留空=未知）"
-                  aria-label="剩余数量"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px] tabular-nums"
-                />
-                <input
-                  type="text"
-                  value={newObUnit}
-                  onChange={(e) => setNewObUnit(e.target.value)}
-                  placeholder="单位（如 G / 灵石）"
-                  aria-label="单位"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                />
-                <input
-                  type="text"
-                  value={newObDueHint}
-                  onChange={(e) => setNewObDueHint(e.target.value)}
-                  placeholder="期限提示（可选）"
-                  aria-label="期限提示"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                />
-              </div>
-
-              {/* P1-2: Link World Laws / Curated Rules & Offstage Agenda Tags extinguished on settlement */}
-              {linkableRuleOptions.length > 0 && (
-                <div
-                  data-testid="new-obligation-world-law-links"
-                  className="space-y-1 border-t border-[#E4D3B3] pt-2"
-                >
-                  <div className="text-[11px] font-medium text-[#5D4A35]">
-                    结清后自动终止的世界规律（可多选）：
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {linkableRuleOptions.map((opt) => {
-                      const selected = newObRuleIds.includes(opt.id);
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() =>
-                            setNewObRuleIds((prev) =>
-                              prev.includes(opt.id)
-                                ? prev.filter((id) => id !== opt.id)
-                                : [...prev, opt.id],
-                            )
-                          }
-                          className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                            selected
-                              ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE] font-medium"
-                              : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#38487E]"
-                          }`}
-                        >
-                          {selected ? "✓ " : "+ "}
-                          {opt.title}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div
-                data-testid="new-obligation-agenda-links"
-                className="space-y-1 border-t border-[#E4D3B3] pt-2"
-              >
-                <div className="text-[11px] font-medium text-[#5D4A35]">
-                  结清后终止的关联议程标签（可选）：
-                </div>
-                {linkableAgendaTagOptions.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pb-1">
-                    {linkableAgendaTagOptions.map((item) => {
-                      const selected = newObAgendaTags.includes(item.tag);
-                      return (
-                        <button
-                          key={item.tag}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() =>
-                            setNewObAgendaTags((prev) =>
-                              prev.includes(item.tag)
-                                ? prev.filter((t) => t !== item.tag)
-                                : [...prev, item.tag],
-                            )
-                          }
-                          className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                            selected
-                              ? "border-[#7A2A34] bg-[#7A2A34] text-[#FBF7EE] font-medium"
-                              : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#7A2A34]"
-                          }`}
-                        >
-                          {selected ? "✓ " : "+ "}
-                          {item.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                <input
-                  type="text"
-                  value={newObAgendaTagsCustom}
-                  onChange={(e) => setNewObAgendaTagsCustom(e.target.value)}
-                  placeholder="自定义关联议程标签，逗号分隔（如：催收房租, 索要债款）"
-                  aria-label="关联议程标签"
-                  className="grimoire-ledger-input w-full !py-1 text-[11.5px]"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                <GrimoireButton
-                  variant="parchment"
-                  size="sm"
-                  disabled={ledgerBusyId === "__create__"}
+                  <PlusIcon className="h-3.5 w-3.5" />
+                  <span>记录</span>
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={false}
                   onClick={() => {
-                    setNewObligationOpen(false);
-                    setLedgerError(null);
+                    theaterFoley.playClick("soft");
+                    setObligationsSectionExpanded(true);
                   }}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
                 >
-                  取消
-                </GrimoireButton>
-                <GrimoireButton
-                  variant="seal"
-                  size="sm"
-                  disabled={ledgerBusyId === "__create__"}
-                  onClick={() => void handleCreateObligation()}
-                >
-                  {ledgerBusyId === "__create__" ? "保存中…" : "确认登记"}
-                </GrimoireButton>
+                  <span>展开</span>
+                  <ChevronDownIcon className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
-          )}
-
-          {/* Open obligations list */}
-          {openObligations.length === 0 ? (
-            <p className="text-[11.5px] leading-relaxed text-[#6E5C48]">
-              当前分支暂无未决契约或欠款。点击「+ 记录新契约」登记后，可一键核销并即时终止关联催收规则与离场议程。
-            </p>
           ) : (
-            <div className="space-y-2">
-              {openObligations.map((ob) => {
-                const isBusy = ledgerBusyId === ob.id;
-                const isSettling =
-                  activeLedgerAction?.obligationId === ob.id &&
-                  activeLedgerAction.mode === "settle";
-                const isExtending =
-                  activeLedgerAction?.obligationId === ob.id &&
-                  activeLedgerAction.mode === "extend";
-                return (
-                  <div
-                    key={ob.id}
-                    data-testid="ledger-open-obligation-card"
-                    className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-2"
+            <div className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <ScrollTextIcon className="h-4 w-4 shrink-0 text-[var(--th-accent)]" />
+                  <span className="font-semibold text-[13.5px] text-[var(--th-ink-primary)]">
+                    契约与账本
+                  </span>
+                  <span className="rounded-full border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary)]">
+                    {ledgerLoading ? "读取中" : `未决 ${openObligations.length}`}
+                  </span>
+                  {closedObligations.length > 0 && (
+                    <span className="rounded-full border border-[var(--th-border)] bg-[var(--th-accent-soft)] px-2 py-0.5 text-[12px] font-medium text-[var(--th-accent)]">
+                      已结 {closedObligations.length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <GrimoireButton
+                    variant="parchment"
+                    size="sm"
+                    data-testid="toggle-new-account-form-btn"
+                    disabled={ledgerBusyId !== null}
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setLedgerError(null);
+                      setNewAccountOpen((v) => !v);
+                    }}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-[12.5px] text-[#2F231D]">
-                            {ob.title}
-                          </span>
-                          <span className="rounded bg-[#FFFDF8] border border-[#D4C09B] px-1.5 py-0.5 text-[10.5px] text-[#5D4A35]">
-                            {OBLIGATION_KIND_LABELS[ob.kind] ?? ob.kind}
-                          </span>
-                          <span className="grimoire-stamp brass !py-0.5 !px-1.5 !text-[10.5px]">
-                            {OBLIGATION_STATUS_LABELS[ob.status] ?? ob.status}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-[#6E5C48]">
-                          <span>
-                            {ob.creditor} → {ob.debtor}
-                          </span>
-                          {ob.dueHint && <span>期限：{ob.dueHint}</span>}
-                          {ob.settledTotal > 0 && (
-                            <span className="font-mono">
-                              已履约 {formatTheaterLedgerAmount(ob.settledTotal, ob.unit, ob.scale)}
-                            </span>
-                          )}
-                        </div>
-                        {(ob.extinguishesRuleIds.length > 0 ||
-                          ob.extinguishesAgendaTags.length > 0) && (
-                          <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[10.5px]">
-                            {ob.extinguishesRuleIds.map((rid) => (
-                              <span
-                                key={`rl-${rid}`}
-                                className="rounded border border-[#38487E]/30 bg-[#EEF1F8] px-1.5 py-0.5 text-[#38487E]"
-                              >
-                                关联规律：{ruleTitleById.get(rid) ?? rid}
+                    <span className="inline-flex items-center gap-1">
+                      <PlusIcon className="h-3.5 w-3.5" />
+                      <span>新建账户</span>
+                    </span>
+                  </GrimoireButton>
+                  <GrimoireButton
+                    variant="parchment"
+                    size="sm"
+                    data-testid="toggle-new-obligation-form-btn"
+                    disabled={ledgerBusyId !== null}
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setLedgerError(null);
+                      setNewObligationOpen((v) => !v);
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <PlusIcon className="h-3.5 w-3.5" />
+                      <span>记录契约</span>
+                    </span>
+                  </GrimoireButton>
+                  {!hasLedgerItems && (
+                    <button
+                      type="button"
+                      aria-expanded={true}
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        setNewAccountOpen(false);
+                        setNewObligationOpen(false);
+                        setLedgerError(null);
+                        setObligationsSectionExpanded(false);
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
+                    >
+                      <span>收起</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {ledgerError && (
+                <div
+                  data-testid="resource-ledger-error"
+                  className="rounded-lg border border-[var(--th-danger)] bg-[var(--th-danger-soft)] px-3 py-2 text-[12.5px] leading-[1.55] text-[var(--th-danger)]"
+                >
+                  {ledgerError}
+                </div>
+              )}
+
+              {ledgerResources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  {ledgerResources.map((res) => (
+                    <span
+                      key={res.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1 text-[var(--th-ink-secondary)]"
+                    >
+                      <span className="font-medium text-[var(--th-ink-primary)]">{res.label}</span>
+                      <span className="font-mono text-[var(--th-accent)]">
+                        {formatTheaterLedgerQuantity(res.balance, res.unit, res.scale)}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Compact collapsible "+ 新建资源账户" form */}
+              {newAccountOpen && (
+                <div
+                  data-testid="new-resource-account-form"
+                  className="rounded-lg border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] p-3 space-y-2.5"
+                >
+                  <div className="text-[12.5px] font-medium text-[var(--th-ink-primary)]">
+                    新建资源账户（核销契约时可自动同步扣减余额）
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_130px_96px]">
+                    <input
+                      type="text"
+                      value={newAccLabel}
+                      onChange={(e) => setNewAccLabel(e.target.value)}
+                      placeholder="账户名称（如：旅费钱包、宗门贡献）"
+                      aria-label="资源账户名称"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                    <input
+                      type="text"
+                      value={newAccBalance}
+                      onChange={(e) => setNewAccBalance(e.target.value)}
+                      placeholder="初始余额（留空=未知）"
+                      aria-label="初始余额"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px] tabular-nums"
+                    />
+                    <input
+                      type="text"
+                      value={newAccUnit}
+                      onChange={(e) => setNewAccUnit(e.target.value)}
+                      placeholder="单位（如 G）"
+                      aria-label="账户单位"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <GrimoireButton
+                      variant="parchment"
+                      size="sm"
+                      disabled={ledgerBusyId === "__create_account__"}
+                      onClick={() => {
+                        setNewAccountOpen(false);
+                        setLedgerError(null);
+                      }}
+                    >
+                      取消
+                    </GrimoireButton>
+                    <GrimoireButton
+                      variant="seal"
+                      size="sm"
+                      disabled={ledgerBusyId === "__create_account__"}
+                      onClick={() => void handleCreateResourceAccount()}
+                    >
+                      {ledgerBusyId === "__create_account__" ? "创建中…" : "确认建户"}
+                    </GrimoireButton>
+                  </div>
+                </div>
+              )}
+
+              {/* Compact collapsible "+ 记录新契约" form */}
+              {newObligationOpen && (
+                <div
+                  data-testid="new-obligation-form"
+                  className="rounded-lg border border-[var(--th-border-strong)] bg-[var(--th-bg-surface)] p-3 space-y-2.5"
+                >
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_108px]">
+                    <input
+                      type="text"
+                      value={newObTitle}
+                      onChange={(e) => setNewObTitle(e.target.value)}
+                      placeholder="契约/事项标题（如：修缮费欠款、月租）"
+                      aria-label="契约标题"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                    <Select
+                      tone="auto"
+                      size="sm"
+                      aria-label="契约类型"
+                      value={newObKind}
+                      onChange={(val) => setNewObKind(val as TheaterLedgerObligationKind)}
+                      options={[
+                        { value: "debt", label: "欠款" },
+                        { value: "delivery", label: "交付" },
+                        { value: "supply_contract", label: "供货" },
+                        { value: "lease", label: "租约" },
+                        { value: "custom", label: "其他" },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newObCreditor}
+                      onChange={(e) => setNewObCreditor(e.target.value)}
+                      placeholder="债权方（收方）"
+                      aria-label="债权方"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                    <input
+                      type="text"
+                      value={newObDebtor}
+                      onChange={(e) => setNewObDebtor(e.target.value)}
+                      placeholder="债务方（付方）"
+                      aria-label="债务方"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      value={newObAmount}
+                      onChange={(e) => setNewObAmount(e.target.value)}
+                      placeholder="剩余数量（留空=未知）"
+                      aria-label="剩余数量"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px] tabular-nums"
+                    />
+                    <input
+                      type="text"
+                      value={newObUnit}
+                      onChange={(e) => setNewObUnit(e.target.value)}
+                      placeholder="单位（如 G / 灵石）"
+                      aria-label="单位"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                    <input
+                      type="text"
+                      value={newObDueHint}
+                      onChange={(e) => setNewObDueHint(e.target.value)}
+                      placeholder="期限提示（可选）"
+                      aria-label="期限提示"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12.5px]"
+                    />
+                  </div>
+
+                  {/* Link World Laws / Curated Rules & Offstage Agenda Tags extinguished on settlement */}
+                  {linkableRuleOptions.length > 0 && (
+                    <div
+                      data-testid="new-obligation-world-law-links"
+                      className="space-y-1.5 border-t border-[var(--th-border)] pt-2.5"
+                    >
+                      <div className="text-[12px] font-medium text-[var(--th-ink-secondary)]">
+                        结清后自动终止的世界规律（可多选）：
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {linkableRuleOptions.map((opt) => {
+                          const selected = newObRuleIds.includes(opt.id);
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() =>
+                                setNewObRuleIds((prev) =>
+                                  prev.includes(opt.id)
+                                    ? prev.filter((id) => id !== opt.id)
+                                    : [...prev, opt.id],
+                                )
+                              }
+                              className={`rounded-full border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${
+                                selected
+                                  ? "border-[var(--th-accent)] bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-medium"
+                                  : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:border-[var(--th-border-strong)]"
+                              }`}
+                            >
+                              {selected ? "✓ " : "+ "}
+                              {opt.title}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    data-testid="new-obligation-agenda-links"
+                    className="space-y-1.5 border-t border-[var(--th-border)] pt-2.5"
+                  >
+                    <div className="text-[12px] font-medium text-[var(--th-ink-secondary)]">
+                      结清后终止的关联议程标签（可选）：
+                    </div>
+                    {linkableAgendaTagOptions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pb-1">
+                        {linkableAgendaTagOptions.map((item) => {
+                          const selected = newObAgendaTags.includes(item.tag);
+                          return (
+                            <button
+                              key={item.tag}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() =>
+                                setNewObAgendaTags((prev) =>
+                                  prev.includes(item.tag)
+                                    ? prev.filter((t) => t !== item.tag)
+                                    : [...prev, item.tag],
+                                )
+                              }
+                              className={`rounded-full border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${
+                                selected
+                                  ? "border-[var(--th-accent)] bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-medium"
+                                  : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:border-[var(--th-border-strong)]"
+                              }`}
+                            >
+                              {selected ? "✓ " : "+ "}
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      value={newObAgendaTagsCustom}
+                      onChange={(e) => setNewObAgendaTagsCustom(e.target.value)}
+                      placeholder="自定义关联议程标签，逗号分隔（如：催收房租, 索要债款）"
+                      aria-label="关联议程标签"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[12px]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <GrimoireButton
+                      variant="parchment"
+                      size="sm"
+                      disabled={ledgerBusyId === "__create__"}
+                      onClick={() => {
+                        setNewObligationOpen(false);
+                        setLedgerError(null);
+                      }}
+                    >
+                      取消
+                    </GrimoireButton>
+                    <GrimoireButton
+                      variant="seal"
+                      size="sm"
+                      disabled={ledgerBusyId === "__create__"}
+                      onClick={() => void handleCreateObligation()}
+                    >
+                      {ledgerBusyId === "__create__" ? "保存中…" : "确认登记"}
+                    </GrimoireButton>
+                  </div>
+                </div>
+              )}
+
+              {/* Open obligations list */}
+              {openObligations.length === 0 ? (
+                <p className="text-[12px] leading-[1.6] text-[var(--th-ink-muted)]">
+                  当前分支暂无未决契约或欠款。需要追踪债务、租约或供货约定时，点击上方「+ 记录契约」即可登记并在结清后一键核销。
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {openObligations.map((ob) => {
+                    const isBusy = ledgerBusyId === ob.id;
+                    const isSettling =
+                      activeLedgerAction?.obligationId === ob.id &&
+                      activeLedgerAction.mode === "settle";
+                    const isExtending =
+                      activeLedgerAction?.obligationId === ob.id &&
+                      activeLedgerAction.mode === "extend";
+                    return (
+                      <div
+                        key={ob.id}
+                        data-testid="ledger-open-obligation-card"
+                        className="rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-surface)] p-3 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[13px] text-[var(--th-ink-primary)]">
+                                {ob.title}
                               </span>
-                            ))}
-                            {ob.extinguishesAgendaTags.map((tag) => (
-                              <span
-                                key={`ag-${tag}`}
-                                className="rounded border border-[#9E3B49]/30 bg-[#F8E7E2] px-1.5 py-0.5 text-[#7A2A34]"
-                              >
-                                关联议程：{tag}
+                              <span className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--th-ink-secondary)]">
+                                {OBLIGATION_KIND_LABELS[ob.kind] ?? ob.kind}
                               </span>
-                            ))}
+                              <span className="rounded-full bg-[var(--th-accent-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--th-accent)]">
+                                {OBLIGATION_STATUS_LABELS[ob.status] ?? ob.status}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-[var(--th-ink-muted)]">
+                              <span>
+                                {ob.creditor} → {ob.debtor}
+                              </span>
+                              {ob.dueHint && <span>期限：{ob.dueHint}</span>}
+                              {ob.settledTotal > 0 && (
+                                <span className="font-mono">
+                                  已履约 {formatTheaterLedgerAmount(ob.settledTotal, ob.unit, ob.scale)}
+                                </span>
+                              )}
+                            </div>
+                            {(ob.extinguishesRuleIds.length > 0 ||
+                              ob.extinguishesAgendaTags.length > 0) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11.5px]">
+                                {ob.extinguishesRuleIds.map((rid) => (
+                                  <span
+                                    key={`rl-${rid}`}
+                                    className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[var(--th-ink-secondary)]"
+                                  >
+                                    关联规律：{ruleTitleById.get(rid) ?? rid}
+                                  </span>
+                                ))}
+                                {ob.extinguishesAgendaTags.map((tag) => (
+                                  <span
+                                    key={`ag-${tag}`}
+                                    className="rounded-md border border-[var(--th-border)] bg-[var(--th-accent-soft)] px-2 py-0.5 text-[var(--th-accent)]"
+                                  >
+                                    关联议程：{tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="shrink-0 text-right">
+                            <div className="text-[11.5px] text-[var(--th-ink-muted)]">剩余</div>
+                            <div className="font-mono text-[13px] font-semibold text-[var(--th-accent)]">
+                              {formatTheaterLedgerQuantity(ob.remaining, ob.unit, ob.scale)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 1-tap contextual actions */}
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              setLedgerError(null);
+                              if (isSettling) {
+                                setActiveLedgerAction(null);
+                              } else {
+                                setSettleAmountInput("");
+                                setActiveLedgerAction({ obligationId: ob.id, mode: "settle" });
+                              }
+                            }}
+                            className={`rounded-full border px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                              isSettling
+                                ? "border-[var(--th-accent)] bg-[var(--th-accent-soft)] text-[var(--th-accent)]"
+                                : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:border-[var(--th-border-strong)] hover:text-[var(--th-ink-primary)]"
+                            }`}
+                          >
+                            部分履约
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleMarkObligationFulfilled(ob)}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3 py-1 text-[12px] font-medium text-[var(--th-ink-primary)] transition-colors hover:border-[var(--th-accent)] hover:bg-[var(--th-accent-soft)] disabled:opacity-45 cursor-pointer"
+                          >
+                            <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                            <span>{isBusy ? "处理中…" : "标记结清"}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              setLedgerError(null);
+                              if (isExtending) {
+                                setActiveLedgerAction(null);
+                              } else {
+                                setExtendDueInput(ob.dueHint ?? "");
+                                setActiveLedgerAction({ obligationId: ob.id, mode: "extend" });
+                              }
+                            }}
+                            className={`rounded-full border px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                              isExtending
+                                ? "border-[var(--th-accent)] bg-[var(--th-accent-soft)] text-[var(--th-accent)]"
+                                : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:border-[var(--th-border-strong)] hover:text-[var(--th-ink-primary)]"
+                            }`}
+                          >
+                            展期
+                          </button>
+                        </div>
+
+                        {isSettling && (
+                          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] p-2.5">
+                            <input
+                              type="text"
+                              value={settleAmountInput}
+                              onChange={(e) => setSettleAmountInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  void handleConfirmPartialSettlement(ob);
+                                }
+                              }}
+                              placeholder={`本次履约数量${ob.unit ? `（${ob.unit}）` : ""}`}
+                              aria-label="本次履约数量"
+                              className="grimoire-ledger-input min-w-[120px] flex-1 !py-1.5 text-[12.5px] tabular-nums"
+                            />
+                            {ledgerSummary &&
+                              ledgerSummary.resources.some(
+                                (r) =>
+                                  r.owner.kind === "theater_managed" &&
+                                  (!ob.unit || r.unit === ob.unit),
+                              ) && (
+                                <Select
+                                  tone="auto"
+                                  size="sm"
+                                  aria-label="同步扣款账户"
+                                  value={settleResourceId}
+                                  onChange={(val) => setSettleResourceId(val)}
+                                  options={[
+                                    { value: "", label: "仅核销契约（不扣账户）" },
+                                    ...ledgerSummary.resources
+                                      .filter(
+                                        (r) =>
+                                          r.owner.kind === "theater_managed" &&
+                                          (!ob.unit || r.unit === ob.unit),
+                                      )
+                                      .map((r) => ({
+                                        value: r.id,
+                                        label: `同步扣减：${r.label}（${formatTheaterLedgerQuantity(r.balance, r.unit, r.scale)}）`,
+                                      })),
+                                  ]}
+                                />
+                              )}
+                            <GrimoireButton
+                              variant="seal"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => void handleConfirmPartialSettlement(ob)}
+                            >
+                              确认核销
+                            </GrimoireButton>
+                            <GrimoireButton
+                              variant="parchment"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setActiveLedgerAction(null);
+                                setSettleResourceId("");
+                              }}
+                            >
+                              取消
+                            </GrimoireButton>
+                          </div>
+                        )}
+
+                        {isExtending && (
+                          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] p-2.5">
+                            <input
+                              type="text"
+                              value={extendDueInput}
+                              onChange={(e) => setExtendDueInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  void handleConfirmExtendDue(ob);
+                                }
+                              }}
+                              placeholder="新期限提示（如：下月初 / 宽限七日）"
+                              aria-label="新期限提示"
+                              className="grimoire-ledger-input min-w-[140px] flex-1 !py-1.5 text-[12.5px]"
+                            />
+                            <GrimoireButton
+                              variant="seal"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => void handleConfirmExtendDue(ob)}
+                            >
+                              确认展期
+                            </GrimoireButton>
+                            <GrimoireButton
+                              variant="parchment"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => setActiveLedgerAction(null)}
+                            >
+                              取消
+                            </GrimoireButton>
                           </div>
                         )}
                       </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                      <div className="shrink-0 text-right">
-                        <div className="text-[10.5px] text-[#7D6A50]">剩余</div>
-                        <div className="font-mono text-[12.5px] font-semibold text-[#7A2A34]">
-                          {formatTheaterLedgerQuantity(ob.remaining, ob.unit, ob.scale)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 1-tap contextual actions */}
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          setLedgerError(null);
-                          if (isSettling) {
-                            setActiveLedgerAction(null);
-                          } else {
-                            setSettleAmountInput("");
-                            setActiveLedgerAction({ obligationId: ob.id, mode: "settle" });
-                          }
-                        }}
-                        className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
-                          isSettling
-                            ? "border-[#38487E] bg-[#EEF1F8] text-[#38487E]"
-                            : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#38487E] hover:text-[#38487E]"
-                        }`}
-                      >
-                        部分履约
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleMarkObligationFulfilled(ob)}
-                        className="inline-flex items-center gap-1 rounded-full border border-[#4F6D52]/55 bg-[#FFFDF8] px-2.5 py-0.5 text-[11.5px] font-medium text-[#3B5940] transition-colors hover:border-[#4F6D52] hover:bg-[#EAF4EC] disabled:opacity-45 cursor-pointer"
-                      >
-                        <CheckIcon className="h-3 w-3 shrink-0" />
-                        <span>{isBusy ? "处理中…" : "标记结清"}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          setLedgerError(null);
-                          if (isExtending) {
-                            setActiveLedgerAction(null);
-                          } else {
-                            setExtendDueInput(ob.dueHint ?? "");
-                            setActiveLedgerAction({ obligationId: ob.id, mode: "extend" });
-                          }
-                        }}
-                        className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
-                          isExtending
-                            ? "border-[#38487E] bg-[#EEF1F8] text-[#38487E]"
-                            : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#7A541C] hover:text-[#7A541C]"
-                        }`}
-                      >
-                        展期
-                      </button>
-                    </div>
-
-                    {isSettling && (
-                      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-[#38487E]/35 bg-[#FFFDF8] p-2">
-                        <input
-                          type="text"
-                          value={settleAmountInput}
-                          onChange={(e) => setSettleAmountInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              void handleConfirmPartialSettlement(ob);
-                            }
-                          }}
-                          placeholder={`本次履约数量${ob.unit ? `（${ob.unit}）` : ""}`}
-                          aria-label="本次履约数量"
-                          className="grimoire-ledger-input min-w-[120px] flex-1 !py-1 text-[12px] tabular-nums"
-                        />
-                        {ledgerSummary &&
-                          ledgerSummary.resources.some(
-                            (r) =>
-                              r.owner.kind === "theater_managed" &&
-                              (!ob.unit || r.unit === ob.unit),
-                          ) && (
-                            <Select
-                              tone="auto"
-                              size="sm"
-                              aria-label="同步扣款账户"
-                              value={settleResourceId}
-                              onChange={(val) => setSettleResourceId(val)}
-                              options={[
-                                { value: "", label: "仅核销契约（不扣账户）" },
-                                ...ledgerSummary.resources
-                                  .filter(
-                                    (r) =>
-                                      r.owner.kind === "theater_managed" &&
-                                      (!ob.unit || r.unit === ob.unit),
-                                  )
-                                  .map((r) => ({
-                                    value: r.id,
-                                    label: `同步扣减：${r.label}（${formatTheaterLedgerQuantity(r.balance, r.unit, r.scale)}）`,
-                                  })),
-                              ]}
-                            />
-                          )}
-                        <GrimoireButton
-                          variant="seal"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => void handleConfirmPartialSettlement(ob)}
-                        >
-                          确认核销
-                        </GrimoireButton>
-                        <GrimoireButton
-                          variant="parchment"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => {
-                            setActiveLedgerAction(null);
-                            setSettleResourceId("");
-                          }}
-                        >
-                          取消
-                        </GrimoireButton>
-                      </div>
-                    )}
-
-                    {isExtending && (
-                      <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-[#C5A265]/60 bg-[#FFFDF8] p-2">
-                        <input
-                          type="text"
-                          value={extendDueInput}
-                          onChange={(e) => setExtendDueInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              void handleConfirmExtendDue(ob);
-                            }
-                          }}
-                          placeholder="新期限提示（如：下月初 / 宽限七日）"
-                          aria-label="新期限提示"
-                          className="grimoire-ledger-input min-w-[140px] flex-1 !py-1 text-[12px]"
-                        />
-                        <GrimoireButton
-                          variant="seal"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => void handleConfirmExtendDue(ob)}
-                        >
-                          确认展期
-                        </GrimoireButton>
-                        <GrimoireButton
-                          variant="parchment"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => setActiveLedgerAction(null)}
-                        >
-                          取消
-                        </GrimoireButton>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Collapsible closed obligations */}
-          {closedObligations.length > 0 && (
-            <div className="border-t border-[#E4D3B3] pt-2 space-y-1.5">
-              <button
-                type="button"
-                aria-expanded={closedObligationsExpanded}
-                onClick={() => {
-                  theaterFoley.playClick("soft");
-                  setClosedObligationsExpanded((v) => !v);
-                }}
-                className="flex w-full items-center justify-between text-[11.5px] font-medium text-[#6E5C48] hover:text-[#2F231D] cursor-pointer"
-              >
-                <span>已结清 / 已取消（{closedObligations.length}）</span>
-                <span>{closedObligationsExpanded ? "收起 ▲" : "展开 ▼"}</span>
-              </button>
-
-              {closedObligationsExpanded && (
-                <div className="space-y-1.5">
-                  {closedObligations.map((ob) => (
-                    <div
-                      key={ob.id}
-                      data-testid="ledger-closed-obligation-card"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#F5ECD9]/60 px-2.5 py-1.5 text-[11.5px] text-[#6E5C48]"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-[#4A3826] line-through">
-                            {ob.title}
-                          </span>
-                          <span className="rounded bg-[#FFFDF8] px-1.5 py-0.5 text-[10.5px] text-[#3B5940]">
-                            {OBLIGATION_STATUS_LABELS[ob.status] ?? ob.status}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-[#7D6A50]">
-                          {ob.creditor} → {ob.debtor}
-                          {ob.dueHint ? ` · 原期限：${ob.dueHint}` : ""}
-                        </div>
-                      </div>
-                      {ob.settledTotal > 0 && (
-                        <span className="shrink-0 font-mono text-[11px] text-[#5D4A35]">
-                          累计履约 {formatTheaterLedgerAmount(ob.settledTotal, ob.unit, ob.scale)}
-                        </span>
+              {/* Collapsible closed obligations */}
+              {closedObligations.length > 0 && (
+                <div className="border-t border-[var(--th-border)] pt-2.5 space-y-2">
+                  <button
+                    type="button"
+                    aria-expanded={closedObligationsExpanded}
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setClosedObligationsExpanded((v) => !v);
+                    }}
+                    className="flex w-full items-center justify-between text-[12px] font-medium text-[var(--th-ink-muted)] hover:text-[var(--th-ink-primary)] cursor-pointer"
+                  >
+                    <span>已结清 / 已取消（{closedObligations.length}）</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span>{closedObligationsExpanded ? "收起" : "展开"}</span>
+                      {closedObligationsExpanded ? (
+                        <ChevronDownIcon className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRightIcon className="h-3.5 w-3.5" />
                       )}
+                    </span>
+                  </button>
+
+                  {closedObligationsExpanded && (
+                    <div className="space-y-1.5">
+                      {closedObligations.map((ob) => (
+                        <div
+                          key={ob.id}
+                          data-testid="ledger-closed-obligation-card"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-3 py-2 text-[12px] text-[var(--th-ink-muted)]"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-[var(--th-ink-secondary)] line-through">
+                                {ob.title}
+                              </span>
+                              <span className="rounded-full bg-[var(--th-bg-elevated)] px-2 py-0.5 text-[11.5px] text-[var(--th-ink-secondary)]">
+                                {OBLIGATION_STATUS_LABELS[ob.status] ?? ob.status}
+                              </span>
+                            </div>
+                            <div className="text-[12px] text-[var(--th-ink-muted)]">
+                              {ob.creditor} → {ob.debtor}
+                              {ob.dueHint ? ` · 原期限：${ob.dueHint}` : ""}
+                            </div>
+                          </div>
+                          {ob.settledTotal > 0 && (
+                            <span className="shrink-0 font-mono text-[12px] text-[var(--th-ink-secondary)]">
+                              累计履约 {formatTheaterLedgerAmount(ob.settledTotal, ob.unit, ob.scale)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </div>

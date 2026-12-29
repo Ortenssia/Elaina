@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–13 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–14 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -407,3 +407,27 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Problems encountered**: None.
 - **Remaining risks/follow-up**: Monitor third-party card `/ruby` flag variations and verify live Sparks anti-omniscience + `"插图nsfw"` UX on desktop.
 - **Commit**: `fix(theater): enforce sparks anti-omniscience, quiet zero-error empty widgets, and wire /ruby card slash commands`
+
+---
+
+## Track 14 Planning Record: Popover, Status Ledger & Consciousness Drawer Visual Craft & Readability Overhaul
+
+- **Scope**: Pure-frontend visual craft, readability, and plain-language copy polish across three Theater surfaces (zero data-model or backend schema changes; Debug-only deploy):
+  1. **Director Popover & Footer Popovers Typography/Spacing (`Web/src/UI/Theater/{TheaterComposerToolbar.tsx,components/TheaterPopoverSurface.tsx}`)**: Lift cramped `10px–11px` micro-copy to readable `12.5px–13.5px` (`leading-[1.6]`), widen the Director popover (`w-[420px]`), remove nested box-in-box clutter, and add crisp section icons with generous spacing across single-turn notes, pinned scene constraints, and quick prompts.
+  2. **Status Ledger / Memory Table Structured Reading Cards (`Web/src/UI/Theater/{TheaterMemoryLedgerPanel.tsx,TheaterStatusDockWing.tsx}`)**: Replace cramped 2-column semicolon-joined walls of text with icon-led vertical field sections, automatic semicolon/prefix bullet-and-pill splitting (known / unfulfilled / unexposed / unclear / admitted status prefixes), collapsible long-field overflow (`> 4` items or `> 220` chars), and comfortable `13px` (`leading-[1.68]`) typography.
+  3. **Consciousness Drawer Plain-Language & Progressive Disclosure (`Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,persona/WorldLawsAndObligationsSection.tsx}`)**: Replace dense engineering jargon (`@D2`, internal hypothesis/proposal terms) with clear player-facing Chinese copy, collapse empty contracts/obligations sections (`0` obligations and `0` accounts) into a compact 1-line disclosure bar by default (auto-expanding when populated), and lift typography and spacing across the drawer.
+- **Affected surfaces**: `elaina-rs/Web/src/UI/Theater/{TheaterComposerToolbar.tsx,components/TheaterPopoverSurface.tsx,TheaterMemoryLedgerPanel.tsx,TheaterStatusDockWing.tsx,TheaterPersonaAnalyzerPanel.tsx,persona/WorldLawsAndObligationsSection.tsx}`, `elaina-rs/Web/scripts/check-theater-stage.mjs`.
+- **Path/OS compatibility check**: Pure React/TypeScript/CSS visual polish using existing `--th-*` tokens; zero OS-specific APIs, zero hard-coded paths, and responsive across desktop and mobile viewports.
+- **Verification**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs`, `check:theater-unit`, `vite build`), `check:theater-worldinfo`, `check:theater-compat` (Playwright), and Debug `cargo build -p elaina-tauri`.
+- **Real-run plan**: Automated Web build, static stage checks, Playwright compat suite (desktop & mobile zero overflow), and Windows Debug compilation; live visual spacing, legibility, and copy tone across all 4 themes remain for user desktop confirmation.
+- **Startup sync plan**: Debug-only atomic deploy to `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (NEVER `--release`, Release `Startup/elaina-tauri.exe` untouched, NO `git push`).
+- **Rollback/follow-up risks**: Preserve existing `data-testid` attributes and interactive controls (`play-mode-runtime-status`, `new-resource-account-form`, `persona-analyzer-cancel-btn`, etc.) so all automated tests remain intact; rollback is a clean revert commit.
+
+### Track 14 Result Record
+
+- **Changed**: Lifted popover typography (`12.5px–13.5px`, `leading-[1.6]`), widened Director popover (`w-[420px]`), and simplified layout spacing (`TheaterPopoverSurface.tsx`, `TheaterComposerToolbar.tsx`); redesigned Status Ledger & dock wing into icon-led vertical reading cards with semicolon/status-prefix bullet pills and collapsible long-field overflow (`TheaterMemoryLedgerPanel.tsx`, `TheaterStatusDockWing.tsx`); replaced engineering jargon with plain player-facing copy, added compact 1-line disclosure for empty contracts/accounts, and lifted typography/spacing across the Consciousness drawer (`TheaterPersonaAnalyzerPanel.tsx`, `persona/WorldLawsAndObligationsSection.tsx`, `overlays/TheaterConsciousnessDrawer.tsx`).
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 6.91s), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), and Debug-only `cargo build -p elaina-tauri` (`40.95s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Playwright compat suite (zero `oklab`/luminance or selector regressions), and Windows Debug compilation passed; live desktop visual legibility and spacing across all 4 themes remain pending user confirmation.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.36 MB, SHA-256 `675404F3D779F6A7902A571332A957D3288F5DC50320C2FE316945CC5A3F426E`, stopped locked PID 32696, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Commit**: `polish(theater): overhaul popover, status ledger, and consciousness drawer readability and copy`

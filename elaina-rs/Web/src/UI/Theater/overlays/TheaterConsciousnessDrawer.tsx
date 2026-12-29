@@ -65,11 +65,6 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
     setDirectorMode(false);
   }, [activeSession.id]);
 
-  const activeTemplateId = (activeSession.personaAnalyzerConfig?.templateId ?? "")
-    .trim()
-    .toLowerCase();
-  const isFourAxis = activeTemplateId === "living_mind_four";
-
   return (
     <div
       onClick={() => {
@@ -86,36 +81,34 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
         onClick={(e) => e.stopPropagation()}
         className={`parchment-page grimoire-sheet theater-subpanel relative h-full ${
           directorMode ? "w-[780px]" : "w-[480px]"
-        } max-w-full border-l border-[#C5A265]/65 flex flex-col text-[#2F2418] overflow-hidden shadow-[-14px_0_40px_rgba(68,50,30,0.22)] transition-[width] duration-200`}
+        } max-w-full border-l border-[var(--th-border)] flex flex-col text-[var(--th-ink-primary)] overflow-hidden shadow-[-14px_0_40px_rgba(68,50,30,0.22)] transition-[width] duration-200`}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-3">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-3.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <SparklesIcon className="h-4 w-4 shrink-0 text-[#7A2A34]" />
+              <SparklesIcon className="h-4 w-4 shrink-0 text-[var(--th-accent)]" />
               <h2
                 style={{ fontFamily: "var(--font-display)" }}
-                className="text-[15px] font-semibold tracking-[0.04em] text-[#332418]"
+                className="text-[14px] font-semibold tracking-[0.02em] text-[var(--th-ink-primary)]"
               >
                 意识
               </h2>
               {directorMode && (
                 <span
                   data-testid="director-mode-header-badge"
-                  className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[11.5px] font-medium text-[#7A2A34]"
+                  className="rounded-full border border-[var(--th-accent)] bg-[var(--th-accent-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-accent)]"
                 >
-                  导演视角 · 含剧透
+                  完整档案 · 含剧透
                 </span>
               )}
               {running && (
-                <span className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
+                <span className="rounded-full border border-[var(--th-accent)] bg-[var(--th-accent-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-accent)]">
                   推演中
                 </span>
               )}
             </div>
-            <div className="mt-0.5 text-[12px] leading-snug text-[#7D6A50]">
-              {isFourAxis
-                ? "四元意识（试用） · 场域 / 本体 / 认识 / 目的 · 分支履历与导演审阅"
-                : "是论心智 · 存在底色 · 诠释与生成"}
+            <div className="mt-1 text-[12px] leading-[1.5] text-[var(--th-ink-muted)]">
+              人物心智与世界推演 · 随当前剧情分支自动记录
             </div>
           </div>
 
@@ -127,7 +120,7 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
             }}
             aria-label="关闭意识抽屉"
             title="关闭"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#C5A265]/45 bg-[#FFFDF7]/80 text-[#7D6A50] transition-colors hover:bg-[#EFE2C6] hover:text-[#2F2418] cursor-pointer"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
           >
             <XIcon className="h-4 w-4" />
           </button>

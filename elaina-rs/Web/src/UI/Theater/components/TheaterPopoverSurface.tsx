@@ -48,7 +48,7 @@ export const TheaterPopoverSurface = React.forwardRef<HTMLDivElement, TheaterPop
       align = "left",
       placement = "bottom",
       maxHeightClassName = "max-h-[min(78vh,620px)]",
-      bodyClassName = "p-3.5",
+      bodyClassName = "p-4",
       className = "",
       dataTestId,
       children,
@@ -65,7 +65,7 @@ export const TheaterPopoverSurface = React.forwardRef<HTMLDivElement, TheaterPop
       PLACEMENT_CLASS_MAP[placement],
       ALIGN_CLASS_MAP[align],
       "z-[var(--th-z-popover,60)]",
-      "flex flex-col overflow-hidden text-left text-[12.5px]",
+      "flex flex-col overflow-hidden text-left font-sans antialiased text-[13px] leading-[1.5]",
       "max-w-[calc(100vw-24px)]",
       widthClassName,
       maxHeightClassName,
@@ -74,7 +74,7 @@ export const TheaterPopoverSurface = React.forwardRef<HTMLDivElement, TheaterPop
       "bg-[var(--th-bg-surface,#FAF4E7)]",
       "text-[var(--th-ink-primary,#2F2318)]",
       "shadow-[var(--th-shadow-popover,0_14px_34px_rgba(40,28,14,0.22))]",
-      "[font-family:var(--th-font-sans,var(--font-sans))]",
+      "font-[var(--th-font-sans)]",
       className,
     ]
       .filter(Boolean)
@@ -83,8 +83,8 @@ export const TheaterPopoverSurface = React.forwardRef<HTMLDivElement, TheaterPop
     return (
       <div ref={ref} data-testid={dataTestId} className={rootClassName} {...rest}>
         {hasHeader && (
-          <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-surface,#FAF4E7)] px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-semibold tracking-[0.04em] text-[var(--th-ink-primary,#2F2318)]">
+          <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2.5 border-b border-[var(--th-border,#D8C29B)] bg-[var(--th-bg-surface,#FAF4E7)] px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2 text-[14px] font-semibold tracking-[0.01em] text-[var(--th-ink-primary,#2F2318)]">
               {title}
             </div>
             {(headerExtra !== undefined || onClose !== undefined) && (
@@ -95,9 +95,9 @@ export const TheaterPopoverSurface = React.forwardRef<HTMLDivElement, TheaterPop
                     type="button"
                     onClick={onClose}
                     aria-label={closeAriaLabel}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--th-ink-muted,#8A7354)] transition-colors hover:bg-[var(--th-bg-hover,rgba(0,0,0,0.06))] hover:text-[var(--th-ink-primary,#2F2318)] cursor-pointer"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--th-ink-muted,#8A7354)] transition-colors hover:bg-[var(--th-bg-hover,rgba(0,0,0,0.06))] hover:text-[var(--th-ink-primary,#2F2318)] cursor-pointer"
                   >
-                    <XIcon className="h-3.5 w-3.5" />
+                    <XIcon className="h-4 w-4" />
                   </button>
                 )}
               </div>
