@@ -11,6 +11,7 @@ import {
 } from "../../../Service/theaterApi";
 import { theaterPresetRuntimeHost } from "../../../Service/theaterPresetRuntimeHost";
 import { extractTheaterThinkingBlocks } from "../theaterRichText";
+import { formatPersonaAnalyzerError } from "../persona/formatPersonaAnalyzerError";
 import { theaterSessionStore } from "../stores/theaterSessionStore";
 import { theaterStreamStore } from "./theaterStreamStore";
 
@@ -819,7 +820,8 @@ export function useTheaterEventStream({
           onPersonaAnalyzerStatusChange?.(p.sessionId, false);
           if (isCurrent) {
             if (!onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(false);
-            const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知错误";
+            const rawErr = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "";
+            const errMsg = rawErr ? formatPersonaAnalyzerError(rawErr).message : "未知错误";
             enqueueNotice(`动态人设后台分析未完成：${errMsg}`, p.sessionId);
           }
         }

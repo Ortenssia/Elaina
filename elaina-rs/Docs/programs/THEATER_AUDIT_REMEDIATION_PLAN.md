@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–23 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–24 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -621,3 +621,22 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Real-run result**: Automated Web build, Scenario Q6 Playwright height-lock verification, `completion_bubble` geometry tests, and Windows Debug compilation passed; live desktop verification of interactive bottom-dock scroll anchoring and taskbar bubble clearance remains pending user playtest.
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `71DFD0DE7230117A411CAECAF34EC9C437B0078E4195782EC0DD1986BC898357`, stopped locked PID 15416, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Commit**: `fix(theater): unblock decorative-canvas height lock, anchor interactive iframe growth, collapse world laws, and raise bubble margin`
+
+---
+
+### Track 24 Planning Record: Four-Mind Safe JSON Syntax Repair & Friendly Background Toast Error
+
+- **Problem**: `parse_living_mind_analyzer_json` rejected otherwise valid LLM JSON responses on minor syntax flaws (trailing commas `,}` / `,]`, raw unescaped control chars inside string literals, or bare ASCII identifier keys), and the background failure toast surfaced raw English `serde_json` parse errors verbatim.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/crates/core/src/domain/stage/living_mind.rs`: Add deterministic two-pass syntax-only repair on `{...}` JSON objects (strict `serde_json::from_str` first; on `Err`, strip trailing commas outside strings, escape raw `\n`/`\r`/`\t` inside string literals, and quote bare ASCII identifier keys after `{`/`,` outside strings; retry `serde_json::from_str`) while strictly preserving non-JSON free-text rejection + unit tests.
+  2. `elaina-rs/Web/src/UI/Theater/TheaterPersonaAnalyzerPanel.tsx` & background persona error toast emitter (`hooks/useTheaterEventStream.ts` / `hooks/useTheaterPersonaState.ts`): Map `invalid living_mind_four JSON` / `serde_json` parse errors to plain Chinese via `formatPersonaAnalyzerError` in both the Consciousness drawer and background toast.
+- **Path/OS compatibility check**: Pure Rust parser and React/TypeScript UI error formatter; zero OS-specific APIs or hard-coded paths.
+- **Verification & Startup sync**: `cargo test -p elaina-core --lib domain::stage::living_mind`, `npm --prefix elaina-rs/Web run build`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+
+### Track 24 Result Record
+
+- **Changed**: Added deterministic two-pass JSON syntax repair (trailing comma stripping, raw control-char escaping inside string literals, bare ASCII key quoting) to `parse_living_mind_analyzer_json` while strictly rejecting invalid/free-text responses (`crates/core/src/domain/stage/living_mind.rs`, with new unit test); extracted `persona/formatPersonaAnalyzerError.ts` and wired Chinese `invalid living_mind_four JSON` / `serde_json` parse error mapping across `TheaterPersonaAnalyzerPanel.tsx`, `hooks/useTheaterEventStream.ts`, and `hooks/useTheaterPersonaState.ts` (preserving `TheaterConsciousnessDrawer` lazy splitting) plus Case 6 regression test in `Web/scripts/check-theater-event-stream-recovery.mjs`.
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [incl. Case 6], `vite build` 6.51s, 0 lazy-chunk regressions on `TheaterConsciousnessDrawer` `116.91 kB`), Rust `domain::stage::living_mind` (`9/9`) + `runtime::theater::persona_analyzer` (`20/20`), and Debug-only `cargo build -p elaina-tauri` (`1m 09s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Rust unit tests (syntax-slip recovery + strict free-text rejection), Web build + Case 6 error-formatting assertions, and Windows Debug compilation passed; live desktop verification of background failure toasts remains pending user playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.40 MB, SHA-256 `6CA585ACB3C5DBDD1F7B5934268540751A26FAB74174802B6E887C055EAF687A`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Commit**: `fix(theater): add safe four-mind JSON syntax repair and localize background analyzer errors`

@@ -9,6 +9,7 @@ import {
   type TheaterStateSnapshot,
   type TheaterUserPersona,
 } from "../../../Service/theaterApi";
+import { formatPersonaAnalyzerError } from "../persona/formatPersonaAnalyzerError";
 import { theaterFoley } from "../theaterFoley";
 
 export interface CardPersonaPreferenceEntry {
@@ -352,7 +353,9 @@ export function useTheaterPersonaState({
         }
       } catch (err) {
         if (activeSessionIdRef.current === capturedSessionId) {
-          showNotice(`执行动态人设分析失败：${String(err)}`);
+          const rawErr = err instanceof Error ? err.message : String(err);
+          const friendlyMsg = formatPersonaAnalyzerError(rawErr).message || "未知错误";
+          showNotice(`执行动态人设分析失败：${friendlyMsg}`);
         }
       } finally {
         markPersonaAnalyzerRunning(capturedSessionId, false);

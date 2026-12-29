@@ -2379,7 +2379,7 @@ pub fn project_living_mind_prompt_cues(
 }
 
 fn extract_strict_json_slice(raw: &str) -> Result<&str, String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("empty analyzer response".into());
     }
@@ -2392,6 +2392,8 @@ fn extract_strict_json_slice(raw: &str) -> Result<&str, String> {
             .rsplit_once("```")
             .map(|(head, _)| head)
             .unwrap_or(after_lang)
+            .trim()
+            .trim_start_matches('\u{feff}')
             .trim();
         if body.starts_with('{') && body.ends_with('}') {
             return Ok(body);
@@ -2402,6 +2404,155 @@ fn extract_strict_json_slice(raw: &str) -> Result<&str, String> {
         return Ok(trimmed);
     }
     Err("analyzer response is not a strict JSON object".into())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonContainer {
+    Object,
+    Array,
+}
+
+/// Deterministic, syntax-only repair for common LLM JSON formatting slips on an
+/// already-extracted `{...}` object slice. Invoked ONLY when strict `serde_json::from_str`
+/// fails, and never invents values or coerces free text into JSON:
+/// - Inside `"..."` strings (honoring `\` escapes): escapes raw unescaped control chars
+///   (`\n`, `\r`, `\t`, and other `< 0x20`).
+/// - Outside strings: drops trailing commas immediately before `}` or `]`.
+/// - Outside strings, in `Object` key position (right after `{` or `,`): wraps bare ASCII
+///   identifier keys (`[A-Za-z_][A-Za-z0-9_]*`) ONLY when immediately followed (after
+///   optional whitespace) by `:`.
+fn repair_living_mind_json_syntax(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(raw.len() + 32);
+    let mut stack: Vec<JsonContainer> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut expecting_key = false;
+    let mut i = 0;
+
+    while i < len {
+        let ch = chars[i];
+        if in_string {
+            if escaped {
+                match ch {
+                    '\n' => out.push('n'),
+                    '\r' => out.push('r'),
+                    '\t' => out.push('t'),
+                    c if (c as u32) < 0x20 => {
+                        out.push_str(&format!("u{:04x}", c as u32));
+                    }
+                    c => out.push(c),
+                }
+                escaped = false;
+            } else {
+                match ch {
+                    '\\' => {
+                        out.push('\\');
+                        escaped = true;
+                    }
+                    '"' => {
+                        out.push('"');
+                        in_string = false;
+                    }
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => {
+                        out.push_str(&format!("\\u{:04x}", c as u32));
+                    }
+                    c => out.push(c),
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch.is_whitespace() {
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+
+        match ch {
+            '"' => {
+                out.push('"');
+                in_string = true;
+                escaped = false;
+                expecting_key = false;
+                i += 1;
+            }
+            '{' => {
+                out.push('{');
+                stack.push(JsonContainer::Object);
+                expecting_key = true;
+                i += 1;
+            }
+            '[' => {
+                out.push('[');
+                stack.push(JsonContainer::Array);
+                expecting_key = false;
+                i += 1;
+            }
+            '}' | ']' => {
+                out.push(ch);
+                stack.pop();
+                expecting_key = false;
+                i += 1;
+            }
+            ':' => {
+                out.push(':');
+                expecting_key = false;
+                i += 1;
+            }
+            ',' => {
+                let mut peek = i + 1;
+                while peek < len && chars[peek].is_whitespace() {
+                    peek += 1;
+                }
+                if peek < len && matches!(chars[peek], '}' | ']') {
+                    // Drop trailing comma before closing delimiter.
+                    expecting_key = false;
+                } else {
+                    out.push(',');
+                    expecting_key = matches!(stack.last(), Some(JsonContainer::Object));
+                }
+                i += 1;
+            }
+            _ => {
+                if expecting_key
+                    && matches!(stack.last(), Some(JsonContainer::Object))
+                    && (ch.is_ascii_alphabetic() || ch == '_')
+                {
+                    let mut end = i + 1;
+                    while end < len
+                        && (chars[end].is_ascii_alphanumeric() || chars[end] == '_')
+                    {
+                        end += 1;
+                    }
+                    let mut after_ws = end;
+                    while after_ws < len && chars[after_ws].is_whitespace() {
+                        after_ws += 1;
+                    }
+                    if after_ws < len && chars[after_ws] == ':' {
+                        out.push('"');
+                        for &id_ch in &chars[i..end] {
+                            out.push(id_ch);
+                        }
+                        out.push('"');
+                        expecting_key = false;
+                        i = end;
+                        continue;
+                    }
+                }
+                out.push(ch);
+                expecting_key = false;
+                i += 1;
+            }
+        }
+    }
+
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -2618,8 +2769,14 @@ pub fn parse_living_mind_analyzer_json(
     source_fingerprint: Option<String>,
 ) -> Result<Vec<TheaterMindDelta>, String> {
     let json_slice = extract_strict_json_slice(raw)?;
-    let root_val: Value = serde_json::from_str(json_slice)
-        .map_err(|e| format!("invalid living_mind_four JSON: {e}"))?;
+    let root_val: Value = match serde_json::from_str(json_slice) {
+        Ok(val) => val,
+        Err(_) => {
+            let repaired = repair_living_mind_json_syntax(json_slice);
+            serde_json::from_str(&repaired)
+                .map_err(|e| format!("invalid living_mind_four JSON: {e}"))?
+        }
+    };
     let Some(obj) = root_val.as_object() else {
         return Err("living_mind_four JSON root must be an object".into());
     };
@@ -3699,6 +3856,141 @@ mod tests {
         assert!(parse_living_mind_analyzer_json("这是普通自然语言输出，不是JSON", "n3", "req_bad", None).is_err());
         // Unsupported schemaVersion must return Err.
         assert!(parse_living_mind_analyzer_json(r#"{"schemaVersion": 99, "actors": []}"#, "n3", "req_v99", None).is_err());
+    }
+
+    #[test]
+    fn json_syntax_repair_recovers_safe_slips_and_still_rejects_invalid_or_free_text() {
+        // 1. Nested trailing commas before `}` and `]` while preserving `,}` / `,]` inside strings.
+        let trailing_commas = r#"{
+  "schemaVersion": 1,
+  "actors": [
+    {
+      "actorId": "actor_a",
+      "baseRevision": 1,
+      "ops": [
+        {
+          "op": "recordObservation",
+          "claimId": "c_tc",
+          "axis": "field",
+          "text": "字符串内的符号 ,} 和 ,] 与 foo: 必须保持原样",
+          "basis": "scene",
+          "evidenceIds": ["ev_1", ],
+          "stability": "habitual",
+        },
+      ],
+    },
+  ],
+}"#;
+        let tc_deltas = parse_living_mind_analyzer_json(trailing_commas, "n4", "req_tc", None)
+            .expect("trailing commas should be safely repaired");
+        assert_eq!(tc_deltas.len(), 1);
+        match &tc_deltas[0].ops[0] {
+            TheaterMindDeltaOp::RecordObservation {
+                text, evidence_ids, ..
+            } => {
+                assert_eq!(text, "字符串内的符号 ,} 和 ,] 与 foo: 必须保持原样");
+                assert_eq!(evidence_ids, &vec!["ev_1".to_string()]);
+            }
+            other => panic!("expected RecordObservation, got {other:?}"),
+        }
+
+        // 2. Raw unescaped `\n`, `\r`, `\t` inside string literals (with leading UTF-8 BOM).
+        let raw_controls = "\u{feff}{\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"actor_ctrl\", \"baseRevision\": 0, \"ops\": [{\"op\": \"recordObservation\", \"claimId\": \"c_ctrl\", \"axis\": \"field\", \"text\": \"第一行\n第二行\r\n\t缩进\", \"basis\": \"scene\", \"evidenceIds\": [\"ev_1\"], \"stability\": \"tentative\"}]}]}";
+        let ctrl_deltas = parse_living_mind_analyzer_json(raw_controls, "n4", "req_ctrl", None)
+            .expect("raw control chars inside strings + BOM should be safely repaired");
+        match &ctrl_deltas[0].ops[0] {
+            TheaterMindDeltaOp::RecordObservation { text, .. } => {
+                assert_eq!(text, "第一行\n第二行\r\n\t缩进");
+            }
+            other => panic!("expected RecordObservation, got {other:?}"),
+        }
+
+        // 3. Bare ASCII object keys while keeping booleans/null/arrays intact.
+        let bare_keys = r#"{
+  schemaVersion: 1,
+  actors: [
+    {
+      actorId: "actor_bare",
+      baseRevision: 0,
+      ops: [
+        {
+          op: "recordObservation",
+          claimId: "c_bare",
+          axis: "field",
+          targetId: null,
+          conditions: null,
+          text: "保留 JSON 关键字",
+          basis: "scene",
+          evidenceIds: ["ev_1"],
+          stability: "habitual"
+        }
+      ]
+    }
+  ]
+}"#;
+        let bare_deltas = parse_living_mind_analyzer_json(bare_keys, "n4", "req_bare", None)
+            .expect("bare ASCII keys should be safely quoted");
+        assert_eq!(bare_deltas.len(), 1);
+        assert_eq!(bare_deltas[0].actor_id, "actor_bare");
+        assert_eq!(bare_deltas[0].ops.len(), 1);
+
+        // Verify repair helper itself never quotes true/false/null values or array elements.
+        let repaired_primitives =
+            repair_living_mind_json_syntax(r#"{ flag: true, off: false, none: null, arr: [true, false, null,], }"#);
+        let parsed_primitives: Value =
+            serde_json::from_str(&repaired_primitives).expect("primitives remain valid JSON");
+        assert_eq!(parsed_primitives["flag"], Value::Bool(true));
+        assert_eq!(parsed_primitives["off"], Value::Bool(false));
+        assert_eq!(parsed_primitives["none"], Value::Null);
+        assert_eq!(
+            parsed_primitives["arr"],
+            serde_json::json!([true, false, null])
+        );
+
+        // 4. Combined slips inside a markdown fence (unquoted key + raw newline + trailing comma).
+        let combined = "```json\n{\n  schemaVersion: 1,\n  actors: [\n    {\n      actorId: \"actor_combo\",\n      baseRevision: 3,\n      ops: [\n        {\n          op: \"noOp\",\n          reason: \"第一句\n第二句\",\n        },\n      ],\n    },\n  ],\n}\n```";
+        let combo_deltas = parse_living_mind_analyzer_json(combined, "n4", "req_combo", None)
+            .expect("combined syntax slips inside fenced JSON should recover cleanly");
+        assert_eq!(combo_deltas.len(), 1);
+        assert_eq!(combo_deltas[0].base_revision, 3);
+        match &combo_deltas[0].ops[0] {
+            TheaterMindDeltaOp::NoOp { reason } => {
+                assert_eq!(reason.as_deref(), Some("第一句\n第二句"));
+            }
+            other => panic!("expected NoOp, got {other:?}"),
+        }
+
+        // 5. Strict negative cases MUST still return Err (zero hallucination).
+        assert!(
+            parse_living_mind_analyzer_json("这是纯自然语言分析，没有 JSON 对象", "n4", "req_neg1", None)
+                .is_err()
+        );
+        assert!(
+            parse_living_mind_analyzer_json("{ 这里不是合法 JSON 对象 }", "n4", "req_neg2", None)
+                .is_err()
+        );
+        assert!(
+            parse_living_mind_analyzer_json(
+                r#"{ schemaVersion: 1, actors: [{ actorId: unquoted_value, ops: [] }] }"#,
+                "n4",
+                "req_neg3",
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_living_mind_analyzer_json(
+                r#"{"schemaVersion": 1, "actors": [{"actorId": "a", "ops": [{"op": "noOp""#,
+                "n4",
+                "req_neg4",
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_living_mind_analyzer_json(r#"{"schemaVersion": 1}"#, "n4", "req_neg5", None)
+                .is_err()
+        );
     }
 
     #[test]

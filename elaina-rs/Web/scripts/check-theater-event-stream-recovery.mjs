@@ -7,6 +7,14 @@ import ts from "typescript";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const eventStreamPath = join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterEventStream.ts");
+const formatErrorPath = join(
+  webRoot,
+  "src",
+  "UI",
+  "Theater",
+  "persona",
+  "formatPersonaAnalyzerError.ts",
+);
 
 function createFakeTimerHost() {
   let now = 0;
@@ -95,6 +103,15 @@ function loadProductionEventStreamModule(tempDir) {
     "export const extractTheaterThinkingBlocks = () => ({ prose: '', thinkingText: null });\n",
     "utf8",
   );
+  const formatErrorSrc = readFileSync(formatErrorPath, "utf8");
+  const formatErrorCode = ts.transpileModule(formatErrorSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.ES2022,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText;
+  const formatErrorOutPath = join(tempDir, "formatPersonaAnalyzerError.mjs");
+  writeFileSync(formatErrorOutPath, formatErrorCode, "utf8");
   writeFileSync(
     join(tempDir, "theaterSessionStore.mjs"),
     "export const theaterSessionStore = { getState: () => ({ activeSession: null }), subscribe: () => () => {} };\n",
@@ -120,6 +137,7 @@ function loadProductionEventStreamModule(tempDir) {
     ['from "../../../Service/theaterApi"', 'from "./theaterApi.mjs"'],
     ['from "../../../Service/theaterPresetRuntimeHost"', 'from "./theaterPresetRuntimeHost.mjs"'],
     ['from "../theaterRichText"', 'from "./theaterRichText.mjs"'],
+    ['from "../persona/formatPersonaAnalyzerError"', 'from "./formatPersonaAnalyzerError.mjs"'],
     ['from "../stores/theaterSessionStore"', 'from "./theaterSessionStore.mjs"'],
     ['from "./theaterStreamStore"', 'from "./theaterStreamStore.mjs"'],
   ];
@@ -129,14 +147,17 @@ function loadProductionEventStreamModule(tempDir) {
 
   const outPath = join(tempDir, "useTheaterEventStream.mjs");
   writeFileSync(outPath, code, "utf8");
-  return { src, outPath };
+  return { src, outPath, formatErrorOutPath };
 }
 
 async function main() {
   const tempDir = mkdtempSync(join(tmpdir(), "elaina-event-stream-recovery-"));
   try {
-    const { src, outPath } = loadProductionEventStreamModule(tempDir);
+    const { src, outPath, formatErrorOutPath } = loadProductionEventStreamModule(tempDir);
     const mod = await import(`${pathToFileURL(outPath).href}?t=${Date.now()}`);
+    const { formatPersonaAnalyzerError } = await import(
+      `${pathToFileURL(formatErrorOutPath).href}?t=${Date.now()}`
+    );
 
     const {
       createTheaterBackgroundRefreshController,
@@ -669,8 +690,50 @@ async function main() {
       ctrl.dispose();
     }
 
+    // -------------------------------------------------------------------------
+    // Case 6: Friendly Chinese persona-analyzer JSON parse error formatting
+    // -------------------------------------------------------------------------
+    {
+      assert.match(
+        src,
+        /formatPersonaAnalyzerError\(/,
+        "useTheaterEventStream must format background persona analyzer errors via formatPersonaAnalyzerError",
+      );
+
+      const jsonParseCases = [
+        "invalid living_mind_four JSON: key must be a string at line 1 column 2565",
+        "key must be a string at line 1 column 42",
+        "trailing comma at line 4 column 1",
+        "EOF while parsing a value at line 1 column 99",
+        "expected value at line 2 column 5",
+        "control character (\\u0000-\\u001F) found while parsing a string at line 1 column 88",
+      ];
+      for (const raw of jsonParseCases) {
+        const res = formatPersonaAnalyzerError(raw);
+        assert.equal(
+          res.message,
+          "模型返回的意识 JSON 格式不规范，本次已跳过（重试即可恢复）",
+          `Unexpected friendly message for: ${raw}`,
+        );
+        assert.equal(res.rawDetail, raw, "rawDetail must preserve original parser error");
+      }
+
+      const actorPrefixed = formatPersonaAnalyzerError(
+        "Error: actor_elaina: invalid living_mind_four JSON: trailing comma at line 3 column 2",
+      );
+      assert.equal(
+        actorPrefixed.message,
+        "角色「elaina」：模型返回的意识 JSON 格式不规范，本次已跳过（重试即可恢复）",
+      );
+      assert.ok(actorPrefixed.rawDetail?.includes("trailing comma"));
+
+      const passthrough = formatPersonaAnalyzerError("请求超时，请检查网络连接");
+      assert.equal(passthrough.message, "请求超时，请检查网络连接");
+      assert.equal(passthrough.rawDetail, undefined);
+    }
+
     console.log(
-      "Theater event stream background refresh recovery checks passed (5/5 deterministic cases + real-timer sanity check).",
+      "Theater event stream background refresh recovery checks passed (5/5 deterministic cases + real-timer sanity check + persona error formatting).",
     );
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
