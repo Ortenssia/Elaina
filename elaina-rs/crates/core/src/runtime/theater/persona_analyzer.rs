@@ -2463,6 +2463,10 @@ fn clean_dossier_actor_label(raw: &str) -> String {
         "ontology_npc::",
         "NPC:",
         "NPC：",
+        "NPC_",
+        "NPC-",
+        "npc_",
+        "npc-",
         "角色意识 · ",
         "角色意识·",
         "动态人设档案 · ",
@@ -2471,16 +2475,29 @@ fn clean_dossier_actor_label(raw: &str) -> String {
         "人设档案·",
         "角色:",
         "角色：",
+        "角色_",
+        "角色-",
+        "角色·",
         "人物:",
         "人物：",
+        "人物_",
+        "人物-",
+        "人物·",
+        "主角_",
+        "女主_",
+        "男主_",
+        "配角_",
+        "设定_",
+        "档案_",
+        "人设_",
     ] {
         if let Some(rest) = s.strip_prefix(prefix) {
             s = rest.trim();
         }
     }
     s = s
-        .trim_start_matches(['【', '[', '「'])
-        .trim_end_matches(['】', ']', '」'])
+        .trim_start_matches(['【', '[', '「', '《'])
+        .trim_end_matches(['】', ']', '」', '》'])
         .trim();
     if let Some((head, _)) = s.split_once('（') {
         if !head.trim().is_empty() {
@@ -2491,10 +2508,64 @@ fn clean_dossier_actor_label(raw: &str) -> String {
             s = head.trim();
         }
     }
-    for suffix in ["档案", "人设", "侧写", "意识卡", "意识"] {
-        if let Some(head) = s.strip_suffix(suffix) {
-            let h = head.trim_end_matches(['·', '•', ' ', '-', '_']).trim();
-            if h.chars().count() >= 2 {
+
+    // Strip descriptive metadata tails commonly appended in lorebook titles, e.g.:
+    // "结月缘核心人设与静态表里喜好" -> "结月缘", "林晚_基础设定" -> "林晚"
+    const DESCRIPTOR_MARKERS: &[&str] = &[
+        "核心人设",
+        "基础人设",
+        "人物设定",
+        "角色设定",
+        "基础设定",
+        "背景设定",
+        "静态表里",
+        "表里喜好",
+        "静态设定",
+        "动态设定",
+        "人物档案",
+        "角色档案",
+        "个人档案",
+        "人物简介",
+        "角色简介",
+        "基本资料",
+        "基础资料",
+        "个人资料",
+        "人设与",
+        "设定与",
+        "外貌与",
+        "性格与",
+        "关系与",
+        "档案",
+        "人设",
+        "侧写",
+        "意识卡",
+        "意识",
+        "设定",
+        "资料",
+        "简介",
+        "喜好",
+    ];
+    for marker in DESCRIPTOR_MARKERS {
+        if let Some(idx) = s.find(marker) {
+            let head = s[..idx]
+                .trim_end_matches(['·', '•', ' ', '-', '_', '—', '|', '/', '的', '之', '与', '及'])
+                .trim();
+            if head.chars().count() >= 2 {
+                s = head;
+            }
+        }
+    }
+
+    // If delimiter-separated segments remain and tail looks like descriptor/meta, keep the head name.
+    for sep in ['_', '—', '|', '/', '·', ' '] {
+        if let Some((head, tail)) = s.split_once(sep) {
+            let h = head.trim();
+            let t = tail.trim();
+            if h.chars().count() >= 2
+                && h.chars().count() <= 10
+                && !t.is_empty()
+                && DESCRIPTOR_MARKERS.iter().any(|m| t.contains(m))
+            {
                 s = h;
                 break;
             }
@@ -2521,9 +2592,111 @@ fn is_generic_dossier_title(raw: &str) -> bool {
         "主体性与动机审计",
         "人设档案",
         "意识档案",
+        "核心人设",
+        "角色设定",
+        "人物设定",
+        "世界观",
+        "世界设定",
+        "状态栏",
+        "系统规则",
         "persona dossier",
     ];
-    GENERIC_TITLES.iter().any(|g| t == *g)
+    if GENERIC_TITLES.iter().any(|g| t == *g) {
+        return true;
+    }
+    // Reject obvious metadata/descriptor phrases that survived cleaning.
+    let char_count = raw.trim().chars().count();
+    if char_count > 16 {
+        return true;
+    }
+    const META_SUBSTRINGS: &[&str] = &[
+        "核心人设",
+        "静态表里",
+        "系统规则",
+        "世界观",
+        "状态栏",
+        "输出格式",
+        "触发条件",
+        "剧情规则",
+    ];
+    META_SUBSTRINGS.iter().any(|m| raw.contains(m))
+}
+
+fn extract_structured_name_from_lore_body(body: &str, player_names: &[&str]) -> Option<String> {
+    const NAME_KEYS: &[&str] = &[
+        "姓名",
+        "本名",
+        "全名",
+        "名字",
+        "角色名",
+        "名称",
+        "真名",
+        "Name",
+        "name",
+    ];
+    for line in body.lines().take(24) {
+        let trimmed = line
+            .trim()
+            .trim_start_matches(['-', '*', '•', '·', '>', '#', ' '])
+            .trim();
+        for key in NAME_KEYS {
+            let Some(rest) = trimmed.strip_prefix(key) else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            let Some(val_raw) = rest
+                .strip_prefix('：')
+                .or_else(|| rest.strip_prefix(':'))
+            else {
+                continue;
+            };
+            let first_part = val_raw
+                .trim()
+                .split(['（', '(', '/', '／', '|', '｜', '，', ',', '、', '；', ';', '\t'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['"', '\'', '「', '」', '『', '』', '【', '】', '*']);
+            let cleaned = clean_dossier_actor_label(first_part);
+            let len = cleaned.chars().count();
+            if (1..=12).contains(&len)
+                && !is_generic_dossier_title(&cleaned)
+                && !is_player_name_for_mind(&cleaned, player_names)
+            {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn extract_actor_name_from_lore_entry(
+    entry: &LorebookEntry,
+    cleaned_body: &str,
+    player_names: &[&str],
+) -> String {
+    // 1. Structured name field inside body (highest accuracy for `constant: true` bio entries).
+    if let Some(body_name) = extract_structured_name_from_lore_body(cleaned_body, player_names) {
+        return body_name;
+    }
+    // 2. Shortest clean non-player token in `entry.keys`.
+    let mut key_candidates: Vec<String> = entry
+        .keys
+        .iter()
+        .map(|k| clean_dossier_actor_label(k))
+        .filter(|c| {
+            let len = c.chars().count();
+            (2..=12).contains(&len)
+                && !is_generic_dossier_title(c)
+                && !is_player_name_for_mind(c, player_names)
+        })
+        .collect();
+    key_candidates.sort_by_key(|c| c.chars().count());
+    if let Some(best_key) = key_candidates.into_iter().next() {
+        return best_key;
+    }
+    // 3. Sanitized `entry.name`.
+    clean_dossier_actor_label(&entry.name)
 }
 
 fn actor_matches_visibility_scope(actor_raw: &str, scope: &TheaterSceneVisibilityScope) -> bool {
@@ -3684,9 +3857,18 @@ fn seed_living_mind_actors_and_evidence(
             return;
         }
         let key = normalize_ontology_npc_key(canonical);
-        if key.is_empty() || !seen_actor_keys.insert(key.clone()) {
+        if key.is_empty() || seen_actor_keys.contains(&key) {
             return;
         }
+        // Prevent polluted descriptor duplicates when a clean canonical actor already exists
+        // as a substring (e.g. "结月缘表里" when "结月缘" is already registered).
+        let overlaps_existing = seen_actor_keys.iter().any(|ek| {
+            ek.chars().count() >= 2 && (key.contains(ek.as_str()) || ek.contains(key.as_str()))
+        });
+        if overlaps_existing {
+            return;
+        }
+        seen_actor_keys.insert(key.clone());
         seeded_actors.push(TheaterMindActorRef {
             actor_id: format!("actor_{key}"),
             author_entity_id,
@@ -3739,16 +3921,11 @@ fn seed_living_mind_actors_and_evidence(
         if !matched {
             continue;
         }
-        let candidate_label = entry
-            .keys
-            .iter()
-            .find(|k| {
-                let c = clean_dossier_actor_label(k);
-                c.chars().count() >= 2 && !is_player_name_for_mind(&c, player_names)
-            })
-            .cloned()
-            .unwrap_or_else(|| entry.name.clone());
-        lore_actor_names.push((candidate_label, entry.id.clone()));
+        let candidate_label =
+            extract_actor_name_from_lore_entry(entry, &cleaned_body, player_names);
+        if !candidate_label.trim().is_empty() && !is_generic_dossier_title(&candidate_label) {
+            lore_actor_names.push((candidate_label, entry.id.clone()));
+        }
     }
     let card_name_key = normalize_ontology_npc_key(&card.name);
     let any_actor_matches_card = !card_name_key.is_empty()
@@ -3971,27 +4148,66 @@ fn build_living_mind_four_analyzer_messages(
         if !view.actor.aliases.is_empty() {
             block.push_str(&format!(" | 别名={}", view.actor.aliases.join("/")));
         }
-        let active_claims: Vec<String> = view
-            .claims
-            .iter()
-            .filter(|c| c.active)
-            .take(8)
-            .map(|c| {
-                let lock_tag = if c.manual_lock { "[LOCKED]" } else { "" };
-                let tension_tag = if c.unresolved_counterexamples.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (反例:{})", c.unresolved_counterexamples.len())
-                };
-                format!(
-                    "  * claim[{}]({:?}/{:?}{}): {}{}",
-                    c.id, c.axis, c.stability, lock_tag, c.text, tension_tag
-                )
-            })
-            .collect();
-        if !active_claims.is_empty() {
-            block.push('\n');
-            block.push_str(&active_claims.join("\n"));
+        if view.ideology.has_any_content() {
+            if !view.ideology.causal_loop.trim().is_empty() {
+                block.push_str(&format!(
+                    "\n  * 跨论域动力学: {}",
+                    view.ideology.causal_loop.trim()
+                ));
+            }
+            for (axis_key, opt_dom) in [
+                ("fieldology", view.ideology.fieldology.as_ref()),
+                ("ontology", view.ideology.ontology.as_ref()),
+                ("epistemology", view.ideology.epistemology.as_ref()),
+                ("teleology", view.ideology.teleology.as_ref()),
+            ] {
+                if let Some(d) = opt_dom {
+                    let lock_tag = if d.manual_lock { "[LOCKED]" } else { "" };
+                    block.push_str(&format!(
+                        "\n  * domain[{}]({}{}): 底盘={} | 边界/支点/防线={} | 裂缝/盲区/张力={}",
+                        axis_key,
+                        d.tension.format_vector_zh(),
+                        lock_tag,
+                        d.foundation,
+                        d.anchor_or_boundary,
+                        d.fissure_or_tension
+                    ));
+                }
+            }
+            if let Some(ref eros) = view.ideology.eros {
+                let lock_tag = if eros.manual_lock { "[LOCKED]" } else { "" };
+                block.push_str(&format!(
+                    "\n  * domain[eros]({}{}): 爱性切分={} | 渴望vs享乐={} | 底线与开关={}",
+                    eros.tension.format_vector_zh(),
+                    lock_tag,
+                    eros.love_vs_lust_split,
+                    eros.desire_vs_jouissance,
+                    eros.intimacy_taboo_and_trigger
+                ));
+            }
+        } else {
+            let active_claims: Vec<String> = view
+                .claims
+                .iter()
+                .filter(|c| c.active)
+                .take(8)
+                .map(|c| {
+                    let lock_tag = if c.manual_lock { "[LOCKED]" } else { "" };
+                    let tension_tag = if c.unresolved_counterexamples.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (反例:{})", c.unresolved_counterexamples.len())
+                    };
+                    format!(
+                        "  * claim[{}]({:?}/{:?}{}): {}{}",
+                        c.id, c.axis, c.stability, lock_tag, c.text, tension_tag
+                    )
+                })
+                .collect();
+            if !active_claims.is_empty() {
+                block.push('\n');
+                block.push_str(&active_claims.join("\n"));
+            }
         }
         let active_beliefs: Vec<String> = view
             .beliefs
@@ -4029,7 +4245,7 @@ fn build_living_mind_four_analyzer_messages(
     }
     if !actor_lines.is_empty() {
         user_sections.push(format!(
-            "### 已注册目标角色与当前四元意识状态（严禁修改已标记 [LOCKED] 的主张）\n{}",
+            "### 已注册目标角色与当前四元意识状态（严禁修改已标记 [LOCKED] 的论域）\n{}",
             actor_lines.join("\n")
         ));
     }
@@ -9626,5 +9842,39 @@ mod proxy_guard_tests {
                 && with_chron_ctx.contains("第1~10幕 · 第 1–10 幕小结"),
             "chronicle context must preserve chronological entry alongside precedence note: {with_chron_ctx}"
         );
+    }
+
+    #[test]
+    fn clean_dossier_actor_label_and_lore_extraction_strip_descriptor_pollution() {
+        assert_eq!(
+            super::clean_dossier_actor_label("角色_结月缘核心人设与静态表里喜好"),
+            "结月缘"
+        );
+        assert_eq!(super::clean_dossier_actor_label("NPC_马库斯_基础设定"), "马库斯");
+        assert_eq!(super::clean_dossier_actor_label("人物_梨纱档案"), "梨纱");
+        assert!(super::is_generic_dossier_title("系统规则与状态栏输出格式"));
+
+        let lore_entry: crate::domain::stage::LorebookEntry = serde_json::from_value(
+            serde_json::json!({
+                "id": "lore_yuanyuan",
+                "name": "角色_结月缘核心人设与静态表里喜好",
+                "keys": [],
+                "content": "姓名：结月缘（歌姬）\n外貌与爱好：紫发，喜欢草莓大福。",
+                "enabled": true,
+                "constant": true
+            }),
+        )
+        .unwrap();
+        let extracted =
+            super::extract_actor_name_from_lore_entry(&lore_entry, &lore_entry.content, &["龙傲天"]);
+        assert_eq!(extracted, "结月缘");
+
+        // Even without a structured body field, name cleaning still extracts "结月缘".
+        let extracted_fallback = super::extract_actor_name_from_lore_entry(
+            &lore_entry,
+            "外表温婉内敛，私下极度依赖丈夫。",
+            &["龙傲天"],
+        );
+        assert_eq!(extracted_fallback, "结月缘");
     }
 }

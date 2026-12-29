@@ -51,14 +51,16 @@ pub use episodic_memory::{
 pub use living_mind::{
     apply_director_review_action, build_mind_history_page, build_mind_journal_summary,
     merge_mind_journals, parse_living_mind_analyzer_json, project_living_mind_prompt_cues,
-    replay_mind_journal_for_path, validate_and_apply_analyzer_delta, TheaterMindActorRef,
+    replay_mind_journal_for_path, validate_and_apply_analyzer_delta, TheaterIdeologyDomainState,
+    TheaterIdeologyMotion, TheaterIdeologyPole, TheaterIdeologyTension, TheaterMindActorRef,
     TheaterMindActorSummaryItem, TheaterMindActorView, TheaterMindAgenda, TheaterMindAgendaStatus,
     TheaterMindAwarenessKind, TheaterMindAxis, TheaterMindBelief, TheaterMindClaim,
-    TheaterMindConflictRecord, TheaterMindDelta, TheaterMindDeltaOp, TheaterMindEvent,
-    TheaterMindEventStatus, TheaterMindEvidenceRef, TheaterMindHistoryPage,
-    TheaterMindInterpretation, TheaterMindJournal, TheaterMindJournalSummary,
-    TheaterMindReviewAction, TheaterMindReviewResult, TheaterMindStabilityKind,
-    DEFAULT_LIVING_MIND_CUE_MAX_CHARS, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+    TheaterMindConflictRecord, TheaterMindDelta, TheaterMindDeltaOp, TheaterMindErosAxis,
+    TheaterMindEvent, TheaterMindEventStatus, TheaterMindEvidenceRef, TheaterMindHistoryPage,
+    TheaterMindIdeologyShift, TheaterMindIdeologyState, TheaterMindInterpretation,
+    TheaterMindJournal, TheaterMindJournalSummary, TheaterMindReviewAction,
+    TheaterMindReviewResult, TheaterMindStabilityKind, DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+    THEATER_MIND_JOURNAL_SCHEMA_VERSION,
 };
 pub use lorebook::{
     match_lorebook_entries, match_lorebook_entries_with_options, match_lorebook_entries_with_turns,

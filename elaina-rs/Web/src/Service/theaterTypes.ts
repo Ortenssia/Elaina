@@ -908,7 +908,20 @@ export interface TheaterBranchPersonaState {
   lastError?: string | null;
 }
 
-export type TheaterMindAxis = "field" | "ontology" | "epistemology" | "teleology";
+export type TheaterMindAxis =
+  | "fieldology"
+  | "field"
+  | "ontology"
+  | "epistemology"
+  | "teleology";
+export type TheaterIdeologyPole = "order" | "conflict" | "center" | "void";
+export type TheaterIdeologyMotion = "anchored" | "oscillating" | "sliding" | "rupturing";
+export type TheaterIdeologyTargetDomain =
+  | "fieldology"
+  | "ontology"
+  | "epistemology"
+  | "teleology"
+  | "eros";
 export type TheaterMindStabilityKind =
   | "tentative"
   | "habitual"
@@ -935,7 +948,65 @@ export type TheaterMindReviewAction =
   | "lock_claim"
   | "unlock_claim"
   | "edit_claim"
-  | "resolve_conflict";
+  | "resolve_conflict"
+  | "lock_ideology_domain"
+  | "unlock_ideology_domain"
+  | "edit_ideology_domain"
+  | "revert_ideology_shift";
+
+export interface TheaterIdeologyTension {
+  primary: TheaterIdeologyPole;
+  pulling?: TheaterIdeologyPole;
+  motion: TheaterIdeologyMotion;
+}
+
+export interface TheaterIdeologyDomainState {
+  axis: TheaterMindAxis;
+  tension: TheaterIdeologyTension;
+  foundation: string;
+  anchorOrBoundary: string;
+  fissureOrTension: string;
+  evidenceIds: string[];
+  manualLock: boolean;
+  lockedBy?: string;
+  revision: number;
+  updatedAtNodeId?: string;
+}
+
+export interface TheaterMindErosAxis {
+  tension: TheaterIdeologyTension;
+  loveVsLustSplit: string;
+  desireVsJouissance: string;
+  intimacyTabooAndTrigger: string;
+  evidenceIds: string[];
+  manualLock: boolean;
+  lockedBy?: string;
+  revision: number;
+  updatedAtNodeId?: string;
+}
+
+export interface TheaterMindIdeologyShift {
+  id: string;
+  targetDomain: string;
+  nodeId: string;
+  revision: number;
+  fromTension: TheaterIdeologyTension;
+  toTension: TheaterIdeologyTension;
+  failingPremise: string;
+  summary: string;
+  evidenceIds: string[];
+  reverted: boolean;
+}
+
+export interface TheaterMindIdeologyState {
+  causalLoop: string;
+  fieldology?: TheaterIdeologyDomainState;
+  ontology?: TheaterIdeologyDomainState;
+  epistemology?: TheaterIdeologyDomainState;
+  teleology?: TheaterIdeologyDomainState;
+  eros?: TheaterMindErosAxis;
+  shifts: TheaterMindIdeologyShift[];
+}
 
 export interface TheaterMindActorRef {
   actorId: string;
@@ -1068,6 +1139,9 @@ export interface TheaterMindActorSummaryItem {
   hasConflict: boolean;
   revision: number;
   lastUpdatedNodeId?: string;
+  ideologyDomainCount?: number;
+  hasErosAxis?: boolean;
+  ideologyShiftCount?: number;
 }
 
 export interface TheaterMindJournalSummary {
@@ -1083,6 +1157,7 @@ export interface TheaterMindJournalSummary {
 export interface TheaterMindActorView {
   actor: TheaterMindActorRef;
   revision: number;
+  ideology?: TheaterMindIdeologyState;
   claims: TheaterMindClaim[];
   beliefs: TheaterMindBelief[];
   interpretations: TheaterMindInterpretation[];

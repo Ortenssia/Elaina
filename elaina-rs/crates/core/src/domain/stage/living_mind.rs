@@ -33,6 +33,7 @@ fn now_unix_secs() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TheaterMindAxis {
+    #[serde(rename = "fieldology", alias = "field")]
     Field,
     Ontology,
     Epistemology,
@@ -40,12 +41,269 @@ pub enum TheaterMindAxis {
 }
 
 impl TheaterMindAxis {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Field => "fieldology",
+            Self::Ontology => "ontology",
+            Self::Epistemology => "epistemology",
+            Self::Teleology => "teleology",
+        }
+    }
+
     pub fn cue_label_zh(self) -> &'static str {
         match self {
             Self::Field => "眼里的世界",
             Self::Ontology => "不可替代",
             Self::Epistemology => "知情与判断",
             Self::Teleology => "追求与底线",
+        }
+    }
+}
+
+/// Structural ideological attractors (used for dynamic tension & sliding, NEVER as static boxes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterIdeologyPole {
+    #[default]
+    Order,
+    Conflict,
+    Center,
+    Void,
+}
+
+impl TheaterIdeologyPole {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Order => "秩序",
+            Self::Conflict => "冲突",
+            Self::Center => "中心",
+            Self::Void => "虚无",
+        }
+    }
+}
+
+/// Dynamic motion state of an actor's ideological tension vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterIdeologyMotion {
+    #[default]
+    Anchored,
+    Oscillating,
+    Sliding,
+    Rupturing,
+}
+
+impl TheaterIdeologyMotion {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Anchored => "固守",
+            Self::Oscillating => "震荡",
+            Self::Sliding => "滑移",
+            Self::Rupturing => "临界",
+        }
+    }
+}
+
+/// Dynamic ideological tension vector: primary pole currently holding ground vs optional
+/// counter-pole pulling the subject, plus motion state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterIdeologyTension {
+    #[serde(default)]
+    pub primary: TheaterIdeologyPole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulling: Option<TheaterIdeologyPole>,
+    #[serde(default)]
+    pub motion: TheaterIdeologyMotion,
+}
+
+impl TheaterIdeologyTension {
+    pub fn normalized(mut self) -> Self {
+        if self.pulling == Some(self.primary) {
+            self.pulling = None;
+        }
+        if self.pulling.is_none() && self.motion != TheaterIdeologyMotion::Anchored {
+            // Keep motion only if rupturing/oscillating has a real counter-pole; otherwise allow rupturing/anchored cleanly.
+            if self.motion == TheaterIdeologyMotion::Sliding {
+                self.motion = TheaterIdeologyMotion::Anchored;
+            }
+        }
+        self
+    }
+
+    pub fn format_vector_zh(self) -> String {
+        let t = self.normalized();
+        match t.pulling {
+            Some(pull) => {
+                let arrow = match t.motion {
+                    TheaterIdeologyMotion::Oscillating => "⇄",
+                    TheaterIdeologyMotion::Sliding | TheaterIdeologyMotion::Rupturing => "→",
+                    TheaterIdeologyMotion::Anchored => "↔",
+                };
+                format!(
+                    "{} {} {} · {}",
+                    t.primary.label_zh(),
+                    arrow,
+                    pull.label_zh(),
+                    t.motion.label_zh()
+                )
+            }
+            None => format!("{} · {}", t.primary.label_zh(), t.motion.label_zh()),
+        }
+    }
+}
+
+/// Single active state for one of the four ideological domains (Field / Ontology / Epistemology / Teleology).
+/// Updated via supersession (never append-only claim pile-up).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterIdeologyDomainState {
+    pub axis: TheaterMindAxis,
+    #[serde(default)]
+    pub tension: TheaterIdeologyTension,
+    #[serde(default)]
+    pub foundation: String,
+    #[serde(default)]
+    pub anchor_or_boundary: String,
+    #[serde(default)]
+    pub fissure_or_tension: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub manual_lock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_by: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_node_id: Option<String>,
+}
+
+/// Dedicated Love & Sex (爱欲与亲密) ideological structure for cards/actors with romantic,
+/// possessive, taboo, or erotic entanglement. Strictly models psychological/ideological structure
+/// (love-vs-lust split, desire-vs-jouissance loop, intimacy taboo & trigger) — NEVER physical stats.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindErosAxis {
+    #[serde(default)]
+    pub tension: TheaterIdeologyTension,
+    #[serde(default)]
+    pub love_vs_lust_split: String,
+    #[serde(default)]
+    pub desire_vs_jouissance: String,
+    #[serde(default)]
+    pub intimacy_taboo_and_trigger: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub manual_lock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_by: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_node_id: Option<String>,
+}
+
+/// Grounded sliding trajectory record whenever a domain's ideological tension shifts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindIdeologyShift {
+    pub id: String,
+    pub target_domain: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub from_tension: TheaterIdeologyTension,
+    #[serde(default)]
+    pub to_tension: TheaterIdeologyTension,
+    #[serde(default)]
+    pub failing_premise: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub reverted: bool,
+}
+
+/// Unified dynamic ideological state for one NPC on the active branch path.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindIdeologyState {
+    #[serde(default)]
+    pub causal_loop: String,
+    #[serde(default, alias = "field", skip_serializing_if = "Option::is_none")]
+    pub fieldology: Option<TheaterIdeologyDomainState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ontology: Option<TheaterIdeologyDomainState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epistemology: Option<TheaterIdeologyDomainState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teleology: Option<TheaterIdeologyDomainState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eros: Option<TheaterMindErosAxis>,
+    #[serde(default)]
+    pub shifts: Vec<TheaterMindIdeologyShift>,
+}
+
+impl TheaterMindIdeologyState {
+    pub fn has_any_content(&self) -> bool {
+        !self.causal_loop.trim().is_empty()
+            || self.fieldology.is_some()
+            || self.ontology.is_some()
+            || self.epistemology.is_some()
+            || self.teleology.is_some()
+            || self.eros.is_some()
+    }
+
+    pub fn active_domain_count(&self) -> usize {
+        [
+            self.fieldology.is_some(),
+            self.ontology.is_some(),
+            self.epistemology.is_some(),
+            self.teleology.is_some(),
+        ]
+        .into_iter()
+        .filter(|b| *b)
+        .count()
+    }
+
+    pub fn locked_domain_count(&self) -> usize {
+        let mut count = 0usize;
+        for d in [
+            &self.fieldology,
+            &self.ontology,
+            &self.epistemology,
+            &self.teleology,
+        ] {
+            if d.as_ref().is_some_and(|x| x.manual_lock) {
+                count += 1;
+            }
+        }
+        if self.eros.as_ref().is_some_and(|e| e.manual_lock) {
+            count += 1;
+        }
+        count
+    }
+
+    pub fn domain_ref(&self, axis: TheaterMindAxis) -> Option<&TheaterIdeologyDomainState> {
+        match axis {
+            TheaterMindAxis::Field => self.fieldology.as_ref(),
+            TheaterMindAxis::Ontology => self.ontology.as_ref(),
+            TheaterMindAxis::Epistemology => self.epistemology.as_ref(),
+            TheaterMindAxis::Teleology => self.teleology.as_ref(),
+        }
+    }
+
+    pub fn domain_mut(&mut self, axis: TheaterMindAxis) -> &mut Option<TheaterIdeologyDomainState> {
+        match axis {
+            TheaterMindAxis::Field => &mut self.fieldology,
+            TheaterMindAxis::Ontology => &mut self.ontology,
+            TheaterMindAxis::Epistemology => &mut self.epistemology,
+            TheaterMindAxis::Teleology => &mut self.teleology,
         }
     }
 }
@@ -102,6 +360,10 @@ pub enum TheaterMindReviewAction {
     UnlockClaim,
     EditClaim,
     ResolveConflict,
+    LockIdeologyDomain,
+    UnlockIdeologyDomain,
+    EditIdeologyDomain,
+    RevertIdeologyShift,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -424,6 +686,92 @@ pub enum TheaterMindDeltaOp {
         disclosed_to: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
+    UpdateIdeologyDomain {
+        axis: TheaterMindAxis,
+        #[serde(default)]
+        tension: TheaterIdeologyTension,
+        #[serde(
+            default,
+            alias = "worldHorizon",
+            alias = "realVsFacade",
+            alias = "truthAndLens",
+            alias = "ultimateTelos"
+        )]
+        foundation: String,
+        #[serde(
+            default,
+            alias = "boundaryAndTaboo",
+            alias = "selfAnchor",
+            alias = "disavowalDefense",
+            alias = "sacrificeAndRedline"
+        )]
+        anchor_or_boundary: String,
+        #[serde(
+            default,
+            alias = "fieldFissure",
+            alias = "ontologicalFissure",
+            alias = "blindSpot",
+            alias = "avowedVsDrive"
+        )]
+        fissure_or_tension: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        causal_loop: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failing_premise: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shift_summary: Option<String>,
+        #[serde(default)]
+        evidence_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateErosAxis {
+        #[serde(default)]
+        tension: TheaterIdeologyTension,
+        #[serde(default)]
+        love_vs_lust_split: String,
+        #[serde(default)]
+        desire_vs_jouissance: String,
+        #[serde(default)]
+        intimacy_taboo_and_trigger: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failing_premise: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shift_summary: Option<String>,
+        #[serde(default)]
+        evidence_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorSetIdeologyLock {
+        target_domain: String,
+        locked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked_by: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorEditIdeologyDomain {
+        target_domain: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tension: Option<TheaterIdeologyTension>,
+        #[serde(default)]
+        field1: String,
+        #[serde(default)]
+        field2: String,
+        #[serde(default)]
+        field3: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        causal_loop: Option<String>,
+        #[serde(default = "default_true")]
+        lock: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked_by: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorRevertIdeologyShift {
+        shift_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     NoOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
@@ -521,6 +869,12 @@ pub struct TheaterMindActorSummaryItem {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_updated_node_id: Option<String>,
+    #[serde(default)]
+    pub ideology_domain_count: usize,
+    #[serde(default)]
+    pub has_eros_axis: bool,
+    #[serde(default)]
+    pub ideology_shift_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -542,6 +896,8 @@ pub struct TheaterMindJournalSummary {
 pub struct TheaterMindActorView {
     pub actor: TheaterMindActorRef,
     pub revision: u64,
+    #[serde(default)]
+    pub ideology: TheaterMindIdeologyState,
     #[serde(default)]
     pub claims: Vec<TheaterMindClaim>,
     #[serde(default)]
@@ -756,11 +1112,18 @@ pub fn replay_mind_journal_for_path(
         }
 
         let mut actor_revision: u64 = 0;
+        let mut ideology = TheaterMindIdeologyState::default();
         let mut claims: Vec<TheaterMindClaim> = Vec::new();
         let mut beliefs: Vec<TheaterMindBelief> = Vec::new();
         let mut interpretations: Vec<TheaterMindInterpretation> = Vec::new();
         let mut events: Vec<TheaterMindEvent> = Vec::new();
         let mut agendas: Vec<TheaterMindAgenda> = Vec::new();
+
+        enum PriorIdeologySnapshot {
+            Domain(TheaterMindAxis, TheaterIdeologyDomainState),
+            Eros(TheaterMindErosAxis),
+        }
+        let mut shift_snapshots: HashMap<String, PriorIdeologySnapshot> = HashMap::new();
 
         let mut claim_had_evidence: HashMap<String, bool> = HashMap::new();
         let mut interp_had_support: HashMap<String, bool> = HashMap::new();
@@ -1292,6 +1655,323 @@ pub fn replay_mind_journal_for_path(
                             merge_unique_strings(&mut existing.disclosed_to, disclosed_to);
                         }
                     }
+                    TheaterMindDeltaOp::UpdateIdeologyDomain {
+                        axis,
+                        tension,
+                        foundation,
+                        anchor_or_boundary,
+                        fissure_or_tension,
+                        causal_loop,
+                        failing_premise,
+                        shift_summary,
+                        evidence_ids,
+                    } => {
+                        let norm_tension = tension.normalized();
+                        if let Some(loop_text) = causal_loop
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            ideology.causal_loop = loop_text.to_string();
+                        }
+                        let prev_snapshot = ideology.domain_ref(*axis).cloned();
+                        if let Some(ref existing) = prev_snapshot {
+                            if existing.manual_lock && !is_director {
+                                continue;
+                            }
+                            let tension_changed = existing.tension != norm_tension;
+                            let has_explicit_shift = failing_premise
+                                .as_deref()
+                                .map(str::trim)
+                                .is_some_and(|s| !s.is_empty())
+                                || shift_summary
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_some_and(|s| !s.is_empty());
+                            if tension_changed || has_explicit_shift {
+                                let shift_id = format!("shift:{}:{}", delta.id, axis.as_key());
+                                shift_snapshots.insert(
+                                    shift_id.clone(),
+                                    PriorIdeologySnapshot::Domain(*axis, existing.clone()),
+                                );
+                                let summary_text = shift_summary
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .unwrap_or_else(|| {
+                                        format!(
+                                            "{} → {}",
+                                            existing.tension.format_vector_zh(),
+                                            norm_tension.format_vector_zh()
+                                        )
+                                    });
+                                ideology.shifts.push(TheaterMindIdeologyShift {
+                                    id: shift_id,
+                                    target_domain: axis.as_key().to_string(),
+                                    node_id: delta.node_id.clone(),
+                                    revision: delta.revision,
+                                    from_tension: existing.tension,
+                                    to_tension: norm_tension,
+                                    failing_premise: failing_premise
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    summary: summary_text,
+                                    evidence_ids: evidence_ids.clone(),
+                                    reverted: false,
+                                });
+                            }
+                        }
+                        let preserved_lock = prev_snapshot.as_ref().is_some_and(|e| e.manual_lock);
+                        let preserved_locked_by =
+                            prev_snapshot.as_ref().and_then(|e| e.locked_by.clone());
+                        *ideology.domain_mut(*axis) = Some(TheaterIdeologyDomainState {
+                            axis: *axis,
+                            tension: norm_tension,
+                            foundation: foundation.trim().to_string(),
+                            anchor_or_boundary: anchor_or_boundary.trim().to_string(),
+                            fissure_or_tension: fissure_or_tension.trim().to_string(),
+                            evidence_ids: evidence_ids.clone(),
+                            manual_lock: preserved_lock,
+                            locked_by: preserved_locked_by,
+                            revision: delta.revision,
+                            updated_at_node_id: Some(delta.node_id.clone()),
+                        });
+                    }
+                    TheaterMindDeltaOp::UpdateErosAxis {
+                        tension,
+                        love_vs_lust_split,
+                        desire_vs_jouissance,
+                        intimacy_taboo_and_trigger,
+                        failing_premise,
+                        shift_summary,
+                        evidence_ids,
+                    } => {
+                        let norm_tension = tension.normalized();
+                        if let Some(existing) = ideology.eros.as_ref() {
+                            if existing.manual_lock && !is_director {
+                                continue;
+                            }
+                            let tension_changed = existing.tension != norm_tension;
+                            let has_explicit_shift = failing_premise
+                                .as_deref()
+                                .map(str::trim)
+                                .is_some_and(|s| !s.is_empty())
+                                || shift_summary
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_some_and(|s| !s.is_empty());
+                            if tension_changed || has_explicit_shift {
+                                let shift_id = format!("shift:{}:eros", delta.id);
+                                shift_snapshots.insert(
+                                    shift_id.clone(),
+                                    PriorIdeologySnapshot::Eros(existing.clone()),
+                                );
+                                let summary_text = shift_summary
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .unwrap_or_else(|| {
+                                        format!(
+                                            "{} → {}",
+                                            existing.tension.format_vector_zh(),
+                                            norm_tension.format_vector_zh()
+                                        )
+                                    });
+                                ideology.shifts.push(TheaterMindIdeologyShift {
+                                    id: shift_id,
+                                    target_domain: "eros".to_string(),
+                                    node_id: delta.node_id.clone(),
+                                    revision: delta.revision,
+                                    from_tension: existing.tension,
+                                    to_tension: norm_tension,
+                                    failing_premise: failing_premise
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    summary: summary_text,
+                                    evidence_ids: evidence_ids.clone(),
+                                    reverted: false,
+                                });
+                            }
+                        }
+                        let preserved_lock =
+                            ideology.eros.as_ref().is_some_and(|e| e.manual_lock);
+                        let preserved_locked_by =
+                            ideology.eros.as_ref().and_then(|e| e.locked_by.clone());
+                        ideology.eros = Some(TheaterMindErosAxis {
+                            tension: norm_tension,
+                            love_vs_lust_split: love_vs_lust_split.trim().to_string(),
+                            desire_vs_jouissance: desire_vs_jouissance.trim().to_string(),
+                            intimacy_taboo_and_trigger: intimacy_taboo_and_trigger
+                                .trim()
+                                .to_string(),
+                            evidence_ids: evidence_ids.clone(),
+                            manual_lock: preserved_lock,
+                            locked_by: preserved_locked_by,
+                            revision: delta.revision,
+                            updated_at_node_id: Some(delta.node_id.clone()),
+                        });
+                    }
+                    TheaterMindDeltaOp::DirectorSetIdeologyLock {
+                        target_domain,
+                        locked,
+                        locked_by,
+                    } => {
+                        if !is_director {
+                            continue;
+                        }
+                        let locker = if *locked {
+                            locked_by.clone().or_else(|| Some("director".into()))
+                        } else {
+                            None
+                        };
+                        match target_domain.trim().to_ascii_lowercase().as_str() {
+                            "fieldology" | "field" => {
+                                if let Some(d) = ideology.fieldology.as_mut() {
+                                    d.manual_lock = *locked;
+                                    d.locked_by = locker;
+                                    d.revision = delta.revision;
+                                }
+                            }
+                            "ontology" => {
+                                if let Some(d) = ideology.ontology.as_mut() {
+                                    d.manual_lock = *locked;
+                                    d.locked_by = locker;
+                                    d.revision = delta.revision;
+                                }
+                            }
+                            "epistemology" => {
+                                if let Some(d) = ideology.epistemology.as_mut() {
+                                    d.manual_lock = *locked;
+                                    d.locked_by = locker;
+                                    d.revision = delta.revision;
+                                }
+                            }
+                            "teleology" => {
+                                if let Some(d) = ideology.teleology.as_mut() {
+                                    d.manual_lock = *locked;
+                                    d.locked_by = locker;
+                                    d.revision = delta.revision;
+                                }
+                            }
+                            "eros" => {
+                                if let Some(e) = ideology.eros.as_mut() {
+                                    e.manual_lock = *locked;
+                                    e.locked_by = locker;
+                                    e.revision = delta.revision;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    TheaterMindDeltaOp::DirectorEditIdeologyDomain {
+                        target_domain,
+                        tension,
+                        field1,
+                        field2,
+                        field3,
+                        causal_loop,
+                        lock,
+                        locked_by,
+                    } => {
+                        if !is_director {
+                            continue;
+                        }
+                        if let Some(loop_text) = causal_loop
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            ideology.causal_loop = loop_text.to_string();
+                        }
+                        let locker = if *lock {
+                            locked_by.clone().or_else(|| Some("director".into()))
+                        } else {
+                            None
+                        };
+                        match target_domain.trim().to_ascii_lowercase().as_str() {
+                            "fieldology" | "field" | "ontology" | "epistemology" | "teleology" => {
+                                let axis = match target_domain.trim().to_ascii_lowercase().as_str() {
+                                    "fieldology" | "field" => TheaterMindAxis::Field,
+                                    "ontology" => TheaterMindAxis::Ontology,
+                                    "epistemology" => TheaterMindAxis::Epistemology,
+                                    _ => TheaterMindAxis::Teleology,
+                                };
+                                let slot = ideology.domain_mut(axis);
+                                let prev_tension = slot
+                                    .as_ref()
+                                    .map(|d| d.tension)
+                                    .unwrap_or_default();
+                                let prev_ev = slot
+                                    .as_ref()
+                                    .map(|d| d.evidence_ids.clone())
+                                    .unwrap_or_default();
+                                *slot = Some(TheaterIdeologyDomainState {
+                                    axis,
+                                    tension: tension.unwrap_or(prev_tension).normalized(),
+                                    foundation: field1.trim().to_string(),
+                                    anchor_or_boundary: field2.trim().to_string(),
+                                    fissure_or_tension: field3.trim().to_string(),
+                                    evidence_ids: prev_ev,
+                                    manual_lock: *lock,
+                                    locked_by: locker,
+                                    revision: delta.revision,
+                                    updated_at_node_id: Some(delta.node_id.clone()),
+                                });
+                            }
+                            "eros" => {
+                                let prev_tension = ideology
+                                    .eros
+                                    .as_ref()
+                                    .map(|e| e.tension)
+                                    .unwrap_or_default();
+                                let prev_ev = ideology
+                                    .eros
+                                    .as_ref()
+                                    .map(|e| e.evidence_ids.clone())
+                                    .unwrap_or_default();
+                                ideology.eros = Some(TheaterMindErosAxis {
+                                    tension: tension.unwrap_or(prev_tension).normalized(),
+                                    love_vs_lust_split: field1.trim().to_string(),
+                                    desire_vs_jouissance: field2.trim().to_string(),
+                                    intimacy_taboo_and_trigger: field3.trim().to_string(),
+                                    evidence_ids: prev_ev,
+                                    manual_lock: *lock,
+                                    locked_by: locker,
+                                    revision: delta.revision,
+                                    updated_at_node_id: Some(delta.node_id.clone()),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    TheaterMindDeltaOp::DirectorRevertIdeologyShift { shift_id, .. } => {
+                        if !is_director {
+                            continue;
+                        }
+                        if let Some(shift) =
+                            ideology.shifts.iter_mut().find(|s| s.id == *shift_id)
+                        {
+                            shift.reverted = true;
+                        }
+                        if let Some(prior) = shift_snapshots.remove(shift_id) {
+                            match prior {
+                                PriorIdeologySnapshot::Domain(axis, mut prev) => {
+                                    prev.revision = delta.revision;
+                                    *ideology.domain_mut(axis) = Some(prev);
+                                }
+                                PriorIdeologySnapshot::Eros(mut prev) => {
+                                    prev.revision = delta.revision;
+                                    ideology.eros = Some(prev);
+                                }
+                            }
+                        }
+                    }
                     TheaterMindDeltaOp::InvalidateEvidence { .. }
                     | TheaterMindDeltaOp::NoOp { .. } => {}
                 }
@@ -1355,9 +2035,31 @@ pub fn replay_mind_journal_for_path(
             Vec::new()
         };
 
+        for domain in [
+            &mut ideology.fieldology,
+            &mut ideology.ontology,
+            &mut ideology.epistemology,
+            &mut ideology.teleology,
+        ] {
+            if let Some(d) = domain.as_mut() {
+                d.evidence_ids
+                    .retain(|id| !invalidated_evidence.contains(id));
+            }
+        }
+        if let Some(e) = ideology.eros.as_mut() {
+            e.evidence_ids
+                .retain(|id| !invalidated_evidence.contains(id));
+        }
+        for shift in &mut ideology.shifts {
+            shift
+                .evidence_ids
+                .retain(|id| !invalidated_evidence.contains(id));
+        }
+
         out.push(TheaterMindActorView {
             actor: actor.clone(),
             revision: actor_revision,
+            ideology,
             claims,
             beliefs,
             interpretations,
@@ -1448,8 +2150,17 @@ pub fn build_mind_journal_summary(
             .claims
             .iter()
             .filter(|c| c.active && c.manual_lock)
-            .count();
+            .count()
+            + view.ideology.locked_domain_count();
         let has_conflict = !view.conflicts.is_empty();
+        let ideology_domain_count = view.ideology.active_domain_count();
+        let has_eros_axis = view.ideology.eros.is_some();
+        let ideology_shift_count = view
+            .ideology
+            .shifts
+            .iter()
+            .filter(|s| !s.reverted)
+            .count();
 
         actors.push(TheaterMindActorSummaryItem {
             actor_id: view.actor.actor_id,
@@ -1464,6 +2175,9 @@ pub fn build_mind_journal_summary(
             has_conflict,
             revision: view.revision,
             last_updated_node_id,
+            ideology_domain_count,
+            has_eros_axis,
+            ideology_shift_count,
         });
     }
 
@@ -1928,11 +2642,90 @@ pub fn validate_and_apply_analyzer_delta(
                 check_list_caps("retainedClaims", retained_claims, MAX_MIND_TEXT_CHARS)?;
                 validate_evidence_refs(reinterprets_evidence_ids)?;
             }
+            TheaterMindDeltaOp::UpdateIdeologyDomain {
+                foundation,
+                anchor_or_boundary,
+                fissure_or_tension,
+                causal_loop,
+                failing_premise,
+                shift_summary,
+                evidence_ids,
+                ..
+            } => {
+                if foundation.trim().is_empty()
+                    && anchor_or_boundary.trim().is_empty()
+                    && fissure_or_tension.trim().is_empty()
+                {
+                    return Err(
+                        "updateIdeologyDomain requires at least one non-empty domain slot".into(),
+                    );
+                }
+                check_text_len("ideology foundation", foundation, MAX_MIND_TEXT_CHARS)?;
+                check_text_len(
+                    "ideology anchorOrBoundary",
+                    anchor_or_boundary,
+                    MAX_MIND_TEXT_CHARS,
+                )?;
+                check_text_len(
+                    "ideology fissureOrTension",
+                    fissure_or_tension,
+                    MAX_MIND_TEXT_CHARS,
+                )?;
+                if let Some(cl) = causal_loop {
+                    check_text_len("causalLoop", cl, MAX_MIND_TEXT_CHARS)?;
+                }
+                if let Some(fp) = failing_premise {
+                    check_text_len("failingPremise", fp, MAX_MIND_TEXT_CHARS)?;
+                }
+                if let Some(ss) = shift_summary {
+                    check_text_len("shiftSummary", ss, MAX_MIND_TEXT_CHARS)?;
+                }
+                validate_evidence_refs(evidence_ids)?;
+            }
+            TheaterMindDeltaOp::UpdateErosAxis {
+                love_vs_lust_split,
+                desire_vs_jouissance,
+                intimacy_taboo_and_trigger,
+                failing_premise,
+                shift_summary,
+                evidence_ids,
+                ..
+            } => {
+                if love_vs_lust_split.trim().is_empty()
+                    && desire_vs_jouissance.trim().is_empty()
+                    && intimacy_taboo_and_trigger.trim().is_empty()
+                {
+                    return Err(
+                        "updateErosAxis requires at least one non-empty eros slot".into(),
+                    );
+                }
+                check_text_len("loveVsLustSplit", love_vs_lust_split, MAX_MIND_TEXT_CHARS)?;
+                check_text_len(
+                    "desireVsJouissance",
+                    desire_vs_jouissance,
+                    MAX_MIND_TEXT_CHARS,
+                )?;
+                check_text_len(
+                    "intimacyTabooAndTrigger",
+                    intimacy_taboo_and_trigger,
+                    MAX_MIND_TEXT_CHARS,
+                )?;
+                if let Some(fp) = failing_premise {
+                    check_text_len("failingPremise", fp, MAX_MIND_TEXT_CHARS)?;
+                }
+                if let Some(ss) = shift_summary {
+                    check_text_len("shiftSummary", ss, MAX_MIND_TEXT_CHARS)?;
+                }
+                validate_evidence_refs(evidence_ids)?;
+            }
             TheaterMindDeltaOp::ManualEditClaim { .. }
             | TheaterMindDeltaOp::DirectorConfirmEvent { .. }
             | TheaterMindDeltaOp::DirectorRejectEvent { .. }
             | TheaterMindDeltaOp::DirectorWithdrawEvent { .. }
             | TheaterMindDeltaOp::DirectorSetClaimLock { .. }
+            | TheaterMindDeltaOp::DirectorSetIdeologyLock { .. }
+            | TheaterMindDeltaOp::DirectorEditIdeologyDomain { .. }
+            | TheaterMindDeltaOp::DirectorRevertIdeologyShift { .. }
             | TheaterMindDeltaOp::SettleAgenda { .. } => {
                 if is_analyzer {
                     return Err("unauthorized privileged op for analyzer origin".into());
@@ -2167,6 +2960,127 @@ pub fn apply_director_review_action(
                 reason: Some(audit_reason),
             }
         }
+        TheaterMindReviewAction::LockIdeologyDomain
+        | TheaterMindReviewAction::UnlockIdeologyDomain => {
+            let key = target_id.trim().to_ascii_lowercase();
+            let norm_key = if key == "field" {
+                "fieldology".to_string()
+            } else {
+                key
+            };
+            if !matches!(
+                norm_key.as_str(),
+                "fieldology" | "ontology" | "epistemology" | "teleology" | "eros"
+            ) {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("unknown ideology target domain '{target_id}'"),
+                );
+            }
+            let locked = matches!(action, TheaterMindReviewAction::LockIdeologyDomain);
+            TheaterMindDeltaOp::DirectorSetIdeologyLock {
+                target_domain: norm_key,
+                locked,
+                locked_by: if locked { Some("director".into()) } else { None },
+            }
+        }
+        TheaterMindReviewAction::EditIdeologyDomain => {
+            let key = target_id.trim().to_ascii_lowercase();
+            let norm_key = if key == "field" {
+                "fieldology".to_string()
+            } else {
+                key
+            };
+            if !matches!(
+                norm_key.as_str(),
+                "fieldology" | "ontology" | "epistemology" | "teleology" | "eros"
+            ) {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("unknown ideology target domain '{target_id}'"),
+                );
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct EditPayload {
+                #[serde(default)]
+                tension: Option<TheaterIdeologyTension>,
+                #[serde(default)]
+                field1: String,
+                #[serde(default)]
+                field2: String,
+                #[serde(default)]
+                field3: String,
+                #[serde(default)]
+                causal_loop: Option<String>,
+            }
+            let raw_payload = edited_text.unwrap_or_default();
+            let parsed: EditPayload = match serde_json::from_str(raw_payload.trim()) {
+                Ok(p) => p,
+                Err(e) => {
+                    return make_reject(
+                        journal,
+                        current_actor_rev,
+                        format!("edit_ideology_domain requires JSON payload: {e}"),
+                    );
+                }
+            };
+            if parsed.field1.trim().is_empty()
+                && parsed.field2.trim().is_empty()
+                && parsed.field3.trim().is_empty()
+            {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    "edit_ideology_domain requires at least one non-empty field".into(),
+                );
+            }
+            for (name, val) in [
+                ("field1", &parsed.field1),
+                ("field2", &parsed.field2),
+                ("field3", &parsed.field3),
+            ] {
+                if let Err(err) = check_text_len(name, val, MAX_MIND_TEXT_CHARS) {
+                    return make_reject(journal, current_actor_rev, err);
+                }
+            }
+            if let Some(ref cl) = parsed.causal_loop {
+                if let Err(err) = check_text_len("causalLoop", cl, MAX_MIND_TEXT_CHARS) {
+                    return make_reject(journal, current_actor_rev, err);
+                }
+            }
+            TheaterMindDeltaOp::DirectorEditIdeologyDomain {
+                target_domain: norm_key,
+                tension: parsed.tension.map(|t| t.normalized()),
+                field1: parsed.field1,
+                field2: parsed.field2,
+                field3: parsed.field3,
+                causal_loop: parsed.causal_loop,
+                lock: true,
+                locked_by: Some("director".into()),
+            }
+        }
+        TheaterMindReviewAction::RevertIdeologyShift => {
+            let exists = current_view.as_ref().is_some_and(|v| {
+                v.ideology
+                    .shifts
+                    .iter()
+                    .any(|s| s.id == target_id && !s.reverted)
+            });
+            if !exists {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("active ideology shift '{target_id}' not found on active branch"),
+                );
+            }
+            TheaterMindDeltaOp::DirectorRevertIdeologyShift {
+                shift_id: target_id.to_string(),
+                reason,
+            }
+        }
     };
 
     journal.revision += 1;
@@ -2258,26 +3172,99 @@ pub fn project_living_mind_prompt_cues(
 
         let mut lines: Vec<String> = Vec::new();
 
-        for axis in [
-            TheaterMindAxis::Field,
-            TheaterMindAxis::Ontology,
-            TheaterMindAxis::Epistemology,
-            TheaterMindAxis::Teleology,
-        ] {
-            let axis_texts: Vec<String> = view
-                .claims
-                .iter()
-                .filter(|c| c.active && c.axis == axis && !c.text.trim().is_empty())
-                .map(|c| {
-                    let mut piece = c.text.trim().to_string();
-                    if let Some(cond) = c.conditions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        piece.push_str(&format!("（条件：{cond}）"));
-                    }
-                    piece
-                })
-                .collect();
-            if !axis_texts.is_empty() {
-                lines.push(format!("- {}：{}", axis.cue_label_zh(), axis_texts.join("；")));
+        // Primary path: Dynamic Ideological Tension & Eros model (strictly zero-jargon projection).
+        if view.ideology.has_any_content() {
+            let join_parts = |parts: &[(&str, &str)]| -> String {
+                parts
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let vt = v.trim();
+                        if vt.is_empty() {
+                            None
+                        } else if k.is_empty() {
+                            Some(vt.to_string())
+                        } else {
+                            Some(format!("{k}{vt}"))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("；")
+            };
+
+            if let Some(ref field) = view.ideology.fieldology {
+                let s = join_parts(&[
+                    ("", &field.foundation),
+                    ("忌讳与边界：", &field.anchor_or_boundary),
+                    ("当下松动：", &field.fissure_or_tension),
+                ]);
+                if !s.is_empty() {
+                    lines.push(format!("- 规则与忌讳：{s}"));
+                }
+            }
+            if let Some(ref onto) = view.ideology.ontology {
+                let s = join_parts(&[
+                    ("", &onto.foundation),
+                    ("自我锚点：", &onto.anchor_or_boundary),
+                    ("内在撕扯：", &onto.fissure_or_tension),
+                ]);
+                if !s.is_empty() {
+                    lines.push(format!("- 在意与执念：{s}"));
+                }
+            }
+            if let Some(ref epis) = view.ideology.epistemology {
+                let s = join_parts(&[
+                    ("", &epis.foundation),
+                    ("自圆其说：", &epis.anchor_or_boundary),
+                    ("容易忽略：", &epis.fissure_or_tension),
+                ]);
+                if !s.is_empty() {
+                    lines.push(format!("- 判断与自欺：{s}"));
+                }
+            }
+            if let Some(ref tele) = view.ideology.teleology {
+                let s = join_parts(&[
+                    ("", &tele.foundation),
+                    ("代价与红线：", &tele.anchor_or_boundary),
+                    ("嘴上与心底拉扯：", &tele.fissure_or_tension),
+                ]);
+                if !s.is_empty() {
+                    lines.push(format!("- 取舍与暗流：{s}"));
+                }
+            }
+            if let Some(ref eros) = view.ideology.eros {
+                let s = join_parts(&[
+                    ("", &eros.love_vs_lust_split),
+                    ("渴望与沉溺：", &eros.desire_vs_jouissance),
+                    ("敏感开关：", &eros.intimacy_taboo_and_trigger),
+                ]);
+                if !s.is_empty() {
+                    lines.push(format!("- 亲密与爱欲：{s}"));
+                }
+            }
+        } else {
+            for axis in [
+                TheaterMindAxis::Field,
+                TheaterMindAxis::Ontology,
+                TheaterMindAxis::Epistemology,
+                TheaterMindAxis::Teleology,
+            ] {
+                let axis_texts: Vec<String> = view
+                    .claims
+                    .iter()
+                    .filter(|c| c.active && c.axis == axis && !c.text.trim().is_empty())
+                    .map(|c| {
+                        let mut piece = c.text.trim().to_string();
+                        if let Some(cond) =
+                            c.conditions.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            piece.push_str(&format!("（条件：{cond}）"));
+                        }
+                        piece
+                    })
+                    .collect();
+                if !axis_texts.is_empty() {
+                    lines.push(format!("- {}：{}", axis.cue_label_zh(), axis_texts.join("；")));
+                }
             }
         }
 
@@ -2934,6 +3921,59 @@ fn clamp_analyzer_ops_in_place(ops: &mut Vec<TheaterMindDeltaOp>) {
                     reinterprets_evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
                 }
             }
+            TheaterMindDeltaOp::UpdateIdeologyDomain {
+                tension,
+                foundation,
+                anchor_or_boundary,
+                fissure_or_tension,
+                causal_loop,
+                failing_premise,
+                shift_summary,
+                evidence_ids,
+                ..
+            } => {
+                *tension = tension.normalized();
+                *foundation = clamp_mind_prose(foundation, MAX_MIND_TEXT_CHARS);
+                *anchor_or_boundary = clamp_mind_prose(anchor_or_boundary, MAX_MIND_TEXT_CHARS);
+                *fissure_or_tension = clamp_mind_prose(fissure_or_tension, MAX_MIND_TEXT_CHARS);
+                if let Some(cl) = causal_loop.as_mut() {
+                    *cl = clamp_mind_prose(cl, MAX_MIND_TEXT_CHARS);
+                }
+                if let Some(fp) = failing_premise.as_mut() {
+                    *fp = clamp_mind_prose(fp, MAX_MIND_TEXT_CHARS);
+                }
+                if let Some(ss) = shift_summary.as_mut() {
+                    *ss = clamp_mind_prose(ss, MAX_MIND_TEXT_CHARS);
+                }
+                if evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::UpdateErosAxis {
+                tension,
+                love_vs_lust_split,
+                desire_vs_jouissance,
+                intimacy_taboo_and_trigger,
+                failing_premise,
+                shift_summary,
+                evidence_ids,
+            } => {
+                *tension = tension.normalized();
+                *love_vs_lust_split = clamp_mind_prose(love_vs_lust_split, MAX_MIND_TEXT_CHARS);
+                *desire_vs_jouissance =
+                    clamp_mind_prose(desire_vs_jouissance, MAX_MIND_TEXT_CHARS);
+                *intimacy_taboo_and_trigger =
+                    clamp_mind_prose(intimacy_taboo_and_trigger, MAX_MIND_TEXT_CHARS);
+                if let Some(fp) = failing_premise.as_mut() {
+                    *fp = clamp_mind_prose(fp, MAX_MIND_TEXT_CHARS);
+                }
+                if let Some(ss) = shift_summary.as_mut() {
+                    *ss = clamp_mind_prose(ss, MAX_MIND_TEXT_CHARS);
+                }
+                if evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
             TheaterMindDeltaOp::NoOp { reason } => {
                 if let Some(r) = reason.as_mut() {
                     *r = clamp_mind_prose(r, MAX_MIND_TEXT_CHARS);
@@ -2944,6 +3984,9 @@ fn clamp_analyzer_ops_in_place(ops: &mut Vec<TheaterMindDeltaOp>) {
             | TheaterMindDeltaOp::DirectorRejectEvent { .. }
             | TheaterMindDeltaOp::DirectorWithdrawEvent { .. }
             | TheaterMindDeltaOp::DirectorSetClaimLock { .. }
+            | TheaterMindDeltaOp::DirectorSetIdeologyLock { .. }
+            | TheaterMindDeltaOp::DirectorEditIdeologyDomain { .. }
+            | TheaterMindDeltaOp::DirectorRevertIdeologyShift { .. }
             | TheaterMindDeltaOp::SettleAgenda { .. }
             | TheaterMindDeltaOp::InvalidateEvidence { .. } => {}
         }
@@ -4790,6 +5833,223 @@ mod tests {
         assert!(
             overlong_id_err.contains("claimId exceeds maximum length"),
             "direct validator must reject >160-char structural ID, got: {overlong_id_err}"
+        );
+    }
+
+    #[test]
+    fn t12_dynamic_ideology_tension_sliding_eros_revert_and_zero_jargon_projection() {
+        let mut journal = sample_journal_with_actor("actor_haitang", "顾海棠");
+        let path = vec!["n1".to_string(), "n2".to_string()];
+
+        // 1. Parse dynamic ideology + eros ops using domain-specific semantic aliases.
+        let raw_v1 = r#"{
+            "schemaVersion": 1,
+            "actors": [{
+                "actorId": "actor_haitang",
+                "baseRevision": 0,
+                "ops": [
+                    {
+                        "op": "updateIdeologyDomain",
+                        "axis": "fieldology",
+                        "tension": { "primary": "order", "motion": "anchored" },
+                        "worldHorizon": "默认夫妻私密关上门就能消化一切矛盾",
+                        "boundaryAndTaboo": "绝不允许外人介入两人的婚姻秩序",
+                        "fieldFissure": "外部诱惑与隐秘渴望开始撕扯体面边界",
+                        "causalLoop": "先守住二人封闭秩序，再把一切越界想象压在可控范围内。",
+                        "evidenceIds": ["ev_1"]
+                    },
+                    {
+                        "op": "updateIdeologyDomain",
+                        "axis": "ontology",
+                        "tension": { "primary": "center", "pulling": "void", "motion": "oscillating" },
+                        "realVsFacade": "合法婚姻与唯一偏爱是硬现实，表面规矩与身体姿态只是可折冲的媒介",
+                        "selfAnchor": "始终把自我锚定在唯一妻子的位置上",
+                        "ontologicalFissure": "嘴上坚持核心归属未变，身体却在反复让渡中感到自我被掏空",
+                        "evidenceIds": ["ev_1"]
+                    },
+                    {
+                        "op": "updateErosAxis",
+                        "tension": { "primary": "center", "pulling": "conflict", "motion": "sliding" },
+                        "loveVsLustSplit": "试图把身体退让与真心切割，拿迎合当留住对方的筹码",
+                        "desireVsJouissance": "渴望被唯一偏爱，同时在被打破矜持的羞耻中产生隐秘快感",
+                        "intimacyTabooAndTrigger": "最怕被当成随时可丢弃的玩物或遭遇公开冷落",
+                        "evidenceIds": ["ev_1"]
+                    }
+                ]
+            }]
+        }"#;
+        let deltas_v1 = parse_living_mind_analyzer_json(raw_v1, "n1", "req_ideology_1", None)
+            .expect("dynamic ideology JSON should parse cleanly");
+        assert_eq!(deltas_v1.len(), 1);
+        assert!(validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n1",
+            None,
+            &[],
+            deltas_v1[0].clone(),
+        )
+        .expect("v1 ideology delta should commit"));
+
+        // 2. Slide field from Order(Anchored) -> Order->Conflict(Sliding) on n2.
+        let raw_v2 = r#"{
+            "schemaVersion": 1,
+            "actors": [{
+                "actorId": "actor_haitang",
+                "baseRevision": 1,
+                "ops": [{
+                    "op": "updateIdeologyDomain",
+                    "axis": "fieldology",
+                    "tension": { "primary": "order", "pulling": "conflict", "motion": "sliding" },
+                    "foundation": "生活已被切分为体面表界与私下越界规训两套并存规则",
+                    "anchorOrBoundary": "可以在夹缝中遮蔽周旋，但绝不允许公开摧毁名分",
+                    "fissureOrTension": "日常遮蔽越来越难以隔断两套规则的正面碰撞",
+                    "failingPremise": "原本以为关上门二人内部调适就能彻底消化一切",
+                    "shiftSummary": "外部契约落地，封闭二人秩序滑向表里冲突",
+                    "evidenceIds": ["ev_1"]
+                }]
+            }]
+        }"#;
+        let deltas_v2 = parse_living_mind_analyzer_json(raw_v2, "n2", "req_ideology_2", None)
+            .expect("v2 sliding JSON should parse cleanly");
+        assert!(validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            deltas_v2[0].clone(),
+        )
+        .expect("v2 ideology delta should commit"));
+
+        let view = replay_mind_journal_for_path(&journal, &path, Some("actor_haitang"), true)
+            .into_iter()
+            .next()
+            .expect("actor view");
+        let field = view.ideology.fieldology.as_ref().expect("fieldology state");
+        assert_eq!(field.tension.primary, TheaterIdeologyPole::Order);
+        assert_eq!(field.tension.pulling, Some(TheaterIdeologyPole::Conflict));
+        assert_eq!(field.tension.motion, TheaterIdeologyMotion::Sliding);
+        assert!(
+            field.foundation.contains("表界"),
+            "single active state must supersede prior state without piling up old text"
+        );
+        assert_eq!(view.ideology.shifts.len(), 1);
+        assert_eq!(view.ideology.shifts[0].target_domain, "fieldology");
+        let shift_id = view.ideology.shifts[0].id.clone();
+        assert!(!view.ideology.shifts[0].reverted);
+        assert!(view.ideology.eros.is_some());
+
+        // 3. Zero-jargon prompt projection check.
+        let cues = project_living_mind_prompt_cues(
+            &journal,
+            &path,
+            true,
+            &["顾海棠".to_string()],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        );
+        assert_eq!(cues.len(), 1);
+        let cue_body = &cues[0].1;
+        assert!(cue_body.contains("规则与忌讳"));
+        assert!(cue_body.contains("在意与执念"));
+        assert!(cue_body.contains("亲密与爱欲"));
+        for banned in ["场域论", "本体论", "认识论", "目的论", "Fieldology", "fieldology", "固守", "滑移", "拉康"] {
+            assert!(
+                !cue_body.contains(banned),
+                "main-turn prompt projection must stay zero-jargon, leaked '{banned}' in:\n{cue_body}"
+            );
+        }
+
+        // 4. Director one-click revert restores prior fieldology state.
+        let revert_res = apply_director_review_action(
+            &mut journal,
+            &path,
+            "n2",
+            "actor_haitang",
+            view.revision,
+            &shift_id,
+            TheaterMindReviewAction::RevertIdeologyShift,
+            None,
+            Some("回滚本次滑动".into()),
+            true,
+            "living_mind_four",
+        );
+        assert!(revert_res.applied);
+        let reverted_view = revert_res.actor_view.expect("reverted view");
+        let restored_field = reverted_view
+            .ideology
+            .fieldology
+            .as_ref()
+            .expect("restored fieldology");
+        assert_eq!(restored_field.tension.motion, TheaterIdeologyMotion::Anchored);
+        assert_eq!(restored_field.tension.pulling, None);
+        assert!(reverted_view.ideology.shifts[0].reverted);
+
+        // 5. Director domain lock blocks subsequent analyzer overwrite on locked domain.
+        let lock_res = apply_director_review_action(
+            &mut journal,
+            &path,
+            "n2",
+            "actor_haitang",
+            reverted_view.revision,
+            "fieldology",
+            TheaterMindReviewAction::LockIdeologyDomain,
+            None,
+            None,
+            true,
+            "living_mind_four",
+        );
+        assert!(lock_res.applied);
+        let locked_rev = lock_res.actor_revision;
+        assert!(validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d_blocked_by_lock".into(),
+                node_id: "n2".into(),
+                actor_id: "actor_haitang".into(),
+                base_revision: locked_rev,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::UpdateIdeologyDomain {
+                    axis: TheaterMindAxis::Field,
+                    tension: TheaterIdeologyTension {
+                        primary: TheaterIdeologyPole::Void,
+                        pulling: None,
+                        motion: TheaterIdeologyMotion::Rupturing,
+                    },
+                    foundation: "试图覆盖锁定域".into(),
+                    anchor_or_boundary: String::new(),
+                    fissure_or_tension: String::new(),
+                    causal_loop: None,
+                    failing_premise: None,
+                    shift_summary: None,
+                    evidence_ids: vec!["ev_1".into()],
+                }],
+                request_id: "req_blocked_by_lock".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 99,
+            },
+        )
+        .expect("commit succeeds but locked domain skips overwrite"));
+        let post_lock_view = replay_mind_journal_for_path(&journal, &path, Some("actor_haitang"), true)
+            .into_iter()
+            .next()
+            .expect("post lock view");
+        assert_eq!(
+            post_lock_view
+                .ideology
+                .fieldology
+                .as_ref()
+                .unwrap()
+                .tension
+                .primary,
+            TheaterIdeologyPole::Order,
+            "locked domain must remain untouched by analyzer delta"
         );
     }
 }

@@ -1,18 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  theaterApi,
-  type TheaterMindAgendaStatus,
-  type TheaterMindAwarenessKind,
-  type TheaterMindAxis,
-  type TheaterMindClaim,
-  type TheaterMindEventStatus,
-  type TheaterMindEvidenceRef,
-  type TheaterMindHistoryPage,
-  type TheaterMindReviewAction,
-  type TheaterMindStabilityKind,
-  type TheaterSession,
-  type TheaterStoryNode,
-} from "../../../Service/theaterApi";
+import { theaterApi } from "../../../Service/theaterApi";
+import type {
+  TheaterIdeologyDomainState,
+  TheaterIdeologyMotion,
+  TheaterIdeologyPole,
+  TheaterIdeologyTargetDomain,
+  TheaterIdeologyTension,
+  TheaterMindAgendaStatus,
+  TheaterMindEvidenceRef,
+  TheaterMindHistoryPage,
+  TheaterMindReviewAction,
+  TheaterSession,
+  TheaterStoryNode,
+} from "../../../Service/theaterTypes";
 import { GrimoireButton } from "../../Grimoire/GrimoireControls";
 import { theaterFoley } from "../theaterFoley";
 import {
@@ -24,54 +24,86 @@ import {
 } from "../TheaterIcons";
 import { DirectorCuratedRulesSection } from "./DirectorCuratedRulesSection";
 
-const FOUR_PART_AXES: Array<{
-  key: TheaterMindAxis;
-  heading: string;
+interface DomainDisplaySpec {
+  key: Exclude<TheaterIdeologyTargetDomain, "eros">;
+  titleZh: string;
+  titleEn: string;
   subtitle: string;
+  slot1Label: string;
+  slot2Label: string;
+  slot3Label: string;
   borderClass: string;
   labelClass: string;
-}> = [
+}
+
+const FOUR_DOMAINS: DomainDisplaySpec[] = [
   {
-    key: "field",
-    heading: "眼里的世界",
-    subtitle: "场域 · 规则与可想象选项",
+    key: "fieldology",
+    titleZh: "场域论",
+    titleEn: "Fieldology",
+    subtitle: "规则地图 · 禁忌边界 · 场域裂缝",
+    slot1Label: "世界前提与隐性规则",
+    slot2Label: "可想象边界与禁忌",
+    slot3Label: "场域裂缝（滑动张力）",
     borderClass: "border-l-[#38487E]",
     labelClass: "text-[#38487E]",
   },
   {
     key: "ontology",
-    heading: "什么不可替代",
-    subtitle: "本体 · 不可交换的构成性承诺",
+    titleZh: "本体论",
+    titleEn: "Ontology",
+    subtitle: "硬现实与表象 · 存有支点 · 本体矛盾",
+    slot1Label: "硬现实 vs 表象工具",
+    slot2Label: "存有支点（我之为我）",
+    slot3Label: "本体矛盾与撕扯",
     borderClass: "border-l-[#9E3B49]",
     labelClass: "text-[#7A2A34]",
   },
   {
     key: "epistemology",
-    heading: "她知道什么",
-    subtitle: "认识 · 归因、疑虑与自知框架",
+    titleZh: "认识论",
+    titleEn: "Epistemology",
+    subtitle: "真值判准 · 否认防线 · 结构盲区",
+    slot1Label: "真值判准与解码滤镜",
+    slot2Label: "否认与合理化防线",
+    slot3Label: "结构性盲区",
     borderClass: "border-l-[#B3863F]",
     labelClass: "text-[#7A541C]",
   },
   {
     key: "teleology",
-    heading: "她在追求什么",
-    subtitle: "目的 · 宣称与实际意图、底线",
+    titleZh: "目的论",
+    titleEn: "Teleology",
+    subtitle: "终极合法性 · 代价红线 · 宣称与驱动",
+    slot1Label: "终极合法性与价值归宿",
+    slot2Label: "代价排序与硬红线",
+    slot3Label: "宣称目标 vs 深层驱动",
     borderClass: "border-l-[#4F6D52]",
     labelClass: "text-[#3B5940]",
   },
 ];
 
-const STABILITY_LABELS: Record<TheaterMindStabilityKind, string> = {
-  tentative: "试探",
-  habitual: "习惯",
-  identity_bound: "身份绑定",
-  author_fixed: "作者锚定",
+const POLE_LABELS: Record<TheaterIdeologyPole, string> = {
+  order: "秩序",
+  conflict: "冲突",
+  center: "中心",
+  void: "虚无",
 };
 
-const AWARENESS_LABELS: Record<TheaterMindAwarenessKind, string> = {
-  avowed: "本人自陈",
-  implicit_hypothesis: "隐性推测（未自知）",
-  recognized: "本人已察觉",
+const MOTION_LABELS: Record<TheaterIdeologyMotion, string> = {
+  anchored: "固守",
+  oscillating: "震荡",
+  sliding: "滑移",
+  rupturing: "临界",
+};
+
+const DOMAIN_KEY_LABELS: Record<string, string> = {
+  fieldology: "场域论 · Fieldology",
+  field: "场域论 · Fieldology",
+  ontology: "本体论 · Ontology",
+  epistemology: "认识论 · Epistemology",
+  teleology: "目的论 · Teleology",
+  eros: "爱欲结构 · Eros",
 };
 
 const BELIEF_LEVEL_LABELS: Record<string, string> = {
@@ -79,14 +111,6 @@ const BELIEF_LEVEL_LABELS: Record<string, string> = {
   partially_informed: "部分知情",
   unaware: "尚不知情",
   misled: "被误导",
-};
-
-const EVENT_STATUS_LABELS: Record<TheaterMindEventStatus, string> = {
-  proposed: "待审阅提案",
-  confirmed: "已确认生效",
-  rejected: "已驳回",
-  withdrawn: "已撤回（保留历史）",
-  needs_review: "需复核",
 };
 
 const AGENDA_STATUS_LABELS: Record<TheaterMindAgendaStatus, string> = {
@@ -97,6 +121,44 @@ const AGENDA_STATUS_LABELS: Record<TheaterMindAgendaStatus, string> = {
   deferred: "暂缓",
   cancelled: "已取消",
 };
+
+const POLE_OPTIONS: TheaterIdeologyPole[] = ["order", "conflict", "center", "void"];
+const MOTION_OPTIONS: TheaterIdeologyMotion[] = [
+  "anchored",
+  "oscillating",
+  "sliding",
+  "rupturing",
+];
+
+function formatTensionVector(t: TheaterIdeologyTension): string {
+  const primary = POLE_LABELS[t.primary] ?? t.primary;
+  const motion = MOTION_LABELS[t.motion] ?? t.motion;
+  if (t.pulling && t.pulling !== t.primary) {
+    const pulling = POLE_LABELS[t.pulling] ?? t.pulling;
+    const arrow =
+      t.motion === "oscillating"
+        ? "⇄"
+        : t.motion === "sliding" || t.motion === "rupturing"
+          ? "━━▶"
+          : "↔";
+    return `${primary} ${arrow} ${pulling} · ${motion}`;
+  }
+  return `${primary} · ${motion}`;
+}
+
+function tensionBadgeClass(motion: TheaterIdeologyMotion): string {
+  switch (motion) {
+    case "rupturing":
+      return "border-[#9E3B49] bg-[#F8E7E2] text-[#7A2A34]";
+    case "sliding":
+      return "border-[#B3863F] bg-[#F5ECD9] text-[#7A541C]";
+    case "oscillating":
+      return "border-[#38487E] bg-[#EEF1F8] text-[#38487E]";
+    case "anchored":
+    default:
+      return "border-[#D4C09B] bg-[#FBF6EA] text-[#5D4A35]";
+  }
+}
 
 function formatShortTime(ts?: number | null): string | null {
   if (!ts || !Number.isFinite(ts)) return null;
@@ -125,6 +187,17 @@ function extractNodePreviewText(node: TheaterStoryNode | undefined): string {
   return `${full.slice(0, 420)}…`;
 }
 
+interface DomainEditDraft {
+  targetDomain: TheaterIdeologyTargetDomain;
+  primary: TheaterIdeologyPole;
+  pulling: TheaterIdeologyPole | "";
+  motion: TheaterIdeologyMotion;
+  field1: string;
+  field2: string;
+  field3: string;
+  causalLoop: string;
+}
+
 export interface DirectorMindJournalSectionProps {
   activeSession: TheaterSession;
   activeCardId: string;
@@ -146,7 +219,6 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
   onSelectFourAxisMode,
   onShowNotice,
 }) => {
-  // Director Mode MindJournal state (strictly cleared on session/branch switch)
   const [historyPage, setHistoryPage] = useState<TheaterMindHistoryPage | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -154,9 +226,8 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [reviewBusyTargetId, setReviewBusyTargetId] = useState<string | null>(null);
   const [reviewConflictReason, setReviewConflictReason] = useState<string | null>(null);
-  const [editingClaimId, setEditingClaimId] = useState<string | null>(null);
-  const [claimEditDraft, setClaimEditDraft] = useState("");
-  const [claimEditReason, setClaimEditReason] = useState("");
+  const [domainEditDraft, setDomainEditDraft] = useState<DomainEditDraft | null>(null);
+  const [shiftsExpanded, setShiftsExpanded] = useState(true);
   const [deltasExpanded, setDeltasExpanded] = useState(false);
   const [loadingMoreDeltas, setLoadingMoreDeltas] = useState(false);
   const [inspectedSource, setInspectedSource] = useState<{
@@ -176,37 +247,34 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
     setSelectedActorId(null);
     setHistoryError(null);
     setReviewConflictReason(null);
-    setEditingClaimId(null);
+    setDomainEditDraft(null);
     setInspectedSource(null);
     setMobileShowDetail(false);
     setDeltasExpanded(false);
   }, [activeSessionId]);
 
-  // Immediate stale-state cleanup on branch switch (leafId change) so previous
-  // branch's async actor details never flash.
   useEffect(() => {
     fetchSeqRef.current += 1;
     setHistoryPage(null);
     setHistoryError(null);
     setReviewConflictReason(null);
-    setEditingClaimId(null);
+    setDomainEditDraft(null);
     setInspectedSource(null);
     setDeltasExpanded(false);
   }, [activeLeafId]);
 
   useEffect(() => {
-    if (!editingClaimId) return;
+    if (!domainEditDraft) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      setEditingClaimId(null);
+      setDomainEditDraft(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [editingClaimId]);
+  }, [domainEditDraft]);
 
-  // Story node lookup map for read-only source turn previews (NEVER calls selectNode!)
   const storyNodeMap = useMemo(() => {
     const map = new Map<string, { node: TheaterStoryNode; index: number }>();
     const nodes = activeSession.storyNodes ?? [];
@@ -248,7 +316,6 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
           cursor: opts?.cursor ?? 0,
           limit: 30,
         });
-        // Discard stale response if session/branch/request changed mid-flight (T11)
         if (seq !== fetchSeqRef.current) return;
         if (page.sessionId && page.sessionId !== reqSessionId) return;
 
@@ -290,11 +357,17 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
     [activeSessionId, activeLeafId],
   );
 
-  // Fetch MindJournal history whenever Director Mode is active or session/leaf/journalRevision updates
   useEffect(() => {
     if (!directorMode) return;
     void fetchMindHistory({ actorId: selectedActorId });
-  }, [directorMode, activeSessionId, activeLeafId, journalRevision, selectedActorId, fetchMindHistory]);
+  }, [
+    directorMode,
+    activeSessionId,
+    activeLeafId,
+    journalRevision,
+    selectedActorId,
+    fetchMindHistory,
+  ]);
 
   const handleReviewMindChange = async (params: {
     actorId: string;
@@ -325,12 +398,10 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
           res.conflictReason ||
           `版本已变更（当前最新 r${res.actorRevision}），请刷新后再操作。`;
         setReviewConflictReason(msg);
-        onShowNotice(`审阅未生效：${msg}`);
+        onShowNotice(`操作未生效：${msg}`);
         return;
       }
-      setEditingClaimId(null);
-      setClaimEditDraft("");
-      setClaimEditReason("");
+      setDomainEditDraft(null);
       if (res.actorView) {
         setHistoryPage((prev) =>
           prev
@@ -344,7 +415,6 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
         );
       }
       onShowNotice(params.successNotice);
-      // Reload full paged history (including new delta) for this actor
       void fetchMindHistory({ actorId: params.actorId });
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
@@ -356,12 +426,6 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
         setReviewBusyTargetId(null);
       }
     }
-  };
-
-  const startEditClaim = (claim: TheaterMindClaim) => {
-    setEditingClaimId(claim.id);
-    setClaimEditDraft(claim.text);
-    setClaimEditReason("");
   };
 
   const renderNodeChip = (nodeId: string, prefix?: string) => {
@@ -376,7 +440,7 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
           setInspectedSource({ nodeId });
         }}
         title={`只读查看节点 ${nodeId}（不移动当前续写分支）`}
-        className="inline-flex items-center gap-1 rounded border border-[#D4C09B] bg-[#FFFDF8] px-1.5 py-0.5 font-mono text-[11px] text-[#38487E] transition-colors hover:border-[#38487E] hover:bg-[#EEF1F8] cursor-pointer"
+        className="inline-flex items-center gap-1 rounded border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 font-mono text-[12px] text-[#38487E] transition-colors hover:border-[#38487E] hover:bg-[#EEF1F8] cursor-pointer"
       >
         {prefix ? <span className="font-sans text-[#7D6A50]">{prefix}</span> : null}
         <span>{label}</span>
@@ -395,7 +459,7 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
           setInspectedSource({ evidenceId, nodeId: ev?.nodeId });
         }}
         title={ev ? `${ev.kind} · ${ev.sourceId}` : `查看证据 ${evidenceId}`}
-        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors cursor-pointer ${
+        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[12px] transition-colors cursor-pointer ${
           ev?.invalidated
             ? "border-[#D4C09B] bg-[#F5ECD9] text-[#8A7455] line-through"
             : "border-[#C5A265]/60 bg-[#FBF6EA] text-[#5D4A35] hover:border-[#7A2A34] hover:text-[#7A2A34]"
@@ -409,6 +473,16 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
   const activeActorView = historyPage?.actorView;
   const directorActors = historyPage?.actors ?? [];
   const unresolvedConflicts = (activeActorView?.conflicts ?? []).filter((c) => !c.resolved);
+  const ideology = activeActorView?.ideology;
+  const hasIdeologyContent = Boolean(
+    ideology &&
+      (ideology.causalLoop?.trim() ||
+        ideology.fieldology ||
+        ideology.ontology ||
+        ideology.epistemology ||
+        ideology.teleology ||
+        ideology.eros),
+  );
 
   const inspectedEvidence = inspectedSource?.evidenceId
     ? evidenceMap.get(inspectedSource.evidenceId)
@@ -418,951 +492,1090 @@ export const DirectorMindJournalSection: React.FC<DirectorMindJournalSectionProp
 
   if (!directorMode) return null;
 
-  return (
-    <>
-      {/* ==================================================================== */}
-      {/* SPOILER-GATED DIRECTOR MODE VIEW (Responsive 2-col desktop / 1-col mobile) */}
-      {/* ==================================================================== */}
-      {directorMode && (
-        <section
-          data-testid="director-mind-view"
-          aria-label="导演视角四元意识履历"
-          className="space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#9E3B49]/45 bg-[#F8E7E2] px-3.5 py-2.5 text-[12px] text-[#7A2A34]">
-            <div className="space-y-0.5">
-              <div className="font-semibold">
-                导演视角（含剧透） · 分支履历与审阅
-              </div>
-              <div className="text-[11.5px] text-[#7A2A34]/90">
-                此处展示四元主张、客观信念、观察者推测（非角色事实）及待审阅演进；点选节点仅为只读溯源，不改变续写位置。
-              </div>
+  const openDomainEditor = (
+    targetDomain: TheaterIdeologyTargetDomain,
+    existing?: TheaterIdeologyDomainState | null,
+  ) => {
+    if (targetDomain === "eros") {
+      const eros = ideology?.eros;
+      setDomainEditDraft({
+        targetDomain: "eros",
+        primary: eros?.tension.primary ?? "center",
+        pulling: eros?.tension.pulling ?? "",
+        motion: eros?.tension.motion ?? "oscillating",
+        field1: eros?.loveVsLustSplit ?? "",
+        field2: eros?.desireVsJouissance ?? "",
+        field3: eros?.intimacyTabooAndTrigger ?? "",
+        causalLoop: ideology?.causalLoop ?? "",
+      });
+      return;
+    }
+    setDomainEditDraft({
+      targetDomain,
+      primary: existing?.tension.primary ?? "order",
+      pulling: existing?.tension.pulling ?? "",
+      motion: existing?.tension.motion ?? "anchored",
+      field1: existing?.foundation ?? "",
+      field2: existing?.anchorOrBoundary ?? "",
+      field3: existing?.fissureOrTension ?? "",
+      causalLoop: ideology?.causalLoop ?? "",
+    });
+  };
+
+  const submitDomainEditor = () => {
+    if (!activeActorView || !domainEditDraft) return;
+    const tension: TheaterIdeologyTension = {
+      primary: domainEditDraft.primary,
+      pulling:
+        domainEditDraft.pulling && domainEditDraft.pulling !== domainEditDraft.primary
+          ? domainEditDraft.pulling
+          : undefined,
+      motion: domainEditDraft.motion,
+    };
+    const payload = JSON.stringify({
+      tension,
+      field1: domainEditDraft.field1.trim(),
+      field2: domainEditDraft.field2.trim(),
+      field3: domainEditDraft.field3.trim(),
+      causalLoop:
+        domainEditDraft.targetDomain !== "eros" && domainEditDraft.causalLoop.trim()
+          ? domainEditDraft.causalLoop.trim()
+          : undefined,
+    });
+    void handleReviewMindChange({
+      actorId: activeActorView.actor.actorId,
+      expectedRevision: activeActorView.revision,
+      targetId: domainEditDraft.targetDomain,
+      action: "edit_ideology_domain",
+      editedText: payload,
+      successNotice: `已保存并锁定「${DOMAIN_KEY_LABELS[domainEditDraft.targetDomain] ?? domainEditDraft.targetDomain}」`,
+    });
+  };
+
+  const renderDomainEditorForm = (
+    slot1Label: string,
+    slot2Label: string,
+    slot3Label: string,
+    showCausalLoop: boolean,
+  ) => {
+    if (!domainEditDraft) return null;
+    const isBusy = reviewBusyTargetId === domainEditDraft.targetDomain;
+    return (
+      <div className="space-y-2.5 rounded-lg border border-[#C5A265]/75 bg-[#FBF6EA] p-3 text-[13px]">
+        <div className="space-y-2">
+          <div className="space-y-1">
+            <span className="block text-[12px] font-medium text-[#5D4A35]">主导极</span>
+            <div className="flex flex-wrap gap-1.5">
+              {POLE_OPTIONS.map((p) => {
+                const active = domainEditDraft.primary === p;
+                return (
+                  <button
+                    key={`primary-${p}`}
+                    type="button"
+                    onClick={() =>
+                      setDomainEditDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              primary: p,
+                              pulling: prev.pulling === p ? "" : prev.pulling,
+                            }
+                          : prev,
+                      )
+                    }
+                    className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE]"
+                        : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#38487E]"
+                    }`}
+                  >
+                    {POLE_LABELS[p]}
+                  </button>
+                );
+              })}
             </div>
-            <GrimoireButton
-              variant="parchment"
-              size="sm"
-              disabled={historyLoading}
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                void fetchMindHistory({ actorId: selectedActorId });
-              }}
-            >
-              <span className="inline-flex items-center gap-1">
-                <RefreshCwIcon
-                  className={`h-3.5 w-3.5 ${historyLoading ? "animate-spin" : ""}`}
-                />
-                <span>刷新履历</span>
-              </span>
-            </GrimoireButton>
           </div>
 
-          {reviewConflictReason && (
-            <div
-              data-testid="director-review-conflict"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#9E3B49] bg-[#F8E7E2] px-3 py-2 text-[12px] text-[#7A2A34]"
-            >
-              <span>版本冲突：{reviewConflictReason}</span>
+          <div className="space-y-1">
+            <span className="block text-[12px] font-medium text-[#5D4A35]">牵引极</span>
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  setReviewConflictReason(null);
-                  void fetchMindHistory({ actorId: selectedActorId });
-                }}
-                className="shrink-0 rounded border border-[#9E3B49] bg-[#FFFDF8] px-2 py-0.5 text-[11.5px] font-medium text-[#7A2A34] hover:bg-[#F5ECD9] cursor-pointer"
+                onClick={() =>
+                  setDomainEditDraft((prev) => (prev ? { ...prev, pulling: "" } : prev))
+                }
+                className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium cursor-pointer transition-colors ${
+                  domainEditDraft.pulling === ""
+                    ? "border-[#5D4A35] bg-[#5D4A35] text-[#FBF7EE]"
+                    : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#5D4A35]"
+                }`}
               >
-                刷新最新状态
+                无（单极）
               </button>
-            </div>
-          )}
-
-          {historyError && (
-            <div className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-3 py-2 text-[12px] text-[#7A2A34]">
-              读取四元履历失败：{historyError}
-            </div>
-          )}
-
-          {historyLoading && !historyPage ? (
-            <div className="rounded-xl border border-[#D4C09B] bg-[#FBF6EA] px-4 py-8 text-center text-[12.5px] text-[#6E5C48]">
-              正在加载当前分支的人物意识履历…
-            </div>
-          ) : directorActors.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#D4C09B] bg-[#FBF6EA] px-4 py-6 text-center space-y-2.5">
-              <div className="flex items-center justify-center gap-1.5 text-[13px] font-semibold text-[#2F231D]">
-                <UsersIcon className="h-4 w-4 text-[#7A2A34]" />
-                <span>当前分支尚无四元意识履历记录</span>
-              </div>
-              <p className="text-[12px] leading-relaxed text-[#6E5C48]">
-                {isFourAxisMode
-                  ? "切换到「四元意识（试用）」并推进剧情或点击「立刻推演」后，人物的四元主张、信念、隐性推测与演进提案将在此按分支归档。"
-                  : "当前未使用「四元意识（试用）」模板。你可以切换到「四元意识」体验四环建模与导演审阅，或在下方检视传统意识卡片（含离场角色）。"}
-              </p>
-              {!isFourAxisMode && (
-                <div className="pt-1">
-                  <GrimoireButton
-                    variant="seal"
-                    size="sm"
-                    disabled={saving}
-                    onClick={onSelectFourAxisMode}
+              {POLE_OPTIONS.filter((p) => p !== domainEditDraft.primary).map((p) => {
+                const active = domainEditDraft.pulling === p;
+                return (
+                  <button
+                    key={`pulling-${p}`}
+                    type="button"
+                    onClick={() =>
+                      setDomainEditDraft((prev) => (prev ? { ...prev, pulling: p } : prev))
+                    }
+                    className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? "border-[#9E3B49] bg-[#9E3B49] text-[#FBF7EE]"
+                        : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#9E3B49]"
+                    }`}
                   >
-                    切换至「四元意识 · 试用」
-                  </GrimoireButton>
-                </div>
+                    {POLE_LABELS[p]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block text-[12px] font-medium text-[#5D4A35]">动态势态</span>
+            <div className="flex flex-wrap gap-1.5">
+              {MOTION_OPTIONS.map((m) => {
+                const active = domainEditDraft.motion === m;
+                return (
+                  <button
+                    key={`motion-${m}`}
+                    type="button"
+                    onClick={() =>
+                      setDomainEditDraft((prev) => (prev ? { ...prev, motion: m } : prev))
+                    }
+                    className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? "border-[#7A541C] bg-[#7A541C] text-[#FBF7EE]"
+                        : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#7A541C]"
+                    }`}
+                  >
+                    {MOTION_LABELS[m]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="block text-[12px] font-medium text-[#5D4A35]">{slot1Label}</span>
+          <textarea
+            rows={2}
+            value={domainEditDraft.field1}
+            onChange={(e) =>
+              setDomainEditDraft((prev) => (prev ? { ...prev, field1: e.target.value } : prev))
+            }
+            className="grimoire-ledger-area w-full p-2 text-[13px] leading-[1.6]"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[12px] font-medium text-[#5D4A35]">{slot2Label}</span>
+          <textarea
+            rows={2}
+            value={domainEditDraft.field2}
+            onChange={(e) =>
+              setDomainEditDraft((prev) => (prev ? { ...prev, field2: e.target.value } : prev))
+            }
+            className="grimoire-ledger-area w-full p-2 text-[13px] leading-[1.6]"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="block text-[12px] font-medium text-[#5D4A35]">{slot3Label}</span>
+          <textarea
+            rows={2}
+            value={domainEditDraft.field3}
+            onChange={(e) =>
+              setDomainEditDraft((prev) => (prev ? { ...prev, field3: e.target.value } : prev))
+            }
+            className="grimoire-ledger-area w-full p-2 text-[13px] leading-[1.6]"
+          />
+        </label>
+
+        {showCausalLoop && (
+          <label className="block space-y-1">
+            <span className="block text-[12px] font-medium text-[#5D4A35]">
+              跨论域动力学（可选更新）
+            </span>
+            <input
+              type="text"
+              value={domainEditDraft.causalLoop}
+              onChange={(e) =>
+                setDomainEditDraft((prev) =>
+                  prev ? { ...prev, causalLoop: e.target.value } : prev,
+                )
+              }
+              className="grimoire-ledger-input w-full !py-1.5 text-[13px]"
+            />
+          </label>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <GrimoireButton
+            variant="parchment"
+            size="sm"
+            onClick={() => setDomainEditDraft(null)}
+          >
+            取消
+          </GrimoireButton>
+          <GrimoireButton
+            variant="seal"
+            size="sm"
+            disabled={
+              isBusy ||
+              (!domainEditDraft.field1.trim() &&
+                !domainEditDraft.field2.trim() &&
+                !domainEditDraft.field3.trim())
+            }
+            onClick={submitDomainEditor}
+          >
+            保存并锁定
+          </GrimoireButton>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section
+      data-testid="director-mind-view"
+      aria-label="导演视角四元意识履历"
+      className="space-y-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#9E3B49]/45 bg-[#F8E7E2] px-4 py-3 text-[13px] text-[#7A2A34]">
+        <div className="space-y-0.5">
+          <div className="font-semibold text-[14px]">
+            导演视角（含剧透） · 动态意识形态张力与爱欲结构
+          </div>
+          <div className="text-[12.5px] leading-[1.55] text-[#7A2A34]/90">
+            展示 Fieldology / Ontology / Epistemology / Teleology 四论动态滑动、爱欲结构（Eros）与滑动轨迹；正文注入自动转为零术语自然约束。
+          </div>
+        </div>
+        <GrimoireButton
+          variant="parchment"
+          size="sm"
+          disabled={historyLoading}
+          onClick={() => {
+            theaterFoley.playClick("soft");
+            void fetchMindHistory({ actorId: selectedActorId });
+          }}
+        >
+          <span className="inline-flex items-center gap-1.5 text-[12.5px]">
+            <RefreshCwIcon
+              className={`h-3.5 w-3.5 ${historyLoading ? "animate-spin" : ""}`}
+            />
+            <span>刷新履历</span>
+          </span>
+        </GrimoireButton>
+      </div>
+
+      {reviewConflictReason && (
+        <div
+          data-testid="director-review-conflict"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#9E3B49] bg-[#F8E7E2] px-3.5 py-2.5 text-[13px] text-[#7A2A34]"
+        >
+          <span>版本冲突：{reviewConflictReason}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setReviewConflictReason(null);
+              void fetchMindHistory({ actorId: selectedActorId });
+            }}
+            className="shrink-0 rounded border border-[#9E3B49] bg-[#FFFDF8] px-2.5 py-1 text-[12px] font-medium text-[#7A2A34] hover:bg-[#F5ECD9] cursor-pointer"
+          >
+            刷新最新状态
+          </button>
+        </div>
+      )}
+
+      {historyError && (
+        <div className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-3.5 py-2.5 text-[13px] text-[#7A2A34]">
+          读取四元履历失败：{historyError}
+        </div>
+      )}
+
+      {historyLoading && !historyPage ? (
+        <div className="rounded-xl border border-[#D4C09B] bg-[#FBF6EA] px-4 py-8 text-center text-[13.5px] text-[#6E5C48]">
+          正在加载当前分支的人物意识履历…
+        </div>
+      ) : directorActors.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[#D4C09B] bg-[#FBF6EA] px-4 py-6 text-center space-y-2.5">
+          <div className="flex items-center justify-center gap-1.5 text-[14px] font-semibold text-[#2F231D]">
+            <UsersIcon className="h-4 w-4 text-[#7A2A34]" />
+            <span>当前分支尚无四元意识履历记录</span>
+          </div>
+          <p className="text-[13px] leading-relaxed text-[#6E5C48]">
+            {isFourAxisMode
+              ? "推进剧情或点击上方「立刻推演」后，人物的四论动态张力、爱欲结构与滑动轨迹将在此按分支归档。"
+              : "当前未使用「四元意识（试用）」模板。切换至「四元意识」即可启用四论动态张力与爱欲结构建模。"}
+          </p>
+          {!isFourAxisMode && (
+            <div className="pt-1">
+              <GrimoireButton
+                variant="seal"
+                size="sm"
+                disabled={saving}
+                onClick={onSelectFourAxisMode}
+              >
+                切换至「四元意识 · 试用」
+              </GrimoireButton>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-[190px_minmax(0,1fr)]">
+          {/* Left Column: Actor List */}
+          <div className={`space-y-2 ${mobileShowDetail ? "hidden md:block" : "block"}`}>
+            <div className="flex items-center justify-between text-[13px] font-semibold text-[#5D4A35]">
+              <span className="inline-flex items-center gap-1.5">
+                <UsersIcon className="h-3.5 w-3.5 text-[#7A2A34]" />
+                <span>人物 ({directorActors.length})</span>
+              </span>
+              {historyPage && (
+                <span className="font-mono text-[12px] text-[#7D6A50]">
+                  r{historyPage.journalRevision}
+                </span>
               )}
             </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-[200px_minmax(0,1fr)]">
-              {/* Left Column: Actor List (hidden on mobile when inspecting detail) */}
-              <div
-                className={`space-y-2 ${mobileShowDetail ? "hidden md:block" : "block"}`}
+
+            <div className="space-y-2">
+              {directorActors.map((actor) => {
+                const isSelected =
+                  (selectedActorId ?? historyPage?.selectedActorId) === actor.actorId;
+                const domainCount = actor.ideologyDomainCount ?? 0;
+                const shiftCount = actor.ideologyShiftCount ?? 0;
+                return (
+                  <button
+                    key={actor.actorId}
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setSelectedActorId(actor.actorId);
+                      setMobileShowDetail(true);
+                      setInspectedSource(null);
+                      setDomainEditDraft(null);
+                    }}
+                    className={`w-full rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? "border-[#38487E] bg-[#EEF1F8]"
+                        : "border-[#D4C09B] bg-[#FFFDF8] hover:border-[#9E3B49]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate font-semibold text-[13.5px] text-[#2F231D]">
+                        {actor.canonicalName}
+                      </span>
+                      <span className="shrink-0 font-mono text-[12px] text-[#7D6A50]">
+                        r{actor.revision}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[12px]">
+                      <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[#5D4A35]">
+                        论域 {domainCount}/4
+                      </span>
+                      {actor.hasErosAxis && (
+                        <span className="rounded bg-[#F8E7E2] px-1.5 py-0.5 font-medium text-[#7A2A34]">
+                          爱欲
+                        </span>
+                      )}
+                      {shiftCount > 0 && (
+                        <span className="rounded bg-[#EEF1F8] px-1.5 py-0.5 text-[#38487E]">
+                          滑动 {shiftCount}
+                        </span>
+                      )}
+                      {actor.lockedClaimCount > 0 && (
+                        <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[#7A541C]">
+                          锁 {actor.lockedClaimCount}
+                        </span>
+                      )}
+                      {actor.hasConflict && (
+                        <span className="rounded bg-[#9E3B49] px-1.5 py-0.5 font-medium text-[#FBF7EE]">
+                          冲突
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right Column: Selected Actor Dynamic Ideology Matrix */}
+          <div
+            className={`space-y-3.5 min-w-0 ${
+              mobileShowDetail ? "block" : "hidden md:block"
+            }`}
+          >
+            <div className="md:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileShowDetail(false)}
+                className="inline-flex items-center gap-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-3 py-1.5 text-[13px] font-medium text-[#5D4A35] cursor-pointer"
               >
-                <div className="flex items-center justify-between text-[12px] font-semibold text-[#5D4A35]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <UsersIcon className="h-3.5 w-3.5 text-[#7A2A34]" />
-                    <span>人物列表 ({directorActors.length})</span>
-                  </span>
-                  {historyPage && (
-                    <span className="font-mono text-[11px] text-[#7D6A50]">
-                      r{historyPage.journalRevision}
-                    </span>
+                <ChevronLeftIcon className="h-3.5 w-3.5" />
+                <span>返回人物列表</span>
+              </button>
+            </div>
+
+            {!activeActorView ? (
+              <div className="rounded-xl border border-[#D4C09B] bg-[#FBF6EA] p-4 text-center text-[13.5px] text-[#6E5C48]">
+                {historyLoading ? "正在读取人物详情…" : "请选择左侧人物查看四元意识。"}
+              </div>
+            ) : (
+              <>
+                {/* Actor Header + Cross-Domain Causal Loop */}
+                <div className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <h3 className="text-[15.5px] font-semibold text-[#2F231D] truncate">
+                        {activeActorView.actor.canonicalName}
+                      </h3>
+                      <span className="grimoire-stamp indigo !py-0.5 !px-2 !text-[12px]">
+                        r{activeActorView.revision}
+                      </span>
+                      <span className="grimoire-stamp brass !py-0.5 !px-2 !text-[12px]">
+                        来源：{activeActorView.actor.source}
+                      </span>
+                    </div>
+                    {activeActorView.actor.firstSeenNodeId &&
+                      renderNodeChip(activeActorView.actor.firstSeenNodeId, "初见")}
+                  </div>
+
+                  {ideology?.causalLoop?.trim() && (
+                    <div className="rounded-lg border border-[#D4C09B] bg-[#FBF6EA] px-3 py-2 text-[13px] leading-[1.65] text-[#2F231D]">
+                      <span className="font-semibold text-[#7A2A34]">跨论域动力学：</span>
+                      <span className="select-text">{ideology.causalLoop}</span>
+                    </div>
                   )}
                 </div>
 
-                <div className="space-y-1.5">
-                  {directorActors.map((actor) => {
-                    const isSelected =
-                      (selectedActorId ?? historyPage?.selectedActorId) === actor.actorId;
-                    return (
+                {/* Read-Only Source Turn / Evidence Preview Box */}
+                {inspectedSource && (
+                  <div
+                    data-testid="director-readonly-source-preview"
+                    className="rounded-xl border border-[#38487E]/50 bg-[#EEF1F8] p-3.5 space-y-2 text-[13px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 font-semibold text-[#38487E]">
+                        <BookOpenIcon className="h-4 w-4 shrink-0" />
+                        <span>只读溯源预览（不移动当前续写分支点）</span>
+                      </div>
                       <button
-                        key={actor.actorId}
                         type="button"
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          setSelectedActorId(actor.actorId);
-                          setMobileShowDetail(true);
-                          setInspectedSource(null);
-                          setEditingClaimId(null);
-                        }}
-                        className={`w-full rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? "border-[#38487E] bg-[#EEF1F8]"
-                            : "border-[#D4C09B] bg-[#FFFDF8] hover:border-[#9E3B49]"
-                        }`}
+                        onClick={() => setInspectedSource(null)}
+                        aria-label="关闭溯源预览"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#38487E]/30 bg-[#FFFDF8] text-[#38487E] hover:bg-[#F5ECD9] cursor-pointer"
                       >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="truncate font-semibold text-[12.5px] text-[#2F231D]">
-                            {actor.canonicalName}
+                        <XIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {inspectedEvidence && (
+                      <div className="rounded-lg border border-[#D4C09B] bg-[#FFFDF8] p-2.5 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[12px]">
+                          <span className="font-semibold text-[#2F231D]">
+                            证据：{inspectedEvidence.kind} · {inspectedEvidence.sourceId}
                           </span>
-                          <span className="shrink-0 font-mono text-[11px] text-[#7D6A50]">
-                            r{actor.revision}
+                          <span className="font-mono text-[#7D6A50]">
+                            owner={inspectedEvidence.owner}
                           </span>
                         </div>
-                        {actor.aliases.length > 0 && (
-                          <div className="mt-0.5 truncate text-[11px] text-[#7D6A50]">
-                            别名：{actor.aliases.join(" / ")}
+                        <p className="whitespace-pre-wrap break-words font-serif text-[13px] leading-relaxed text-[#3B2E24]">
+                          {inspectedEvidence.excerpt || "（无摘录）"}
+                        </p>
+                      </div>
+                    )}
+
+                    {inspectedNodeId && (
+                      <div className="rounded-lg border border-[#D4C09B] bg-[#FFFDF8] p-2.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[12px]">
+                          <span className="font-semibold text-[#2F231D]">
+                            {inspectedNodeInfo
+                              ? `剧情节点 #${inspectedNodeInfo.index}`
+                              : `剧情节点 ${inspectedNodeId}`}
+                          </span>
+                          <span className="font-mono text-[#7D6A50]">{inspectedNodeId}</span>
+                        </div>
+                        {inspectedNodeInfo ? (
+                          <>
+                            {inspectedNodeInfo.node.userInput?.trim() && (
+                              <div className="rounded bg-[#FBF6EA] px-2.5 py-1 text-[12.5px] text-[#5D4A35]">
+                                <span className="font-semibold">玩家输入：</span>
+                                {inspectedNodeInfo.node.userInput.trim().slice(0, 180)}
+                              </div>
+                            )}
+                            <p className="whitespace-pre-wrap break-words font-serif text-[13px] leading-relaxed text-[#3B2E24]">
+                              {extractNodePreviewText(inspectedNodeInfo.node) || "（节点无正文）"}
+                            </p>
+                          </>
+                        ) : (
+                          <div className="text-[12.5px] text-[#7D6A50]">
+                            未在当前节点树中找到该节点 ID。
                           </div>
                         )}
-                        <div className="mt-1.5 flex flex-wrap gap-1 text-[10.5px]">
-                          <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[#5D4A35]">
-                            主张 {actor.claimCount}
-                          </span>
-                          {actor.pendingEventCount > 0 && (
-                            <span className="rounded bg-[#F8E7E2] px-1.5 py-0.5 font-medium text-[#7A2A34]">
-                              待审 {actor.pendingEventCount}
-                            </span>
-                          )}
-                          {actor.activeAgendaCount > 0 && (
-                            <span className="rounded bg-[#EEF1F8] px-1.5 py-0.5 text-[#38487E]">
-                              议程 {actor.activeAgendaCount}
-                            </span>
-                          )}
-                          {actor.lockedClaimCount > 0 && (
-                            <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[#7A541C]">
-                              锁定 {actor.lockedClaimCount}
-                            </span>
-                          )}
-                          {actor.hasConflict && (
-                            <span className="rounded bg-[#9E3B49] px-1.5 py-0.5 font-medium text-[#FBF7EE]">
-                              冲突
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Unresolved Conflicts */}
+                {unresolvedConflicts.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-[#9E3B49] bg-[#F8E7E2] p-3.5">
+                    <div className="text-[13px] font-semibold text-[#7A2A34]">
+                      待处理同步冲突 ({unresolvedConflicts.length})
+                    </div>
+                    {unresolvedConflicts.map((conflict) => (
+                      <div
+                        key={conflict.id}
+                        className="rounded-lg border border-[#9E3B49]/40 bg-[#FFFDF8] p-2.5 space-y-1.5 text-[13px]"
+                      >
+                        <div className="font-medium text-[#2F231D]">{conflict.reason}</div>
+                        <div className="flex justify-end">
+                          <GrimoireButton
+                            variant="seal"
+                            size="sm"
+                            disabled={reviewBusyTargetId === conflict.id}
+                            onClick={() =>
+                              void handleReviewMindChange({
+                                actorId: activeActorView.actor.actorId,
+                                expectedRevision: activeActorView.revision,
+                                targetId: conflict.id,
+                                action: "resolve_conflict",
+                                successNotice: "已标记冲突为已解决",
+                              })
+                            }
+                          >
+                            标记已解决
+                          </GrimoireButton>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Empty Notice when actor hasn't been analyzed with dynamic ideology model yet */}
+                {!hasIdeologyContent && (
+                  <div className="rounded-xl border border-dashed border-[#D4C09B] bg-[#FBF6EA] px-4 py-4 text-[13px] leading-[1.6] text-[#5D4A35]">
+                    该角色尚未按「四论动态张力 + 爱欲结构」完成推演。点击上方「立刻推演」或继续推进一轮剧情，即可自动生成最新意识形态矩阵。
+                  </div>
+                )}
+
+                {/* 1. 2x2 Four-Domain Dynamic Tension Matrix */}
+                <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                  {FOUR_DOMAINS.map((spec) => {
+                    const dom: TheaterIdeologyDomainState | undefined = ideology?.[spec.key];
+                    const isEditingThis = domainEditDraft?.targetDomain === spec.key;
+                    const isBusy = reviewBusyTargetId === spec.key;
+                    return (
+                      <div
+                        key={spec.key}
+                        data-testid={`mind-domain-${spec.key}`}
+                        className={`rounded-xl border border-[#D4C09B] border-l-[4px] ${spec.borderClass} bg-[#FFFDF8] p-3.5 space-y-2.5 flex flex-col`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`font-semibold text-[14.5px] ${spec.labelClass}`}>
+                                {spec.titleZh}
+                              </span>
+                              <span className="font-mono text-[12px] text-[#7D6A50]">
+                                {spec.titleEn}
+                              </span>
+                              {dom?.manualLock && (
+                                <span className="grimoire-stamp !py-0.5 !px-1.5 !text-[12px]">
+                                  已锁定
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[12px] text-[#7D6A50]">{spec.subtitle}</div>
+                          </div>
+
+                          {dom && (
+                            <span
+                              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] font-semibold ${tensionBadgeClass(
+                                dom.tension.motion,
+                              )}`}
+                            >
+                              {formatTensionVector(dom.tension)}
                             </span>
                           )}
                         </div>
-                      </button>
+
+                        {isEditingThis ? (
+                          renderDomainEditorForm(
+                            spec.slot1Label,
+                            spec.slot2Label,
+                            spec.slot3Label,
+                            true,
+                          )
+                        ) : !dom ? (
+                          <div className="flex-1 flex flex-col justify-between gap-2 pt-1">
+                            <div className="text-[13px] text-[#8A7455]">
+                              暂未推演出{spec.titleZh}动态张力。
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => openDomainEditor(spec.key, null)}
+                                className="rounded-full border border-[#D4C09B] bg-[#FBF6EA] px-2.5 py-1 text-[12px] font-medium text-[#5D4A35] hover:border-[#7A2A34] hover:text-[#7A2A34] cursor-pointer"
+                              >
+                                手动填写
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-2 flex-1">
+                              {dom.foundation && (
+                                <div className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-3 py-2 space-y-0.5">
+                                  <div className="text-[12px] font-semibold text-[#6E5C48]">
+                                    {spec.slot1Label}
+                                  </div>
+                                  <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-[#2F231D] select-text">
+                                    {dom.foundation}
+                                  </p>
+                                </div>
+                              )}
+                              {dom.anchorOrBoundary && (
+                                <div className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-3 py-2 space-y-0.5">
+                                  <div className="text-[12px] font-semibold text-[#6E5C48]">
+                                    {spec.slot2Label}
+                                  </div>
+                                  <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-[#2F231D] select-text">
+                                    {dom.anchorOrBoundary}
+                                  </p>
+                                </div>
+                              )}
+                              {dom.fissureOrTension && (
+                                <div className="rounded-lg border border-[#C5A265]/65 bg-[#FFFDF8] px-3 py-2 space-y-0.5">
+                                  <div className="text-[12px] font-semibold text-[#7A2A34]">
+                                    {spec.slot3Label}
+                                  </div>
+                                  <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-[#2F231D] select-text">
+                                    {dom.fissureOrTension}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D3B3] pt-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {dom.evidenceIds.map((evId) => renderEvidenceChip(evId))}
+                                {dom.updatedAtNodeId &&
+                                  renderNodeChip(dom.updatedAtNodeId, "更新")}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleReviewMindChange({
+                                      actorId: activeActorView.actor.actorId,
+                                      expectedRevision: activeActorView.revision,
+                                      targetId: spec.key,
+                                      action: dom.manualLock
+                                        ? "unlock_ideology_domain"
+                                        : "lock_ideology_domain",
+                                      successNotice: dom.manualLock
+                                        ? `已解锁「${spec.titleZh}」`
+                                        : `已锁定「${spec.titleZh}」，旁路推演不可覆写`,
+                                    })
+                                  }
+                                  className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] font-medium text-[#5D4A35] hover:border-[#38487E] hover:text-[#38487E] disabled:opacity-45 cursor-pointer"
+                                >
+                                  {dom.manualLock ? "解锁" : "锁定"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => openDomainEditor(spec.key, dom)}
+                                  className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] font-medium text-[#5D4A35] hover:border-[#7A2A34] hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
+                                >
+                                  编辑
+                                </button>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
-              </div>
 
-              {/* Right Column: Selected Actor Detail + Read-only Source Preview */}
-              <div
-                className={`space-y-3 min-w-0 ${
-                  mobileShowDetail ? "block" : "hidden md:block"
-                }`}
-              >
-                <div className="md:hidden">
-                  <button
-                    type="button"
-                    onClick={() => setMobileShowDetail(false)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-1 text-[12px] font-medium text-[#5D4A35] cursor-pointer"
-                  >
-                    <ChevronLeftIcon className="h-3.5 w-3.5" />
-                    <span>返回人物列表</span>
-                  </button>
+                {/* 2. Dedicated Love & Sex (爱欲与亲密结构 · Eros) Card */}
+                <div
+                  data-testid="mind-domain-eros"
+                  className="rounded-xl border border-[#9E3B49]/55 border-l-[4px] border-l-[#9E3B49] bg-[#FFFDF8] p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[14.5px] text-[#7A2A34]">
+                          爱欲与亲密结构
+                        </span>
+                        <span className="font-mono text-[12px] text-[#7D6A50]">Eros</span>
+                        {ideology?.eros?.manualLock && (
+                          <span className="grimoire-stamp !py-0.5 !px-1.5 !text-[12px]">
+                            已锁定
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[12px] text-[#7D6A50]">
+                        爱与性切分 · 渴望 vs 享乐驱动 · 亲密底线与失控开关（严禁混入物理数值）
+                      </div>
+                    </div>
+
+                    {ideology?.eros && (
+                      <span
+                        className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] font-semibold ${tensionBadgeClass(
+                          ideology.eros.tension.motion,
+                        )}`}
+                      >
+                        {formatTensionVector(ideology.eros.tension)}
+                      </span>
+                    )}
+                  </div>
+
+                  {domainEditDraft?.targetDomain === "eros" ? (
+                    renderDomainEditorForm(
+                      "爱与性的切分/绑定",
+                      "情感渴望 vs 享乐驱动",
+                      "亲密底线、羞耻防线与失控开关",
+                      false,
+                    )
+                  ) : !ideology?.eros ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[#D4C09B] bg-[#FBF6EA] px-3 py-2.5 text-[13px] text-[#6E5C48]">
+                      <span>该角色当前暂无爱欲与亲密纠缠记录（非亲密角色可留空）。</span>
+                      <button
+                        type="button"
+                        onClick={() => openDomainEditor("eros", null)}
+                        className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-1 text-[12px] font-medium text-[#7A2A34] hover:border-[#7A2A34] cursor-pointer"
+                      >
+                        手动补充
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                        <div className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-3 py-2.5 space-y-1">
+                          <div className="text-[12px] font-semibold text-[#7A2A34]">
+                            爱与性的切分 / 绑定
+                          </div>
+                          <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-[#2F231D] select-text">
+                            {ideology.eros.loveVsLustSplit || "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-3 py-2.5 space-y-1">
+                          <div className="text-[12px] font-semibold text-[#7A2A34]">
+                            情感渴望 vs 享乐驱动
+                          </div>
+                          <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-[#2F231D] select-text">
+                            {ideology.eros.desireVsJouissance || "—"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#C5A265]/75 bg-[#FFFDF8] px-3 py-2.5 space-y-1">
+                          <div className="text-[12px] font-semibold text-[#7A2A34]">
+                            亲密底线与失控开关
+                          </div>
+                          <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-[#2F231D] select-text">
+                            {ideology.eros.intimacyTabooAndTrigger || "—"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D3B3] pt-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {ideology.eros.evidenceIds.map((evId) => renderEvidenceChip(evId))}
+                          {ideology.eros.updatedAtNodeId &&
+                            renderNodeChip(ideology.eros.updatedAtNodeId, "更新")}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={reviewBusyTargetId === "eros"}
+                            onClick={() =>
+                              void handleReviewMindChange({
+                                actorId: activeActorView.actor.actorId,
+                                expectedRevision: activeActorView.revision,
+                                targetId: "eros",
+                                action: ideology.eros?.manualLock
+                                  ? "unlock_ideology_domain"
+                                  : "lock_ideology_domain",
+                                successNotice: ideology.eros?.manualLock
+                                  ? "已解锁「爱欲结构」"
+                                  : "已锁定「爱欲结构」，旁路推演不可覆写",
+                              })
+                            }
+                            className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] font-medium text-[#5D4A35] hover:border-[#38487E] hover:text-[#38487E] disabled:opacity-45 cursor-pointer"
+                          >
+                            {ideology.eros.manualLock ? "解锁" : "锁定"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewBusyTargetId === "eros"}
+                            onClick={() => openDomainEditor("eros", null)}
+                            className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] font-medium text-[#5D4A35] hover:border-[#7A2A34] hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
+                          >
+                            编辑
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                {!activeActorView ? (
-                  <div className="rounded-xl border border-[#D4C09B] bg-[#FBF6EA] p-4 text-center text-[12.5px] text-[#6E5C48]">
-                    {historyLoading ? "正在读取人物详情…" : "请选择左侧一位人物查看四元履历。"}
-                  </div>
-                ) : (
-                  <>
-                    {/* Actor Header */}
-                    <div className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3 space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <h3 className="text-[14px] font-semibold text-[#2F231D] truncate">
-                            {activeActorView.actor.canonicalName}
-                          </h3>
-                          <span className="grimoire-stamp indigo !py-0.5 !px-2 !text-[11px]">
-                            版本 r{activeActorView.revision}
-                          </span>
-                          <span className="grimoire-stamp brass !py-0.5 !px-2 !text-[11px]">
-                            来源：{activeActorView.actor.source}
-                          </span>
-                        </div>
-                        {activeActorView.actor.firstSeenNodeId &&
-                          renderNodeChip(activeActorView.actor.firstSeenNodeId, "初见")}
-                      </div>
-                      {activeActorView.actor.aliases.length > 0 && (
-                        <div className="text-[11.5px] text-[#7D6A50]">
-                          别名：{activeActorView.actor.aliases.join("、")}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Read-Only Source Turn / Evidence Preview Box (never moves continuation leaf!) */}
-                    {inspectedSource && (
-                      <div
-                        data-testid="director-readonly-source-preview"
-                        className="rounded-xl border border-[#38487E]/50 bg-[#EEF1F8] p-3 space-y-2 text-[12px]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="inline-flex items-center gap-1.5 font-semibold text-[#38487E]">
-                            <BookOpenIcon className="h-3.5 w-3.5 shrink-0" />
-                            <span>只读溯源预览（不移动当前续写分支点）</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setInspectedSource(null)}
-                            aria-label="关闭溯源预览"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#38487E]/30 bg-[#FFFDF8] text-[#38487E] hover:bg-[#F5ECD9] cursor-pointer"
-                          >
-                            <XIcon className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        {inspectedEvidence && (
-                          <div className="rounded-lg border border-[#D4C09B] bg-[#FFFDF8] p-2.5 space-y-1">
-                            <div className="flex flex-wrap items-center justify-between gap-1 text-[11.5px]">
-                              <span className="font-semibold text-[#2F231D]">
-                                证据：{inspectedEvidence.kind} · {inspectedEvidence.sourceId}
-                              </span>
-                              <span className="font-mono text-[#7D6A50]">
-                                scope={inspectedEvidence.scope} · owner={inspectedEvidence.owner}
-                              </span>
-                            </div>
-                            {inspectedEvidence.invalidated && (
-                              <div className="text-[11px] font-medium text-[#7A2A34]">
-                                该证据已被标记为失效（已作废，仅保留追溯记录）
-                              </div>
-                            )}
-                            <p className="whitespace-pre-wrap break-words font-serif text-[12.5px] leading-relaxed text-[#3B2E24]">
-                              {inspectedEvidence.excerpt || "（无摘录）"}
-                            </p>
-                          </div>
-                        )}
-
-                        {inspectedNodeId && (
-                          <div className="rounded-lg border border-[#D4C09B] bg-[#FFFDF8] p-2.5 space-y-1">
-                            <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                              <span className="font-semibold text-[#2F231D]">
-                                {inspectedNodeInfo
-                                  ? `剧情节点 #${inspectedNodeInfo.index}`
-                                  : `剧情节点 ${inspectedNodeId}`}
-                              </span>
-                              <span className="font-mono text-[#7D6A50]">{inspectedNodeId}</span>
-                            </div>
-                            {inspectedNodeInfo ? (
-                              <>
-                                {inspectedNodeInfo.node.userInput?.trim() && (
-                                  <div className="rounded bg-[#FBF6EA] px-2 py-1 text-[11.5px] text-[#5D4A35]">
-                                    <span className="font-semibold">玩家输入：</span>
-                                    {inspectedNodeInfo.node.userInput.trim().slice(0, 180)}
-                                  </div>
-                                )}
-                                <p className="whitespace-pre-wrap break-words font-serif text-[12.5px] leading-relaxed text-[#3B2E24]">
-                                  {extractNodePreviewText(inspectedNodeInfo.node) || "（节点无正文）"}
-                                </p>
-                              </>
-                            ) : (
-                              <div className="text-[11.5px] text-[#7D6A50]">
-                                未在当前已加载节点树中找到该节点 ID（可能位于已归档或远端分支）。
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Unresolved Sync / Revision Conflicts */}
-                    {unresolvedConflicts.length > 0 && (
-                      <div className="space-y-2 rounded-xl border border-[#9E3B49] bg-[#F8E7E2] p-3">
-                        <div className="text-[12.5px] font-semibold text-[#7A2A34]">
-                          待处理冲突 ({unresolvedConflicts.length}) · 自动更新已为该人物暂停
-                        </div>
-                        {unresolvedConflicts.map((conflict) => (
-                          <div
-                            key={conflict.id}
-                            className="rounded-lg border border-[#9E3B49]/40 bg-[#FFFDF8] p-2.5 space-y-1.5 text-[12px]"
-                          >
-                            <div className="font-medium text-[#2F231D]">{conflict.reason}</div>
-                            <div className="font-mono text-[11px] text-[#7D6A50]">
-                              共同确认基线 r{conflict.commonConfirmedRevision} · 本地{" "}
-                              {conflict.localDeltaId.slice(0, 8)} vs 远端{" "}
-                              {conflict.remoteDeltaId.slice(0, 8)}
-                            </div>
-                            <div className="flex justify-end">
-                              <GrimoireButton
-                                variant="seal"
-                                size="sm"
-                                disabled={reviewBusyTargetId === conflict.id}
-                                onClick={() =>
-                                  void handleReviewMindChange({
-                                    actorId: activeActorView.actor.actorId,
-                                    expectedRevision: activeActorView.revision,
-                                    targetId: conflict.id,
-                                    action: "resolve_conflict",
-                                    successNotice: "已标记冲突为已解决",
-                                  })
-                                }
-                              >
-                                标记冲突已解决
-                              </GrimoireButton>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* 1. Four-Part Axis View: 本人承认的理由 / 主张 (Claims) */}
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-[12.5px] font-semibold text-[#2F231D]">
-                          本人承认的理由 / 四元主张
-                        </h4>
-                        <span className="text-[11px] text-[#7D6A50]">
-                          仅包含可回溯证据的主张；可锁定防改写或手动修订
-                        </span>
-                      </div>
-
-                      {FOUR_PART_AXES.map((axis) => {
-                        const axisClaims = activeActorView.claims.filter(
-                          (c) => c.axis === axis.key && c.active,
-                        );
-                        return (
-                          <div
-                            key={axis.key}
-                            data-testid={`mind-axis-${axis.key}`}
-                            className={`rounded-xl border border-[#D4C09B] border-l-[3px] ${axis.borderClass} bg-[#FFFDF8] p-3 space-y-2`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className={`font-semibold text-[13px] ${axis.labelClass}`}>
-                                {axis.heading}
-                              </span>
-                              <span className="text-[11px] text-[#7D6A50]">{axis.subtitle}</span>
-                            </div>
-
-                            {axisClaims.length === 0 ? (
-                              <div className="text-[11.5px] text-[#8A7455]">
-                                暂无已确认的{axis.heading}记录。
-                              </div>
-                            ) : (
-                              <div className="space-y-2">
-                                {axisClaims.map((claim) => {
-                                  const isEditingThis = editingClaimId === claim.id;
-                                  const isBusy = reviewBusyTargetId === claim.id;
-                                  return (
-                                    <div
-                                      key={claim.id}
-                                      className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-1.5"
-                                    >
-                                      {isEditingThis ? (
-                                        <div className="space-y-2">
-                                          <textarea
-                                            rows={3}
-                                            value={claimEditDraft}
-                                            onChange={(e) => setClaimEditDraft(e.target.value)}
-                                            aria-label="修订主张内容"
-                                            className="grimoire-ledger-area w-full p-2 font-serif text-[12.5px]"
-                                          />
-                                          <input
-                                            type="text"
-                                            value={claimEditReason}
-                                            onChange={(e) => setClaimEditReason(e.target.value)}
-                                            placeholder="修订理由（可选）"
-                                            aria-label="修订理由"
-                                            className="grimoire-ledger-input w-full !py-1 text-[12px]"
-                                          />
-                                          <div className="flex justify-end gap-1.5">
-                                            <GrimoireButton
-                                              variant="parchment"
-                                              size="sm"
-                                              onClick={() => setEditingClaimId(null)}
-                                            >
-                                              取消
-                                            </GrimoireButton>
-                                            <GrimoireButton
-                                              variant="seal"
-                                              size="sm"
-                                              disabled={isBusy || !claimEditDraft.trim()}
-                                              onClick={() =>
-                                                void handleReviewMindChange({
-                                                  actorId: activeActorView.actor.actorId,
-                                                  expectedRevision: activeActorView.revision,
-                                                  targetId: claim.id,
-                                                  action: "edit_claim",
-                                                  editedText: claimEditDraft.trim(),
-                                                  reason: claimEditReason.trim() || undefined,
-                                                  successNotice: "已保存修订并锁定该主张",
-                                                })
-                                              }
-                                            >
-                                              保存并锁定
-                                            </GrimoireButton>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <>
-                                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                            <span className="grimoire-stamp brass !py-0.5 !px-1.5 !text-[10.5px]">
-                                              {STABILITY_LABELS[claim.stability] ?? claim.stability}
-                                            </span>
-                                            {claim.manualLock && (
-                                              <span className="grimoire-stamp !py-0.5 !px-1.5 !text-[10.5px]">
-                                                已锁定
-                                                {claim.lockedBy ? ` (${claim.lockedBy})` : ""}
-                                              </span>
-                                            )}
-                                            {claim.targetId && (
-                                              <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[#5D4A35]">
-                                                对象：{claim.targetId}
-                                              </span>
-                                            )}
-                                            {claim.conditions && (
-                                              <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[#5D4A35]">
-                                                条件：{claim.conditions}
-                                              </span>
-                                            )}
-                                            <span className="ml-auto font-mono text-[#8A7455]">
-                                              r{claim.revision}
-                                            </span>
-                                          </div>
-
-                                          <div className="whitespace-pre-wrap break-words font-serif text-[13px] leading-[1.65] text-[#2F231D] select-text">
-                                            {claim.text}
-                                          </div>
-
-                                          {claim.basis && (
-                                            <div className="text-[11.5px] text-[#6E5C48]">
-                                              依据：{claim.basis}
-                                            </div>
-                                          )}
-
-                                          {claim.resistanceFactors.length > 0 && (
-                                            <div className="text-[11px] text-[#7D6A50]">
-                                              阻力因子：{claim.resistanceFactors.join(" · ")}
-                                            </div>
-                                          )}
-
-                                          {claim.unresolvedCounterexamples.length > 0 && (
-                                            <div className="rounded border border-[#D4C09B] bg-[#FFFDF8] px-2 py-1 text-[11.5px] text-[#7A2A34]">
-                                              未消解反例：
-                                              {claim.unresolvedCounterexamples.join("；")}
-                                            </div>
-                                          )}
-
-                                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                            <div className="flex flex-wrap gap-1">
-                                              {claim.evidenceIds.map((evId) =>
-                                                renderEvidenceChip(evId),
-                                              )}
-                                            </div>
-
-                                            <div className="flex items-center gap-1.5">
-                                              <button
-                                                type="button"
-                                                disabled={isBusy}
-                                                onClick={() =>
-                                                  void handleReviewMindChange({
-                                                    actorId: activeActorView.actor.actorId,
-                                                    expectedRevision: activeActorView.revision,
-                                                    targetId: claim.id,
-                                                    action: claim.manualLock
-                                                      ? "unlock_claim"
-                                                      : "lock_claim",
-                                                    successNotice: claim.manualLock
-                                                      ? "已解锁该主张"
-                                                      : "已锁定该主张，旁路推演不可覆盖",
-                                                  })
-                                                }
-                                                className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 text-[11px] font-medium text-[#5D4A35] hover:border-[#38487E] hover:text-[#38487E] disabled:opacity-45 cursor-pointer"
-                                              >
-                                                {claim.manualLock ? "解锁" : "锁定"}
-                                              </button>
-                                              <button
-                                                type="button"
-                                                disabled={isBusy}
-                                                onClick={() => startEditClaim(claim)}
-                                                className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 text-[11px] font-medium text-[#5D4A35] hover:border-[#7A2A34] hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
-                                              >
-                                                编辑
-                                              </button>
-                                            </div>
-                                          </div>
-                                        </>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* 2. 客观事实与信念 (Beliefs) */}
-                    <div
-                      data-testid="mind-section-beliefs"
-                      className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3 space-y-2"
+                {/* 3. Ideology Sliding Trajectory (滑动轨迹) */}
+                {(ideology?.shifts?.length ?? 0) > 0 && (
+                  <div
+                    data-testid="mind-section-shifts"
+                    className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3.5 space-y-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShiftsExpanded((v) => !v)}
+                      className="flex w-full items-center justify-between gap-2 text-[13.5px] font-semibold text-[#2F231D] cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-[12.5px] font-semibold text-[#2F231D]">
-                          客观事实与信念 ({activeActorView.beliefs.length})
-                        </h4>
-                        <span className="text-[11px] text-[#7D6A50]">
-                          区分已确知、存疑与被误导的信息渠道
-                        </span>
-                      </div>
-                      {activeActorView.beliefs.length === 0 ? (
-                        <div className="text-[11.5px] text-[#8A7455]">暂无独立信念条目。</div>
-                      ) : (
-                        <div className="space-y-2">
-                          {activeActorView.beliefs.map((belief) => (
+                      <span>意识形态滑动轨迹 ({ideology?.shifts.length ?? 0})</span>
+                      <span className="text-[12px] font-normal text-[#7D6A50]">
+                        {shiftsExpanded ? "收起 ▲" : "展开 ▼"}
+                      </span>
+                    </button>
+
+                    {shiftsExpanded && (
+                      <div className="space-y-2">
+                        {[...(ideology?.shifts ?? [])].reverse().map((shift) => {
+                          const isBusy = reviewBusyTargetId === shift.id;
+                          return (
                             <div
-                              key={belief.id}
-                              className={`rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-1 text-[12px] ${
-                                belief.supersededBy ? "opacity-65" : ""
+                              key={shift.id}
+                              className={`rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-3 space-y-1.5 text-[13px] ${
+                                shift.reverted ? "opacity-60" : ""
                               }`}
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="grimoire-stamp indigo !py-0.5 !px-1.5 !text-[10.5px]">
-                                    {BELIEF_LEVEL_LABELS[belief.level] ?? belief.level}
+                                  <span className="font-semibold text-[#38487E]">
+                                    {DOMAIN_KEY_LABELS[shift.targetDomain] ?? shift.targetDomain}
                                   </span>
-                                  <span className="font-medium text-[#2F231D]">
-                                    {belief.factRef}
+                                  <span className="rounded bg-[#FFFDF8] px-2 py-0.5 text-[12px] text-[#5D4A35]">
+                                    {formatTensionVector(shift.fromTension)} ⟶{" "}
+                                    {formatTensionVector(shift.toTension)}
                                   </span>
-                                  {belief.supersededBy && (
-                                    <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[10.5px] text-[#8A7455]">
-                                      已被后续认知取代
+                                  {shift.reverted && (
+                                    <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[12px] text-[#7D6A50]">
+                                      已回滚
                                     </span>
                                   )}
                                 </div>
-                                {belief.asOfNodeId && renderNodeChip(belief.asOfNodeId, "节点")}
-                              </div>
-                              <p className="font-serif text-[12.5px] leading-relaxed text-[#3B2E24]">
-                                {belief.believedDetail}
-                              </p>
-                              {belief.openQuestion && (
-                                <div className="rounded bg-[#FFFDF8] px-2 py-1 text-[11.5px] text-[#7A541C]">
-                                  已知未知（未解疑问）：{belief.openQuestion}
-                                </div>
-                              )}
-                              <div className="text-[11px] text-[#7D6A50]">
-                                渠道：{belief.source}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 3. 观察者推测（仅分析，非角色既定事实） */}
-                    <div
-                      data-testid="mind-section-interpretations"
-                      className="rounded-xl border border-[#C5A265]/75 bg-[#FBF6EA] p-3 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h4 className="text-[12.5px] font-semibold text-[#7A2A34]">
-                          观察者推测（仅分析） ({activeActorView.interpretations.length})
-                        </h4>
-                        <span className="rounded-full border border-[#9E3B49]/40 bg-[#F8E7E2] px-2 py-0.5 text-[10.5px] font-medium text-[#7A2A34]">
-                          非角色事实 · 不直接写入正文内心独白
-                        </span>
-                      </div>
-                      {activeActorView.interpretations.length === 0 ? (
-                        <div className="text-[11.5px] text-[#8A7455]">暂无观察者推测。</div>
-                      ) : (
-                        <div className="space-y-2">
-                          {activeActorView.interpretations.map((interp) => (
-                            <div
-                              key={interp.id}
-                              className="rounded-lg border border-dashed border-[#C5A265] bg-[#FFFDF8] p-2.5 space-y-1.5 text-[12px]"
-                            >
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                <span className="grimoire-stamp !py-0.5 !px-1.5 !text-[10.5px]">
-                                  {AWARENESS_LABELS[interp.awareness] ?? interp.awareness}
-                                </span>
-                                {interp.directorOnly && (
-                                  <span className="rounded bg-[#F8E7E2] px-1.5 py-0.5 text-[10.5px] text-[#7A2A34]">
-                                    仅导演可见
-                                  </span>
-                                )}
-                              </div>
-                              <p className="font-serif text-[12.5px] leading-relaxed text-[#3B2E24]">
-                                {interp.hypothesis}
-                              </p>
-                              {interp.alternatives.length > 0 && (
-                                <div className="space-y-0.5 text-[11.5px] text-[#5D4A35]">
-                                  <span className="font-medium">竞争解释：</span>
-                                  <span>{interp.alternatives.join(" / ")}</span>
-                                </div>
-                              )}
-                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                {interp.supportEvidenceIds.length > 0 && (
-                                  <span className="text-[11px] text-[#3B5940]">支持：</span>
-                                )}
-                                {interp.supportEvidenceIds.map((id) => renderEvidenceChip(id))}
-                                {interp.counterEvidenceIds.length > 0 && (
-                                  <span className="text-[11px] text-[#7A2A34]">反证：</span>
-                                )}
-                                {interp.counterEvidenceIds.map((id) => renderEvidenceChip(id))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 4. 活跃议程 (Agendas) */}
-                    {activeActorView.agendas.length > 0 && (
-                      <div className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3 space-y-2">
-                        <h4 className="text-[12.5px] font-semibold text-[#2F231D]">
-                          独立议程 ({activeActorView.agendas.length})
-                        </h4>
-                        <div className="space-y-2">
-                          {activeActorView.agendas.map((agenda) => (
-                            <div
-                              key={agenda.id}
-                              className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-1 text-[12px]"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <span className="font-medium text-[#2F231D]">
-                                  {agenda.intent}
-                                </span>
-                                <span className="grimoire-stamp indigo !py-0.5 !px-1.5 !text-[10.5px]">
-                                  {AGENDA_STATUS_LABELS[agenda.status] ?? agenda.status}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap gap-2 text-[11px] text-[#6E5C48]">
-                                {agenda.authority && <span>权限：{agenda.authority}</span>}
-                                {agenda.timeWindow && <span>窗口：{agenda.timeWindow}</span>}
-                                {agenda.storyDeadline && <span>期限：{agenda.storyDeadline}</span>}
-                              </div>
-                              {agenda.preconditions.length > 0 && (
-                                <div className="text-[11px] text-[#7D6A50]">
-                                  前提：{agenda.preconditions.join("；")}
-                                </div>
-                              )}
-                              {agenda.disclosedTo.length > 0 && (
-                                <div className="text-[11px] text-[#7D6A50]">
-                                  已告知：{agenda.disclosedTo.join("、")}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 5. 人物历程与审阅 (Events + Deltas) */}
-                    <div
-                      data-testid="mind-section-events"
-                      className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-[12.5px] font-semibold text-[#2F231D]">
-                          人物历程 · 转变事件 ({activeActorView.events.length})
-                        </h4>
-                        <span className="text-[11px] text-[#7D6A50]">
-                          确认后仅自当前节点生效，不改写早先剧情
-                        </span>
-                      </div>
-
-                      {activeActorView.events.length === 0 ? (
-                        <div className="text-[11.5px] text-[#8A7455]">
-                          暂无转变事件提案或已确认转变。
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {activeActorView.events.map((evt) => {
-                            const isBusy = reviewBusyTargetId === evt.id;
-                            return (
-                              <div
-                                key={evt.id}
-                                className="rounded-lg border border-[#D4C09B] bg-[#FBF6EA] p-2.5 space-y-2 text-[12px]"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                  <span
-                                    className={`grimoire-stamp !py-0.5 !px-2 !text-[11px] ${
-                                      evt.status === "confirmed"
-                                        ? "indigo"
-                                        : evt.status === "proposed" || evt.status === "needs_review"
-                                          ? ""
-                                          : "brass"
-                                    }`}
-                                  >
-                                    {EVENT_STATUS_LABELS[evt.status] ?? evt.status}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-[#7D6A50]">
-                                    r{evt.revision}
+                                <div className="flex items-center gap-1.5">
+                                  {shift.nodeId && renderNodeChip(shift.nodeId, "节点")}
+                                  <span className="font-mono text-[12px] text-[#7D6A50]">
+                                    r{shift.revision}
                                   </span>
                                 </div>
-
-                                {evt.statusReason && (
-                                  <div className="text-[11.5px] text-[#7A2A34]">
-                                    备注：{evt.statusReason}
-                                  </div>
-                                )}
-
-                                {/* Three-timestamp read-only provenance badges */}
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {evt.originNodeIds.map((nid) => renderNodeChip(nid, "起源"))}
-                                  {evt.recognizedAtNodeId &&
-                                    renderNodeChip(evt.recognizedAtNodeId, "察觉")}
-                                  {evt.effectiveFromNodeId &&
-                                    renderNodeChip(evt.effectiveFromNodeId, "生效")}
-                                </div>
-
-                                <div className="space-y-1 text-[12px]">
-                                  {evt.failingAssumption && (
-                                    <div>
-                                      <span className="font-semibold text-[#5D4A35]">
-                                        失效前提：
-                                      </span>
-                                      <span className="text-[#2F231D]">
-                                        {evt.failingAssumption}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {evt.distinguishingChoice && (
-                                    <div>
-                                      <span className="font-semibold text-[#5D4A35]">
-                                        可验证区分选择：
-                                      </span>
-                                      <span className="text-[#2F231D]">
-                                        {evt.distinguishingChoice}
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* Before / After / Retained claims diff */}
-                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 text-[11.5px]">
-                                  <div className="rounded border border-[#E4D3B3] bg-[#FFFDF8] p-2 space-y-0.5">
-                                    <div className="font-semibold text-[#7D6A50]">原有主张</div>
-                                    {evt.beforeClaims.length > 0 ? (
-                                      evt.beforeClaims.map((c, idx) => (
-                                        <div key={idx} className="text-[#4A3826]">
-                                          · {c}
-                                        </div>
-                                      ))
-                                    ) : (
-                                      <div className="text-[#8A7455]">—</div>
-                                    )}
-                                  </div>
-                                  <div className="rounded border border-[#38487E]/35 bg-[#EEF1F8]/65 p-2 space-y-0.5">
-                                    <div className="font-semibold text-[#38487E]">变更后主张</div>
-                                    {evt.afterClaims.length > 0 ? (
-                                      evt.afterClaims.map((c, idx) => (
-                                        <div key={idx} className="text-[#2F231D]">
-                                          · {c}
-                                        </div>
-                                      ))
-                                    ) : (
-                                      <div className="text-[#8A7455]">—</div>
-                                    )}
-                                  </div>
-                                  <div className="rounded border border-[#4F6D52]/35 bg-[#FFFDF8] p-2 space-y-0.5">
-                                    <div className="font-semibold text-[#3B5940]">保留未变</div>
-                                    {evt.retainedClaims.length > 0 ? (
-                                      evt.retainedClaims.map((c, idx) => (
-                                        <div key={idx} className="text-[#4A3826]">
-                                          · {c}
-                                        </div>
-                                      ))
-                                    ) : (
-                                      <div className="text-[#8A7455]">—</div>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {evt.reinterpretsEvidenceIds.length > 0 && (
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <span className="text-[11px] text-[#7D6A50]">重释旧证：</span>
-                                    {evt.reinterpretsEvidenceIds.map((evId) =>
-                                      renderEvidenceChip(evId),
-                                    )}
-                                  </div>
-                                )}
-
-                                {/* Director Review Actions */}
-                                <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[#E4D3B3] pt-2">
-                                  {(evt.status === "proposed" || evt.status === "needs_review") && (
-                                    <>
-                                      <GrimoireButton
-                                        variant="seal"
-                                        size="sm"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          void handleReviewMindChange({
-                                            actorId: activeActorView.actor.actorId,
-                                            expectedRevision: activeActorView.revision,
-                                            targetId: evt.id,
-                                            action: "confirm_event",
-                                            successNotice: "已确认该转变事件（自当前节点生效）",
-                                          })
-                                        }
-                                      >
-                                        确认演进
-                                      </GrimoireButton>
-                                      <GrimoireButton
-                                        variant="parchment"
-                                        size="sm"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          void handleReviewMindChange({
-                                            actorId: activeActorView.actor.actorId,
-                                            expectedRevision: activeActorView.revision,
-                                            targetId: evt.id,
-                                            action: "reject_event",
-                                            successNotice: "已驳回该转变提案",
-                                          })
-                                        }
-                                      >
-                                        驳回提案
-                                      </GrimoireButton>
-                                    </>
-                                  )}
-                                  {evt.status === "confirmed" && (
-                                    <GrimoireButton
-                                      variant="parchment"
-                                      size="sm"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        void handleReviewMindChange({
-                                          actorId: activeActorView.actor.actorId,
-                                          expectedRevision: activeActorView.revision,
-                                          targetId: evt.id,
-                                          action: "withdraw_event",
-                                          successNotice: "已撤回该转变事件（已追加撤回记录，保留既有正文）",
-                                        })
-                                      }
-                                    >
-                                      撤回（保留历史）
-                                    </GrimoireButton>
-                                  )}
-                                </div>
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
 
-                      {/* Collapsible Delta Log */}
-                      {historyPage && historyPage.deltas.length > 0 && (
-                        <div className="border-t border-[#E4D3B3] pt-2 space-y-2">
-                          <button
-                            type="button"
-                            onClick={() => setDeltasExpanded((v) => !v)}
-                            className="flex w-full items-center justify-between text-[12px] font-medium text-[#5D4A35] hover:text-[#2F231D] cursor-pointer"
-                          >
-                            <span>增量变更日志 ({historyPage.deltas.length})</span>
-                            <span>{deltasExpanded ? "收起 ▲" : "展开 ▼"}</span>
-                          </button>
-
-                          {deltasExpanded && (
-                            <div className="space-y-1.5">
-                              {historyPage.deltas.map((delta) => (
-                                <div
-                                  key={delta.id}
-                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-2.5 py-1.5 text-[11.5px]"
-                                >
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {renderNodeChip(delta.nodeId, "节点")}
-                                    <span className="font-mono text-[#38487E]">
-                                      r{delta.baseRevision}→r{delta.revision}
-                                    </span>
-                                    <span className="rounded bg-[#FFFDF8] px-1.5 py-0.5 text-[#5D4A35]">
-                                      {delta.origin}
-                                    </span>
-                                    <span className="text-[#7D6A50]">
-                                      {delta.ops.length} 项变更
-                                    </span>
-                                  </div>
-                                  <span className="font-mono text-[11px] text-[#8A7455]">
-                                    {formatShortTime(delta.createdAt) ?? ""}
-                                  </span>
+                              {shift.summary && (
+                                <p className="text-[13px] leading-[1.6] text-[#2F231D]">
+                                  {shift.summary}
+                                </p>
+                              )}
+                              {shift.failingPremise && (
+                                <div className="text-[12.5px] text-[#7A2A34]">
+                                  <span className="font-semibold">失灵旧前提：</span>
+                                  <span>{shift.failingPremise}</span>
                                 </div>
-                              ))}
+                              )}
 
-                              {typeof historyPage.nextCursor === "number" && (
-                                <div className="flex justify-center pt-1">
-                                  <GrimoireButton
-                                    variant="parchment"
-                                    size="sm"
-                                    disabled={loadingMoreDeltas}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <div className="flex flex-wrap gap-1.5">
+                                  {shift.evidenceIds.map((evId) => renderEvidenceChip(evId))}
+                                </div>
+                                {!shift.reverted && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
                                     onClick={() =>
-                                      void fetchMindHistory({
+                                      void handleReviewMindChange({
                                         actorId: activeActorView.actor.actorId,
-                                        cursor: historyPage.nextCursor,
-                                        appendDeltas: true,
+                                        expectedRevision: activeActorView.revision,
+                                        targetId: shift.id,
+                                        action: "revert_ideology_shift",
+                                        reason: "导演手动回滚滑动",
+                                        successNotice: "已回滚此次滑动并恢复先前张力状态",
                                       })
                                     }
+                                    className="rounded-full border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] font-medium text-[#7A2A34] hover:border-[#7A2A34] disabled:opacity-45 cursor-pointer"
                                   >
-                                    {loadingMoreDeltas ? "加载中…" : "加载更早变更"}
-                                  </GrimoireButton>
-                                </div>
+                                    回滚此次滑动
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 4. 认知边界 (Beliefs) */}
+                <div
+                  data-testid="mind-section-beliefs"
+                  className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-[13.5px] font-semibold text-[#2F231D]">
+                      认知边界与信念 ({activeActorView.beliefs.length})
+                    </h4>
+                    <span className="text-[12px] text-[#7D6A50]">
+                      区分已确知、存疑与被误导的信息渠道
+                    </span>
+                  </div>
+                  {activeActorView.beliefs.length === 0 ? (
+                    <div className="text-[13px] text-[#8A7455]">暂无独立信念条目。</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {activeActorView.beliefs.map((belief) => (
+                        <div
+                          key={belief.id}
+                          className={`rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-1 text-[13px] ${
+                            belief.supersededBy ? "opacity-65" : ""
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="grimoire-stamp indigo !py-0.5 !px-2 !text-[12px]">
+                                {BELIEF_LEVEL_LABELS[belief.level] ?? belief.level}
+                              </span>
+                              <span className="font-medium text-[#2F231D]">{belief.factRef}</span>
+                              {belief.supersededBy && (
+                                <span className="rounded bg-[#F5ECD9] px-1.5 py-0.5 text-[12px] text-[#8A7455]">
+                                  已被后续认知取代
+                                </span>
                               )}
                             </div>
+                            {belief.asOfNodeId && renderNodeChip(belief.asOfNodeId, "节点")}
+                          </div>
+                          <p className="text-[13px] leading-relaxed text-[#3B2E24]">
+                            {belief.believedDetail}
+                          </p>
+                          {belief.openQuestion && (
+                            <div className="rounded bg-[#FFFDF8] px-2.5 py-1 text-[12.5px] text-[#7A541C]">
+                              未解疑问：{belief.openQuestion}
+                            </div>
                           )}
+                          <div className="text-[12px] text-[#7D6A50]">渠道：{belief.source}</div>
                         </div>
-                      )}
+                      ))}
                     </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
+                  )}
+                </div>
 
-          <DirectorCuratedRulesSection
-            activeSessionId={activeSessionId}
-            activeCardId={activeCardId}
-            defaultCardRevision={defaultCardRevision}
-            onShowNotice={onShowNotice}
-          />
-        </section>
+                {/* 5. 独立议程 (Agendas) */}
+                {activeActorView.agendas.length > 0 && (
+                  <div className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3.5 space-y-2">
+                    <h4 className="text-[13.5px] font-semibold text-[#2F231D]">
+                      独立议程 ({activeActorView.agendas.length})
+                    </h4>
+                    <div className="space-y-2">
+                      {activeActorView.agendas.map((agenda) => (
+                        <div
+                          key={agenda.id}
+                          className="rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] p-2.5 space-y-1 text-[13px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-medium text-[#2F231D]">{agenda.intent}</span>
+                            <span className="grimoire-stamp indigo !py-0.5 !px-2 !text-[12px]">
+                              {AGENDA_STATUS_LABELS[agenda.status] ?? agenda.status}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-2 text-[12px] text-[#6E5C48]">
+                            {agenda.authority && <span>权限：{agenda.authority}</span>}
+                            {agenda.timeWindow && <span>窗口：{agenda.timeWindow}</span>}
+                            {agenda.storyDeadline && <span>期限：{agenda.storyDeadline}</span>}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. Collapsible Delta Log */}
+                {historyPage && historyPage.deltas.length > 0 && (
+                  <div className="rounded-xl border border-[#D4C09B] bg-[#FFFDF8] p-3.5 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setDeltasExpanded((v) => !v)}
+                      className="flex w-full items-center justify-between text-[13px] font-medium text-[#5D4A35] hover:text-[#2F231D] cursor-pointer"
+                    >
+                      <span>增量变更日志 ({historyPage.deltas.length})</span>
+                      <span>{deltasExpanded ? "收起 ▲" : "展开 ▼"}</span>
+                    </button>
+
+                    {deltasExpanded && (
+                      <div className="space-y-1.5">
+                        {historyPage.deltas.map((delta) => (
+                          <div
+                            key={delta.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-2.5 py-1.5 text-[12.5px]"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {renderNodeChip(delta.nodeId, "节点")}
+                              <span className="font-mono text-[#38487E]">
+                                r{delta.baseRevision}→r{delta.revision}
+                              </span>
+                              <span className="rounded bg-[#FFFDF8] px-1.5 py-0.5 text-[#5D4A35]">
+                                {delta.origin}
+                              </span>
+                              <span className="text-[#7D6A50]">
+                                {delta.ops.length} 项变更
+                              </span>
+                            </div>
+                            <span className="font-mono text-[12px] text-[#8A7455]">
+                              {formatShortTime(delta.createdAt) ?? ""}
+                            </span>
+                          </div>
+                        ))}
+
+                        {typeof historyPage.nextCursor === "number" && (
+                          <div className="flex justify-center pt-1">
+                            <GrimoireButton
+                              variant="parchment"
+                              size="sm"
+                              disabled={loadingMoreDeltas}
+                              onClick={() =>
+                                void fetchMindHistory({
+                                  actorId: activeActorView.actor.actorId,
+                                  cursor: historyPage.nextCursor,
+                                  appendDeltas: true,
+                                })
+                              }
+                            >
+                              {loadingMoreDeltas ? "加载中…" : "加载更早变更"}
+                            </GrimoireButton>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       )}
-    </>
+
+      <DirectorCuratedRulesSection
+        activeSessionId={activeSessionId}
+        activeCardId={activeCardId}
+        defaultCardRevision={defaultCardRevision}
+        onShowNotice={onShowNotice}
+      />
+    </section>
   );
 };
