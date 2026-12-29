@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–15 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–16 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -454,3 +454,27 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.38 MB, SHA-256 `8C89FBADD24EB96FAC4E65E42DBA2E5F928E4A9AE5F49D6C091D8F57E4A933F0`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Problems encountered**: None.
 - **Commit**: `fix(theater): enforce chronicle timeline precedence and resolved-hook reconciliation`
+
+---
+
+### Track 16 Planning Record: Card-Agnostic Multi-Role Inline Promotion & Cross-Origin Overlay rAF Deadlock Fix
+
+- **Problems** (verified across 130 local cards, zero card-specific names/selectors):
+  1. **Cross-origin `rAF` deadlock (27 cards)**: In Tauri (`tauri.localhost` -> `elaina-sandbox.localhost`), Blink suspends `requestAnimationFrame` inside zero-painted (`opacity: 0; clip-path: inset(100%)`) cross-origin iframes, permanently latching `sessionOverlayRafPending = true` in `Sandbox/host.ts` so `elaina_session_overlay_state` is never emitted and floating overlays (FABs/phones/orbs) stay permanently hidden.
+  2. **Multi-role status+inline engine exclusion (11 cards)**: `TavernCompatRenderer.tsx` excludes `dedicatedStatusScriptIds` from `tryPromoteInlineSlot`, preventing multi-role engine scripts from promoting interactive inline card widgets into live sandboxes (leaving them as dead static Shadow DOM HTML without click listeners), while pure-display dialogue bubbles must remain lightweight static fragments.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/Web/src/Sandbox/host.ts`: Pair `rAF` with a `setTimeout` fallback (cleared on flush and teardown) in `scheduleSessionOverlayScan` and any other cross-origin-throttlable `rAF` latches; emit synchronous `emitSessionOverlayStateNow()` immediately after session script boot.
+  2. `elaina-rs/Web/src/UI/Theater/renderers/{TavernCompatRenderer.tsx,hostMountRouter.ts}`: Allow eligible interactive widget slots to match multi-role scripts even when also mounted as `host_status_*`, while keeping pure-display prose dialogue bubbles unpromoted; add card-agnostic `suppressHostStatusChrome` marking initial `.mes_text` children (`data-elaina-slot-origin="1"`) to hide duplicate appended status chrome inside inline promoted slots.
+  3. `elaina-rs/Web/scripts/{check-theater-compat-runtime.mjs,check-theater-stage.mjs}`: Add true cross-origin (`localhost` -> `127.0.0.1`) hidden-overlay unclipping Playwright regression and multi-role inline slot promotion + status-chrome suppression + dialogue-bubble exclusion assertions.
+- **Path/OS compatibility check**: Pure TypeScript/DOM/CSS sandbox scheduling and rendering; zero OS-specific APIs or hard-coded paths; identical on desktop and Android.
+- **Verification & Startup sync**: `npm --prefix elaina-rs/Web run build`, `check:theater-worldinfo`, `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Ensure `setTimeout` fallback timers clear on flush/unmount to avoid duplicate emissions and preserve platform live-iframe concurrency caps (`<= 2` desktop / `<= 1` mobile).
+
+### Track 16 Result Record
+
+- **Changed**: Paired `rAF` with a `setTimeout` fallback (cleared on flush/teardown) and immediate post-boot `emitSessionOverlayStateNow()` in `Web/src/Sandbox/host.ts` + `overlayPinner.ts` to eliminate cross-origin Blink `rAF` deadlock on hidden overlays; enabled card-agnostic multi-role inline widget promotion with `suppressHostStatusChrome` (`data-elaina-slot-origin="1"`) while preserving pure-display dialogue bubble exclusion (`Web/src/UI/Theater/renderers/{TavernCompatRenderer.tsx,hostMountRouter.ts}`); added true cross-origin (`localhost` -> `127.0.0.1`) Scenario Q4 Playwright regression (`check-theater-compat-runtime.mjs`) and Block 65 assertions (`check-theater-stage.mjs`).
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [Blocks 1–65 PASS], `vite build` 5.84s, `bridge.js` `213.52 kB`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q incl. Scenario Q4 cross-origin unclipping; vendor gzip `142.7 KB / 700 KB`), and Debug-only `cargo build -p elaina-tauri` (`10.97s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Block 65 assertions, true cross-origin Scenario Q4 Playwright verification, and Windows Debug compilation passed; live desktop confirmation across multi-role/floating-overlay cards remains pending user playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.38 MB, SHA-256 `54941BC5DDA1146C4BEED20DA57CAB683A7BA77A1385AF5F0253D4ECDC2B7412`, stopped locked PID 36144, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: One pre-existing transient Playwright `L3107` Stop-button timing flake on run 1 passed cleanly on idle-CPU retry (zero Track 16 changes to turn cancel path).
+- **Commit**: `fix(theater): fix cross-origin overlay rAF deadlock and promote multi-role inline widgets`

@@ -3280,7 +3280,12 @@ export function bootSandboxHost(): void {
   let lastEmittedCapabilitySig = "";
   let lastEmittedOverlaySig = "";
   let sessionOverlayRafPending = false;
+  let sessionOverlayRafId = 0;
+  let sessionOverlayFallbackTimer = 0;
   let sessionOverlayBootTimers: number[] = [];
+  let healthRecoveryPending = false;
+  let healthRecoveryRafId = 0;
+  let healthRecoveryFallbackTimer = 0;
   let sessionOverlayPointerDown = false;
   let sessionOverlayDragging = false;
   let sessionOverlayPointerStart: { x: number; y: number } | null = null;
@@ -3317,13 +3322,29 @@ export function bootSandboxHost(): void {
     }
   };
   let heightRafPending = false;
+  let heightRafId = 0;
+  let heightFallbackTimer = 0;
   const scheduleReportHeight = () => {
-    if (heightRafPending) return;
+    if (teardownDone || heightRafPending) return;
     heightRafPending = true;
-    window.requestAnimationFrame(() => {
+    const flush = () => {
+      if (!heightRafPending) return;
       heightRafPending = false;
-      reportHeight(rpc);
-    });
+      if (heightRafId) {
+        window.cancelAnimationFrame(heightRafId);
+        heightRafId = 0;
+      }
+      if (heightFallbackTimer) {
+        window.clearTimeout(heightFallbackTimer);
+        heightFallbackTimer = 0;
+      }
+      if (!teardownDone) {
+        reportHeight(rpc);
+      }
+    };
+    heightRafId = window.requestAnimationFrame(flush);
+    // Guarantee flush even when cross-origin subframe rAF is throttled while hidden/offscreen.
+    heightFallbackTimer = window.setTimeout(flush, 32);
   };
   const collectSandboxZoomableGallery = (): Array<{ url: string; alt?: string }> => {
     const root = getLiveMountRoot() ?? document.body;
@@ -3625,10 +3646,23 @@ export function bootSandboxHost(): void {
     if (!isSessionScriptHostMode || teardownDone) return;
     if (sessionOverlayRafPending) return;
     sessionOverlayRafPending = true;
-    window.requestAnimationFrame(() => {
+    const flush = () => {
+      if (!sessionOverlayRafPending) return;
       sessionOverlayRafPending = false;
+      if (sessionOverlayRafId) {
+        window.cancelAnimationFrame(sessionOverlayRafId);
+        sessionOverlayRafId = 0;
+      }
+      if (sessionOverlayFallbackTimer) {
+        window.clearTimeout(sessionOverlayFallbackTimer);
+        sessionOverlayFallbackTimer = 0;
+      }
       emitSessionOverlayStateNow();
-    });
+    };
+    sessionOverlayRafId = window.requestAnimationFrame(flush);
+    // Cross-origin iframes clipped with `clip-path: inset(100%)` / `opacity: 0` have `rAF`
+    // suspended by Blink/WebView2 render throttling; always guarantee a timer-driven scan.
+    sessionOverlayFallbackTimer = window.setTimeout(flush, 32);
   };
 
   const onSessionOverlayPointerDown = (ev: PointerEvent) => {
@@ -4290,6 +4324,9 @@ export function bootSandboxHost(): void {
     if (!isSessionScriptHostMode) {
       overlayPinner.schedule(undefined, true);
     } else {
+      // Emit synchronously right after boot so synchronously-mounted overlays (e.g. fixed FABs
+      // appended to `document.documentElement`) unclip on frame 0 without waiting on throttled rAF.
+      emitSessionOverlayStateNow();
       scheduleSessionOverlayScan();
       for (const timer of sessionOverlayBootTimers) {
         window.clearTimeout(timer);
@@ -4404,8 +4441,23 @@ export function bootSandboxHost(): void {
           } else {
             scheduleReportHeight();
           }
-          if (lastHealthWasEmpty) {
-            window.requestAnimationFrame(maybeRecoverHealthOnLateContent);
+          if (lastHealthWasEmpty && !healthRecoveryPending) {
+            healthRecoveryPending = true;
+            const flushHealthRecovery = () => {
+              if (!healthRecoveryPending) return;
+              healthRecoveryPending = false;
+              if (healthRecoveryRafId) {
+                window.cancelAnimationFrame(healthRecoveryRafId);
+                healthRecoveryRafId = 0;
+              }
+              if (healthRecoveryFallbackTimer) {
+                window.clearTimeout(healthRecoveryFallbackTimer);
+                healthRecoveryFallbackTimer = 0;
+              }
+              maybeRecoverHealthOnLateContent();
+            };
+            healthRecoveryRafId = window.requestAnimationFrame(flushHealthRecovery);
+            healthRecoveryFallbackTimer = window.setTimeout(flushHealthRecovery, 32);
           }
         }
       });
@@ -4512,6 +4564,34 @@ export function bootSandboxHost(): void {
       window.clearTimeout(timer);
     }
     sessionOverlayBootTimers = [];
+    sessionOverlayRafPending = false;
+    if (sessionOverlayRafId) {
+      window.cancelAnimationFrame(sessionOverlayRafId);
+      sessionOverlayRafId = 0;
+    }
+    if (sessionOverlayFallbackTimer) {
+      window.clearTimeout(sessionOverlayFallbackTimer);
+      sessionOverlayFallbackTimer = 0;
+    }
+    heightRafPending = false;
+    if (heightRafId) {
+      window.cancelAnimationFrame(heightRafId);
+      heightRafId = 0;
+    }
+    if (heightFallbackTimer) {
+      window.clearTimeout(heightFallbackTimer);
+      heightFallbackTimer = 0;
+    }
+    healthRecoveryPending = false;
+    if (healthRecoveryRafId) {
+      window.cancelAnimationFrame(healthRecoveryRafId);
+      healthRecoveryRafId = 0;
+    }
+    if (healthRecoveryFallbackTimer) {
+      window.clearTimeout(healthRecoveryFallbackTimer);
+      healthRecoveryFallbackTimer = 0;
+    }
+    overlayPinner.dispose();
     sessionOverlayPointerDown = false;
     sessionOverlayDragging = false;
     sessionOverlayPointerStart = null;

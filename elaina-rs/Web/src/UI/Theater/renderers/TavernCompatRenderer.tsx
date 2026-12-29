@@ -63,6 +63,8 @@ import {
   buildHostMountSlotWidgetHtml,
   extractStyleSelectorTokens,
   findMatchingInteractiveMountScripts,
+  isEligibleMultiRoleInlineSlotHtml,
+  isPureDisplayDialogueBubbleHtml,
 } from "./hostMountRouter";
 import { isStaticCssOnlyHtmlMarkup } from "./theaterDisplayRegex";
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
@@ -551,8 +553,9 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
       };
     }
 
-    // Guard against double-mounting any script already owned by a dedicated status bar or host opening.
-    const excludedInlineScriptIds = new Set<string>(dedicatedStatusScriptIds);
+    // Guard against double-mounting any script already owned by a host opening or inline slot,
+    // while keeping multi-role dedicated status scripts eligible for genuine interactive inline slots.
+    const excludedInlineScriptIds = new Set<string>();
     for (const w of prepared.inlineWidgets) {
       if (w.id.startsWith("host_opening_")) {
         excludedInlineScriptIds.add(w.id.slice("host_opening_".length));
@@ -569,6 +572,9 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
     const inlineCandidateScripts = (sessionHelperScripts ?? []).filter(
       (sc) => sc.enabled && !excludedInlineScriptIds.has(sc.id),
     );
+    const nonStatusInlineCandidateScripts = inlineCandidateScripts.filter(
+      (sc) => !dedicatedStatusScriptIds.has(sc.id),
+    );
     const isOpeningFloor = widgetSeedContext.currentMessageId === 0;
 
     const tryPromoteInlineSlot = (
@@ -577,8 +583,26 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
       slotHtml: string,
     ): TavernCompatHtmlWidgetItem | null => {
       if (inlineCandidateScripts.length === 0) return null;
-      const matched = findMatchingInteractiveMountScripts(slotHtml, inlineCandidateScripts);
+      if (isPureDisplayDialogueBubbleHtml(slotHtml)) return null;
+      let matched = findMatchingInteractiveMountScripts(slotHtml, inlineCandidateScripts);
       if (matched.length === 0) return null;
+      const matchedHasDedicatedStatus = matched.some((sc) =>
+        dedicatedStatusScriptIds.has(sc.id),
+      );
+      if (
+        matchedHasDedicatedStatus &&
+        !isEligibleMultiRoleInlineSlotHtml(slotHtml, matched)
+      ) {
+        if (nonStatusInlineCandidateScripts.length === 0) return null;
+        matched = findMatchingInteractiveMountScripts(
+          slotHtml,
+          nonStatusInlineCandidateScripts,
+        );
+        if (matched.length === 0) return null;
+      }
+      const suppressHostStatusChrome = matched.some((sc) =>
+        dedicatedStatusScriptIds.has(sc.id),
+      );
       const resolvedTitle = slotName || matched[0]?.name || "卡内交互组件";
       return {
         id: slotId,
@@ -587,6 +611,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
           messageId: widgetSeedContext.currentMessageId,
           title: resolvedTitle,
           isOpening: isOpeningFloor,
+          ...(suppressHostStatusChrome ? { suppressHostStatusChrome: true } : {}),
         }),
         isStatusWidget: false,
         isStaticLightHtml: false,

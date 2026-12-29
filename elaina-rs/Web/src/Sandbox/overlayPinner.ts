@@ -243,6 +243,10 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
   } = options;
   let viewport: SandboxVisibleViewport | null = null;
   let scheduled = false;
+  let disposed = false;
+  let scheduleDelayTimer = 0;
+  let scheduleRafId = 0;
+  let scheduleFallbackTimer = 0;
   let lastRunAt = 0;
   let lastPromotedAt = 0;
   let lastPromotedSrc = "";
@@ -528,6 +532,7 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
   };
 
   const schedule = (candidates?: Iterable<HTMLElement>, forceFullScan = false) => {
+    if (disposed) return;
     if (forceFullScan) {
       fullScanNeeded = true;
     } else if (candidates) {
@@ -538,11 +543,30 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
     if (scheduled) return;
     scheduled = true;
     const wait = Math.max(0, 120 - (Date.now() - lastRunAt));
-    window.setTimeout(() => {
-      window.requestAnimationFrame(() => {
+    scheduleDelayTimer = window.setTimeout(() => {
+      scheduleDelayTimer = 0;
+      if (disposed) {
         scheduled = false;
-        run();
-      });
+        return;
+      }
+      const flush = () => {
+        if (!scheduled) return;
+        scheduled = false;
+        if (scheduleRafId) {
+          window.cancelAnimationFrame(scheduleRafId);
+          scheduleRafId = 0;
+        }
+        if (scheduleFallbackTimer) {
+          window.clearTimeout(scheduleFallbackTimer);
+          scheduleFallbackTimer = 0;
+        }
+        if (!disposed) {
+          run();
+        }
+      };
+      scheduleRafId = window.requestAnimationFrame(flush);
+      // Guarantee flush even when cross-origin subframe rAF is throttled while hidden/clipped.
+      scheduleFallbackTimer = window.setTimeout(flush, 32);
     }, wait);
   };
 
@@ -586,5 +610,21 @@ export function createFixedOverlayPinner(options: FixedOverlayPinnerOptions) {
       return lastPromotedAt;
     },
     schedule,
+    dispose() {
+      disposed = true;
+      scheduled = false;
+      if (scheduleDelayTimer) {
+        window.clearTimeout(scheduleDelayTimer);
+        scheduleDelayTimer = 0;
+      }
+      if (scheduleRafId) {
+        window.cancelAnimationFrame(scheduleRafId);
+        scheduleRafId = 0;
+      }
+      if (scheduleFallbackTimer) {
+        window.clearTimeout(scheduleFallbackTimer);
+        scheduleFallbackTimer = 0;
+      }
+    },
   };
 }

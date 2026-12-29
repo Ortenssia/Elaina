@@ -5856,6 +5856,204 @@ try {
     );
   }
 
+  // 65. Track 16B: Multi-Role Status+Inline Slot Promotion, Status Chrome Suppression &
+  // Pure-Display Dialogue Bubble / Anchor `<details>` Guard (100% card-agnostic)
+  {
+    const hostMountRouterPath65 = join(
+      webRoot,
+      "src",
+      "UI",
+      "Theater",
+      "renderers",
+      "hostMountRouter.ts",
+    );
+    const hostMountRouterSrc65 = readFileSync(hostMountRouterPath65, "utf8");
+    const tavernCompatSrc65 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "renderers", "TavernCompatRenderer.tsx"),
+      "utf8",
+    );
+
+    writeFileSync(
+      join(tempDir, "sessionScriptHostStub65.mjs"),
+      [
+        'export function buildSafeDynamicImportBootstrapScript() { return ""; }',
+        "export function transformSessionScriptForScopedAsync(code) { return code; }",
+      ].join("\n"),
+      "utf8",
+    );
+    const hostMountTranspiled65 = ts.transpileModule(hostMountRouterSrc65, {
+      compilerOptions: {
+        module: ts.ModuleKind.ES2022,
+        target: ts.ScriptTarget.ES2022,
+        importsNotUsedAsValues: ts.ImportsNotUsedAsValues.Remove,
+      },
+    }).outputText
+      .replaceAll('from "../TheaterSessionScriptHost"', 'from "./sessionScriptHostStub65.mjs"')
+      .replaceAll('from "./theaterDisplayRegex"', 'from "./theaterDisplayRegex.mjs"');
+    const outHostMountPath65 = join(tempDir, "hostMountRouter65.mjs");
+    writeFileSync(outHostMountPath65, hostMountTranspiled65, "utf8");
+    const hostMountMod65 = await import(
+      `${pathToFileURL(outHostMountPath65).href}?v65=${Date.now()}`
+    );
+
+    const multiRoleScript65 = {
+      id: "multi_role_engine_65",
+      name: "Multi-Role Status + Inline Engine",
+      enabled: true,
+      content: `
+        function mountStatusBar(mesText) {
+          const ribbon = document.createElement("div");
+          ribbon.id = "demo-status-ribbon";
+          ribbon.innerHTML = "<button>Status</button>";
+          ribbon.addEventListener("click", () => {});
+          mesText.appendChild(ribbon);
+        }
+        function hydrateCards(root) {
+          for (const box of root.querySelectorAll(".demo-card-box, [data-demo-mount='inline']")) {
+            const btn = document.createElement("button");
+            btn.addEventListener("click", () => {});
+            box.appendChild(btn);
+          }
+          for (const dlg of root.querySelectorAll(".demo-dlg, .la-dlg-card")) {
+            const sp = dlg.getAttribute("data-la-speaker") || dlg.getAttribute("data-demo");
+            dlg.setAttribute("data-styled", sp || "1");
+          }
+        }
+        function attachAboveAnchor(text) {
+          const holder = document.createElement("div");
+          holder.innerHTML = "bar";
+          const first = text.querySelector("details.demo-fold");
+          if (first) text.insertBefore(holder, first);
+        }
+      `,
+    };
+
+    const interactiveDetailsScript65 = {
+      id: "interactive_details_engine_65",
+      name: "Interactive Details Engine",
+      enabled: true,
+      content: `
+        function hydrateSecretDetails(root) {
+          for (const det of root.querySelectorAll("details.demo-secret-card")) {
+            if (det.classList.contains("demo-secret-card")) {
+              const btn = document.createElement("button");
+              btn.addEventListener("click", () => { det.innerHTML = "unlocked"; });
+              det.appendChild(btn);
+            }
+          }
+        }
+      `,
+    };
+
+    // 65.1 Structured `<pre>` payload card & empty/stub mount container are eligible and emit
+    // status chrome suppression (`data-elaina-slot-origin="1"` + `data-elaina-suppress-status-chrome="1"`)
+    const prePayloadCardHtml =
+      '<div class="demo-card-box" data-demo="card"><pre>{"tab":1,"items":["a","b"]}</pre></div>';
+    const stubMountCardHtml =
+      '<div class="demo-inline-mount" data-demo-mount="inline" role="status"></div>';
+
+    assert.equal(
+      hostMountMod65.isPureDisplayDialogueBubbleHtml(prePayloadCardHtml),
+      false,
+      "<pre> payload card must NOT be classified as a pure-display dialogue bubble",
+    );
+    assert.equal(
+      hostMountMod65.isEligibleMultiRoleInlineSlotHtml(prePayloadCardHtml, [multiRoleScript65]),
+      true,
+      "<pre> payload card must be eligible for multi-role inline promotion",
+    );
+    assert.equal(
+      hostMountMod65.isEligibleMultiRoleInlineSlotHtml(stubMountCardHtml, [multiRoleScript65]),
+      true,
+      "empty/stub mount container must be eligible for multi-role inline promotion",
+    );
+
+    const matchedPre65 = hostMountMod65.findMatchingInteractiveMountScripts(prePayloadCardHtml, [
+      multiRoleScript65,
+    ]);
+    assert.equal(matchedPre65.length, 1, "<pre> payload card must match multi-role script");
+    const builtSuppressedHtml65 = hostMountMod65.buildHostMountSlotWidgetHtml(
+      prePayloadCardHtml,
+      matchedPre65,
+      { messageId: 3, title: "Demo Card", suppressHostStatusChrome: true },
+    );
+    assert.ok(
+      builtSuppressedHtml65.includes('data-elaina-suppress-status-chrome="1"'),
+      "suppressHostStatusChrome must emit data-elaina-suppress-status-chrome='1' on .mes_text",
+    );
+    assert.ok(
+      builtSuppressedHtml65.includes('data-elaina-slot-origin="1"') &&
+        builtSuppressedHtml65.includes('setAttribute("data-elaina-slot-origin", "1")'),
+      "suppressHostStatusChrome must tag initial .mes_text children with data-elaina-slot-origin='1' and emit generic CSS suppression rule",
+    );
+
+    // 65.2 Pure-display dialogue bubbles must NEVER be promoted
+    const dlgBubbleA =
+      '<div class="demo-dlg" data-demo="dlg"><div><span>Alice</span></div><div>Hello there!</div></div>';
+    const dlgBubbleB =
+      '<div class="la-dlg-card" data-la-speaker="Alice"><div class="la-dlg-body">Good morning.</div></div>';
+    assert.equal(
+      hostMountMod65.isPureDisplayDialogueBubbleHtml(dlgBubbleA),
+      true,
+      "class='demo-dlg' data-demo='dlg' must be detected as a pure-display dialogue bubble",
+    );
+    assert.equal(
+      hostMountMod65.isPureDisplayDialogueBubbleHtml(dlgBubbleB),
+      true,
+      "class='la-dlg-card' data-la-speaker='Alice' must be detected as a pure-display dialogue bubble",
+    );
+    assert.equal(
+      hostMountMod65.isEligibleMultiRoleInlineSlotHtml(dlgBubbleA, [multiRoleScript65]),
+      false,
+      "pure-display dialogue bubble A must NOT be eligible for multi-role inline promotion",
+    );
+    assert.equal(
+      hostMountMod65.isEligibleMultiRoleInlineSlotHtml(dlgBubbleB, [multiRoleScript65]),
+      false,
+      "pure-display dialogue bubble B must NOT be eligible for multi-role inline promotion",
+    );
+
+    // 65.3 Pure `insertBefore`-anchor `<details>` is NOT promoted, while interactive `<details>` IS promoted
+    const anchorDetailsHtml =
+      '<details class="demo-fold"><summary>Fold Title</summary><div>Plain prose inside foldout.</div></details>';
+    const interactiveDetailsHtml =
+      '<details class="demo-secret-card"><summary>Hidden Scene</summary><div>Locked content body.</div></details>';
+    assert.equal(
+      hostMountMod65.isEligibleMultiRoleInlineSlotHtml(anchorDetailsHtml, [multiRoleScript65]),
+      false,
+      "insertBefore-anchor <details> must NOT be promoted by a multi-role status script",
+    );
+    assert.equal(
+      hostMountMod65.isEligibleMultiRoleInlineSlotHtml(interactiveDetailsHtml, [
+        interactiveDetailsScript65,
+      ]),
+      true,
+      "interactive <details> with click/mutation binding MUST be eligible for multi-role inline promotion",
+    );
+
+    // 65.4 TavernCompatRenderer wiring invariants
+    assert.doesNotMatch(
+      tavernCompatSrc65,
+      /new Set<string>\(dedicatedStatusScriptIds\)/,
+      "TavernCompatRenderer must NOT blanket-exclude dedicatedStatusScriptIds from inlineCandidateScripts",
+    );
+    assert.match(
+      tavernCompatSrc65,
+      /if \(isPureDisplayDialogueBubbleHtml\(slotHtml\)\) return null;/,
+      "TavernCompatRenderer tryPromoteInlineSlot must short-circuit pure-display dialogue bubbles",
+    );
+    assert.match(
+      tavernCompatSrc65,
+      /isEligibleMultiRoleInlineSlotHtml\(slotHtml,\s*matched\)/,
+      "TavernCompatRenderer must gate multi-role dedicatedStatusScriptIds promotion via isEligibleMultiRoleInlineSlotHtml",
+    );
+    assert.match(
+      tavernCompatSrc65,
+      /suppressHostStatusChrome:\s*true/,
+      "TavernCompatRenderer must pass suppressHostStatusChrome: true when promoting via a dedicatedStatusScriptIds script",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

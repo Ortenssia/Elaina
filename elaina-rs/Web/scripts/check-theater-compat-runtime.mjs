@@ -5313,6 +5313,168 @@ async function runPlaywrightSandboxChecks() {
       `Q3 host-mount slot must run with 0 scriptErrors, got: ${JSON.stringify(q3After.scriptErrors)}`,
     );
 
+    // Q4: True cross-origin (`localhost` -> `127.0.0.1`) hidden/clipped session-script overlay unclipping
+    // Verifies `scheduleSessionOverlayScan` + boot emit do NOT deadlock when Blink suspends `rAF`
+    // inside a zero-painted (`opacity: 0; clip-path: inset(100%)`) cross-origin iframe.
+    const crossOriginParentUrl = `http://localhost:${address.port}`;
+    const q4Page = await bundleGContext.newPage();
+    await q4Page.goto(`${crossOriginParentUrl}/harness.html`);
+    const q4Res = await q4Page.evaluate(
+      ({ iframeOrigin, parentOrigin, seed: s }) => {
+        return new Promise((resolveQ4, rejectQ4) => {
+          const timeout = setTimeout(
+            () => rejectQ4(new Error("Timeout waiting for cross-origin Q4 session overlay unclipping")),
+            10000,
+          );
+          const mount = document.getElementById("mount");
+          mount.innerHTML = "";
+
+          // Mirror TheaterSessionScriptHost.tsx initial zero-painted overlay wrapper exactly.
+          const wrapper = document.createElement("div");
+          wrapper.id = "q4-overlay-wrapper";
+          wrapper.style.position = "fixed";
+          wrapper.style.inset = "0";
+          wrapper.style.zIndex = "45";
+          wrapper.style.opacity = "0";
+          wrapper.style.pointerEvents = "none";
+          wrapper.style.clipPath = "inset(100%)";
+
+          const inner = document.createElement("div");
+          inner.style.width = "100%";
+          inner.style.height = "100%";
+
+          const iframe = document.createElement("iframe");
+          iframe.id = "bundle-g-q4-cross-origin-frame";
+          iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+          iframe.style.display = "block";
+          iframe.style.width = "100%";
+          iframe.style.height = "100%";
+          iframe.style.border = "0";
+          const id = "sc_bundle_g_q4_cross_origin_overlay";
+          iframe.src = `${iframeOrigin}/host.html?id=${encodeURIComponent(id)}&parentOrigin=${encodeURIComponent(parentOrigin)}`;
+
+          inner.appendChild(iframe);
+          wrapper.appendChild(inner);
+          mount.appendChild(wrapper);
+
+          const overlayEvents = [];
+          let lastDiagnostics = null;
+          let settled = false;
+
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            window.removeEventListener("message", onMsg);
+            resolveQ4({
+              parentOrigin: window.location.origin,
+              iframeOrigin,
+              overlayEvents,
+              wrapperOpacity: window.getComputedStyle(wrapper).opacity,
+              wrapperClipPath: window.getComputedStyle(wrapper).clipPath,
+              wrapperPointerEvents: window.getComputedStyle(wrapper).pointerEvents,
+              scriptErrors: lastDiagnostics?.scriptErrors || [],
+            });
+          };
+
+          const sessionHostHtml = [
+            "<!DOCTYPE html><html><head><meta charset='UTF-8'/><style>",
+            "html,body{margin:0;padding:0;background:transparent;}",
+            "#q4-floating-fab{position:fixed;left:24px;top:360px;width:52px;height:52px;border-radius:16px;background:#1e293b;color:#fff;display:flex;align-items:center;justify-content:center;z-index:2147483640;}",
+            "#q4-late-fab{position:fixed;right:24px;top:360px;width:44px;height:44px;border-radius:12px;background:#0f766e;color:#fff;display:flex;align-items:center;justify-content:center;z-index:2147483640;}",
+            "</style></head><body>",
+            "<div id='elaina-script-host-slot'></div>",
+            "<script>",
+            "(function(){",
+            "  setTimeout(function(){",
+            "    var fab = document.createElement('div');",
+            "    fab.id = 'q4-floating-fab';",
+            "    fab.setAttribute('role', 'button');",
+            "    fab.textContent = 'FAB';",
+            "    document.documentElement.appendChild(fab);",
+            "  }, 80);",
+            "  setTimeout(function(){",
+            "    var late = document.createElement('div');",
+            "    late.id = 'q4-late-fab';",
+            "    late.setAttribute('role', 'button');",
+            "    late.textContent = 'LATE';",
+            "    document.documentElement.appendChild(late);",
+            "  }, 220);",
+            "})();",
+            "</script></body></html>",
+          ].join("");
+
+          const onMsg = (ev) => {
+            if (ev.origin !== iframeOrigin) return;
+            const d = ev.data;
+            if (!d || d.channel !== "elaina_sandbox_v1" || d.instanceId !== id) return;
+            if (d.type === "elaina_sandbox_ready") {
+              iframe.contentWindow.postMessage(
+                {
+                  channel: "elaina_sandbox_v1",
+                  instanceId: id,
+                  type: "elaina_sandbox_mount",
+                  html: sessionHostHtml,
+                  seed: s,
+                  proxyAvailable: true,
+                  vendorBasePath: "/vendor",
+                },
+                iframeOrigin,
+              );
+            } else if (d.type === "elaina_sandbox_diagnostics") {
+              lastDiagnostics = d.diagnostics;
+            } else if (d.type === "elaina_session_overlay_state" && d.overlay) {
+              overlayEvents.push(d.overlay);
+              if (d.overlay.hasVisibleUi && Array.isArray(d.overlay.rects) && d.overlay.rects.length > 0) {
+                const r = d.overlay.rects[0];
+                wrapper.style.opacity = "1";
+                wrapper.style.pointerEvents = "auto";
+                wrapper.style.clipPath = `inset(${r.top}px ${Math.max(0, window.innerWidth - r.right)}px ${Math.max(0, window.innerHeight - r.bottom)}px ${r.left}px round 16px)`;
+              }
+              if (d.overlay.rects && d.overlay.rects.length >= 2) {
+                finish();
+              }
+            }
+          };
+          window.addEventListener("message", onMsg);
+        });
+      },
+      { iframeOrigin: baseUrl, parentOrigin: crossOriginParentUrl, seed },
+    );
+    assert.notEqual(
+      q4Res.parentOrigin,
+      q4Res.iframeOrigin,
+      "Q4 test must execute across genuinely distinct origins (localhost vs 127.0.0.1)",
+    );
+    const visibleOverlayEvents = q4Res.overlayEvents.filter((ov) => ov.hasVisibleUi);
+    assert.ok(
+      visibleOverlayEvents.length >= 2,
+      `Q4 must emit visible overlay states for both async cross-origin FABs while clipped, got: ${JSON.stringify(q4Res)}`,
+    );
+    const firstOverlay = visibleOverlayEvents[0];
+    assert.ok(
+      Array.isArray(firstOverlay.rects) &&
+        firstOverlay.rects.some((r) => r.left <= 24 && r.right >= 76 && r.top <= 360 && r.bottom >= 412),
+      `Q4 first visible overlay rects must cover #q4-floating-fab (24,360,52x52), got: ${JSON.stringify(firstOverlay.rects)}`,
+    );
+    const finalOverlay = visibleOverlayEvents[visibleOverlayEvents.length - 1];
+    assert.ok(
+      Array.isArray(finalOverlay.rects) && finalOverlay.rects.length >= 2,
+      `Q4 post-boot delayed FAB must also be reported without rAF latch deadlock, got: ${JSON.stringify(finalOverlay)}`,
+    );
+    assert.equal(q4Res.wrapperOpacity, "1", "Q4 overlay wrapper must unhide to opacity=1");
+    assert.equal(q4Res.wrapperPointerEvents, "auto", "Q4 overlay wrapper must enable pointer-events");
+    assert.ok(
+      q4Res.wrapperClipPath && !q4Res.wrapperClipPath.includes("100%"),
+      `Q4 overlay wrapper clip-path must unclip from inset(100%), got: ${q4Res.wrapperClipPath}`,
+    );
+    assert.deepEqual(
+      q4Res.scriptErrors,
+      [],
+      `Q4 cross-origin session host must run with 0 scriptErrors, got: ${JSON.stringify(q4Res.scriptErrors)}`,
+    );
+    await q4Page.close();
+
     await bundleGContext.close();
 
     console.log(

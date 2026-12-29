@@ -15,6 +15,13 @@ export interface HostMountSlotWidgetOptions {
   messageId?: number;
   title?: string;
   isOpening?: boolean;
+  /**
+   * When true, marks initial direct children of `#chat > .mes > .mes_text` with
+   * `data-elaina-slot-origin="1"` right before script execution, tags `.mes_text` with
+   * `data-elaina-suppress-status-chrome="1"`, and hides extra sibling chrome appended by
+   * multi-role status scripts while keeping the promoted inline slot and body modals visible.
+   */
+  suppressHostStatusChrome?: boolean;
 }
 
 /**
@@ -527,6 +534,171 @@ function prependCompanionBridgeScripts(
   return companions.length > 0 ? [...companions, ...matchedUiScripts] : matchedUiScripts;
 }
 
+const DIALOGUE_BUBBLE_TOKEN_RE =
+  /(?:^|[-_])(?:dlg|dialog|dialogue|bubble|speech|utterance|speaker)(?:$|[-_])/i;
+const MOUNT_STUB_TOKEN_RE =
+  /(?:^|[-_])(?:mount|loader|slot|placeholder|host|shell|widget)(?:$|[-_])/i;
+const INTERACTIVE_CONTROL_HTML_RE =
+  /<(?:button|input|select|textarea)\b|\brole\s*=\s*["'](?:button|tab|menuitem|switch|checkbox|radio|slider)["']|\btabindex\s*=/i;
+const STRUCTURED_PAYLOAD_HTML_RE =
+  /<(?:pre|template)\b|<script\b[^>]*type\s*=\s*["']application\/json["']/i;
+const ROLE_STATUS_ATTR_RE = /\brole\s*=\s*["']status["']/i;
+const DATA_ATTR_PAIR_RE =
+  /(?:^|\s)(data-[a-z][a-z0-9_-]{1,})(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi;
+const FIRST_OPEN_TAG_RE = /<([a-z][a-z0-9-]*)\b([^>]*)>/i;
+const DETAILS_MUTATION_OR_EVENT_RE =
+  /\b(?:addEventListener|onclick|onchange|ontoggle|innerHTML|outerHTML|appendChild|insertAdjacentHTML|replaceWith|removeChild|createElement|cloneNode|setAttribute|classList\.(?:contains|add|remove|toggle)|matches|closest)\b|\.on\s*\(/;
+
+function stripHtmlForClassification(html: string): string {
+  return (html ?? "")
+    .replace(HTML_COMMENT_RE, "")
+    .replace(STYLE_BLOCK_RE, "")
+    .trim();
+}
+
+function extractVisibleTextLength(strippedHtml: string): number {
+  return strippedHtml
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim().length;
+}
+
+function outerTagMatchesTokenPattern(strippedHtml: string, tokenRe: RegExp): boolean {
+  const firstTag = FIRST_OPEN_TAG_RE.exec(strippedHtml);
+  if (!firstTag) return false;
+  const attrs = firstTag[2] ?? "";
+  if (!attrs) return false;
+
+  const classMatch = CLASS_ATTR_RE.exec(attrs);
+  const rawClass = (classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? "").trim();
+  if (rawClass) {
+    for (const cls of rawClass.split(/\s+/)) {
+      if (cls && tokenRe.test(cls)) return true;
+    }
+  }
+
+  if (attrs.includes("data-") || attrs.includes("DATA-")) {
+    DATA_ATTR_PAIR_RE.lastIndex = 0;
+    let dm: RegExpExecArray | null;
+    while ((dm = DATA_ATTR_PAIR_RE.exec(attrs)) !== null) {
+      const attrName = (dm[1] ?? "").trim();
+      const attrVal = (dm[2] ?? dm[3] ?? dm[4] ?? "").trim();
+      if (attrName && tokenRe.test(attrName)) return true;
+      if (attrVal && tokenRe.test(attrVal)) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns true when an HTML fragment is a pure-display dialogue/speaker bubble:
+ * - Outer element carries a dialogue/speaker token in `class` or `data-*`
+ * - Contains NO interactive form/action controls (button, input, select, textarea, `role="button"|"tab"`)
+ * - Contains NO structured raw-data payload container (`pre`, `template`, `type="application/json"`)
+ * - Carries non-empty visible dialogue text (not an empty mount stub)
+ */
+export function isPureDisplayDialogueBubbleHtml(html: string): boolean {
+  const stripped = stripHtmlForClassification(html);
+  if (!stripped || !stripped.includes("<")) return false;
+  if (INTERACTIVE_CONTROL_HTML_RE.test(stripped)) return false;
+  if (STRUCTURED_PAYLOAD_HTML_RE.test(stripped)) return false;
+  if (extractVisibleTextLength(stripped) === 0) return false;
+  return outerTagMatchesTokenPattern(stripped, DIALOGUE_BUBBLE_TOKEN_RE);
+}
+
+function scriptHasInteractiveDetailsBinding(
+  script: TheaterTavernHelperScript,
+  tokens: ExtractedHostMountTokens,
+): boolean {
+  const codeOnly = stripCssRulesFromScript(script.content ?? "");
+  if (!codeOnly.trim()) return false;
+
+  const tokenList = [...tokens.dataAttrs, ...tokens.ids, ...tokens.classes];
+  if (tokenList.length === 0) return false;
+
+  const lines = codeOnly.split(/\r?\n/);
+  let sawAnyTokenRef = false;
+  let sawInteractiveRef = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const matchedToken = tokenList.find((tok) => line.includes(tok));
+    if (!matchedToken) continue;
+
+    // Ignore pure HTML string literals emitting `<details ...>` markup in regex templates.
+    if (/<details\b/i.test(line) && !/(?:querySelector|classList|closest|matches|getAttribute|addEventListener|onclick)/i.test(line)) {
+      continue;
+    }
+
+    sawAnyTokenRef = true;
+    const windowText = lines.slice(Math.max(0, i - 1), Math.min(lines.length, i + 5)).join("\n");
+
+    // Detect pure `const x = ...querySelector('...token...'); ...insertBefore(..., x)` anchor pattern.
+    const anchorVarMatch =
+      /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*querySelector\s*\([^)\n]*\)/.exec(line);
+    if (anchorVarMatch) {
+      const varName = anchorVarMatch[1];
+      const insertBeforeRe = new RegExp(
+        `\\.insertBefore\\s*\\([^,\\n]+,\\s*${escapeRegExp(varName)}\\s*\\)`,
+      );
+      const varMutateRe = new RegExp(
+        `\\b${escapeRegExp(varName)}\\s*(?:\\?\\.)?\\s*(?:addEventListener|onclick|ontoggle|innerHTML|outerHTML|appendChild|insertAdjacentHTML|replaceWith|setAttribute|classList|querySelector|on\\s*\\()`,
+      );
+      if (insertBeforeRe.test(windowText) && !varMutateRe.test(windowText)) {
+        continue;
+      }
+    }
+
+    if (DETAILS_MUTATION_OR_EVENT_RE.test(windowText)) {
+      sawInteractiveRef = true;
+      break;
+    }
+  }
+
+  return sawAnyTokenRef && sawInteractiveRef;
+}
+
+/**
+ * Determines whether a static HTML slot is eligible for promotion by a multi-role script that is
+ * already mounted as a dedicated status bar (`dedicatedStatusScriptIds`).
+ *
+ * Excludes pure-display dialogue bubbles and `insertBefore`-only `<details>` foldout anchors while
+ * admitting:
+ *   (a) empty/stub mount containers (<= 80 visible chars, `role="status"`, or mount/loader token),
+ *   (b) structured raw-data payload containers (`<pre>`, `<template>`, `<script type="application/json">`),
+ *   (c) interactive `<details>` widgets whose matched script actually mutates or binds handlers on them.
+ */
+export function isEligibleMultiRoleInlineSlotHtml(
+  html: string,
+  matchedScripts: TheaterTavernHelperScript[],
+): boolean {
+  const stripped = stripHtmlForClassification(html);
+  if (!stripped || !stripped.includes("<")) return false;
+  if (isPureDisplayDialogueBubbleHtml(stripped)) return false;
+
+  // (b) Structured raw-data payload container (`<pre>`, `<template>`, JSON script)
+  if (STRUCTURED_PAYLOAD_HTML_RE.test(stripped)) {
+    return true;
+  }
+
+  // (c) `<details>` root: require genuine mutation/event binding rather than an `insertBefore` anchor
+  if (/^<details\b/i.test(stripped)) {
+    if (INTERACTIVE_CONTROL_HTML_RE.test(stripped)) return true;
+    const tokens = extractHostMountTokens(html);
+    return matchedScripts.some((sc) => scriptHasInteractiveDetailsBinding(sc, tokens));
+  }
+
+  // (a) Empty/stub mount container or explicit interactive controls
+  if (INTERACTIVE_CONTROL_HTML_RE.test(stripped)) return true;
+  if (ROLE_STATUS_ATTR_RE.test(stripped)) return true;
+  if (outerTagMatchesTokenPattern(stripped, MOUNT_STUB_TOKEN_RE)) return true;
+  if (extractVisibleTextLength(stripped) <= 80) return true;
+
+  return false;
+}
+
 /**
  * Cross-matches static HTML mount tokens against enabled, non-schema `tavernHelperScripts`
  * that both query those tokens and mount/bind interactive UI, automatically prepending any
@@ -619,9 +791,27 @@ export function buildHostMountSlotWidgetHtml(
     ? Math.max(0, Math.floor(options!.messageId!))
     : 0;
   const shouldSyncLastMessageId = !options?.isOpening && !hasExplicitMessageId;
+  const suppressHostStatusChrome = Boolean(options?.suppressHostStatusChrome);
   const { extraHead, bodyHtml } = extractSlotHeadAndBody(slotHtml);
   const titleMarkup = options?.title
     ? `<title>${escapeAttrValue(options.title)}</title>\n`
+    : "";
+  const suppressChromeStyleRule = suppressHostStatusChrome
+    ? `\n  #chat > .mes > .mes_text[data-elaina-suppress-status-chrome="1"]:has(> [data-elaina-slot-origin="1"]:not([style*="display: none"]):not([style*="display:none"])) > :not([data-elaina-slot-origin="1"]) { display: none !important; }`
+    : "";
+  const mesTextAttrs = suppressHostStatusChrome
+    ? 'class="mes_text" data-elaina-suppress-status-chrome="1"'
+    : 'class="mes_text"';
+  const slotOriginMarkScript = suppressHostStatusChrome
+    ? `<script data-elaina-host-mount-origin-mark="1">
+(function () {
+  var mesText = document.querySelector("#chat > .mes > .mes_text");
+  if (!mesText) return;
+  for (var i = 0; i < mesText.children.length; i++) {
+    mesText.children[i].setAttribute("data-elaina-slot-origin", "1");
+  }
+})();
+</script>`
     : "";
 
   const dedupedScripts: TheaterTavernHelperScript[] = [];
@@ -773,14 +963,15 @@ export function buildHostMountSlotWidgetHtml(
 <meta charset="UTF-8" />
 ${titleMarkup}<style>
   html, body { margin: 0; padding: 0; background: transparent; font-family: system-ui, sans-serif; }
-  #ntr-hud-preview-host, #chat, #chat .mes, #chat .mes_text { width: 100%; box-sizing: border-box; }
+  #ntr-hud-preview-host, #chat, #chat .mes, #chat .mes_text { width: 100%; box-sizing: border-box; }${suppressChromeStyleRule}
 </style>
 ${extraHead}
 </head>
 <body>
-${previewHostMarkup}<div id="chat"><div class="mes" mesid="${mesId}" is_user="false" is_system="false"><div class="mes_text">${bodyHtml}</div></div></div>
+${previewHostMarkup}<div id="chat"><div class="mes" mesid="${mesId}" is_user="false" is_system="false"><div ${mesTextAttrs}>${bodyHtml}</div></div></div>
 ${buildSafeDynamicImportBootstrapScript()}
 ${mesIdSyncScript}
+${slotOriginMarkScript}
 ${perScriptTags}
 ${bootEventsScript}
 </body>
