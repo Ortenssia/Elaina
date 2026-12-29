@@ -3908,7 +3908,7 @@ fn build_living_mind_four_analyzer_messages(
         NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(),
         prompt,
         build_npc_target_discipline_block(&card.name, &persona.name),
-        "【JSON 输出硬约束】仅输出一个合法 JSON 对象（不要任何前后解释、不要思考过程、不要多余注释）。每个 actor 的 actorId 与 baseRevision 必须严格与下方「已注册目标角色」一致，所有 evidenceIds 必须取自下方「可引用有效证据列表」。".to_string(),
+        "【JSON 输出硬约束】仅输出一个合法 JSON 对象（不要任何前后解释、不要思考过程、不要多余注释）。严禁在 JSON 字符串值内部直接出现未转义的英文半角双引号 \"；如需引用台词、专名或强调语，请统一使用中文直角引号「」/『』。每个 actor 的 actorId 与 baseRevision 必须严格与下方「已注册目标角色」一致，所有 evidenceIds 必须取自下方「可引用有效证据列表」。".to_string(),
     ];
 
     let mut user_sections = vec![build_role_identity_section(&card.name, &persona.name)];
@@ -6162,6 +6162,12 @@ impl TheaterManager {
             ) {
                 Ok(deltas) => deltas,
                 Err(parse_err) => {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        raw_chars = raw_clean.chars().count(),
+                        error = %parse_err,
+                        "living_mind_four JSON parse failed"
+                    );
                     record_four_error(&parse_err);
                     emit_persona_analyzer_event(
                         event_bus,

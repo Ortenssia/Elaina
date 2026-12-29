@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–24 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–25 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -640,3 +640,22 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Real-run result**: Automated Rust unit tests (syntax-slip recovery + strict free-text rejection), Web build + Case 6 error-formatting assertions, and Windows Debug compilation passed; live desktop verification of background failure toasts remains pending user playtest.
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.40 MB, SHA-256 `6CA585ACB3C5DBDD1F7B5934268540751A26FAB74174802B6E887C055EAF687A`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Commit**: `fix(theater): add safe four-mind JSON syntax repair and localize background analyzer errors`
+
+---
+
+### Track 25 Planning Record: Four-Mind Inner-Quote / Duplicate-Comma JSON Repair, Prompt Quote Guard & Column Diagnostics
+
+- **Problem**: LLM outputs still occasionally produced single-line JSON failing with `key must be a string` (from unescaped ASCII `"` embedded inside dialogue strings, duplicate commas `,,`, single-quoted object keys, or outside-string `//` comments), and unrecoverable parse errors omitted a near-column diagnostic snippet.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/crates/core/src/runtime/theater/persona_analyzer.rs`: Strengthen `living_mind_four` JSON output discipline to forbid unescaped ASCII `"` inside string values (preferring corner quotation marks for dialogue quotes) and log parse failures via `tracing::warn!`.
+  2. `elaina-rs/crates/core/src/domain/stage/living_mind.rs`: Extend Pass-2 `repair_living_mind_json_syntax` to escape lookahead-verified inner ASCII `"` inside string values, drop duplicate commas `,,`, quote single-quoted object keys, strip outside-string `//` comments, and attach a compact UTF-8-safe `| near:` (+/-40 char) snippet on unrecoverable parse errors (+ unit tests).
+- **Path/OS compatibility check**: Pure Rust domain parser and prompt string formatting; zero OS-specific APIs or hard-coded paths.
+- **Verification & Startup sync**: `cargo test -p elaina-core --lib domain::stage::living_mind`, `cargo test -p elaina-core --lib runtime::theater::persona_analyzer`, `npm --prefix elaina-rs/Web run check:docs`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+
+### Track 25 Result Record
+
+- **Changed**: Extended Pass-2 `repair_living_mind_json_syntax` to escape lookahead-verified inner ASCII `"` inside string values, drop duplicate commas `,,`, quote single-quoted object keys, strip outside-string `//` comments, and attach UTF-8-safe `| near:` (`+/-40` char) error snippets (`crates/core/src/domain/stage/living_mind.rs`, with new unit test); tightened `living_mind_four` JSON quote discipline and added `tracing::warn!` logging on parse failures (`crates/core/src/runtime/theater/persona_analyzer.rs`).
+- **Verified**: Rust `domain::stage::living_mind` (`10/10`) + `runtime::theater::persona_analyzer` (`20/20`), `npm --prefix E:\Elaina\elaina-rs\Web run check:docs` (`254 links in 58 files`), and Debug-only `cargo build -p elaina-tauri` (`39.69s`, 0 warnings in `elaina-core` lib) — **PASS**.
+- **Real-run result**: Deterministic Rust unit tests covering inner quotes, duplicate commas, single-quoted keys, `//` comments, and `| near:` error snippets plus Windows Debug compilation passed; live multi-turn LLM output recovery remains pending user desktop playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.41 MB, SHA-256 `3BBDC71B378202AA476DFB3E22B0BCB7127CD713326E0174083A5AB72580A28E`, stopped locked PID 16304, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Commit**: `fix(theater): repair inner-quote/duplicate-comma four-mind JSON and add near-column diagnostics`

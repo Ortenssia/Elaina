@@ -2412,23 +2412,69 @@ enum JsonContainer {
     Array,
 }
 
+fn skip_ws_and_line_comments(chars: &[char], mut idx: usize) -> usize {
+    let len = chars.len();
+    while idx < len {
+        if chars[idx].is_whitespace() {
+            idx += 1;
+        } else if idx + 1 < len && chars[idx] == '/' && chars[idx + 1] == '/' {
+            idx += 2;
+            while idx < len && chars[idx] != '\n' {
+                idx += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    idx
+}
+
+fn is_bare_ascii_key_at(chars: &[char], start: usize) -> bool {
+    let len = chars.len();
+    if start >= len || !(chars[start].is_ascii_alphabetic() || chars[start] == '_') {
+        return false;
+    }
+    let mut end = start + 1;
+    while end < len && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        end += 1;
+    }
+    let after_ws = skip_ws_and_line_comments(chars, end);
+    after_ws < len && chars[after_ws] == ':'
+}
+
+fn is_valid_json_value_start(chars: &[char], start: usize) -> bool {
+    let len = chars.len();
+    if start >= len {
+        return false;
+    }
+    match chars[start] {
+        '"' | '\'' | '{' | '[' | ']' | '}' | '-' | '0'..='9' => true,
+        't' => chars.get(start..start + 4) == Some(&['t', 'r', 'u', 'e']),
+        'f' => chars.get(start..start + 5) == Some(&['f', 'a', 'l', 's', 'e']),
+        'n' => chars.get(start..start + 4) == Some(&['n', 'u', 'l', 'l']),
+        _ => false,
+    }
+}
+
 /// Deterministic, syntax-only repair for common LLM JSON formatting slips on an
 /// already-extracted `{...}` object slice. Invoked ONLY when strict `serde_json::from_str`
 /// fails, and never invents values or coerces free text into JSON:
 /// - Inside `"..."` strings (honoring `\` escapes): escapes raw unescaped control chars
-///   (`\n`, `\r`, `\t`, and other `< 0x20`).
-/// - Outside strings: drops trailing commas immediately before `}` or `]`.
-/// - Outside strings, in `Object` key position (right after `{` or `,`): wraps bare ASCII
-///   identifier keys (`[A-Za-z_][A-Za-z0-9_]*`) ONLY when immediately followed (after
-///   optional whitespace) by `:`.
+///   (`\n`, `\r`, `\t`, and other `< 0x20`) and lookahead-verified unescaped inner ASCII `"`.
+/// - Outside strings: strips `// ...` line comments (never touching URLs inside strings),
+///   drops trailing and duplicate/stray commas (`,}` / `,]` / `,,` / `{,` / `[,`), and
+///   quotes bare or single-quoted ASCII identifier keys in `Object` key position when
+///   immediately followed (after optional whitespace/comments) by `:`.
 fn repair_living_mind_json_syntax(raw: &str) -> String {
     let chars: Vec<char> = raw.chars().collect();
     let len = chars.len();
-    let mut out = String::with_capacity(raw.len() + 32);
+    let mut out = String::with_capacity(raw.len() + 64);
     let mut stack: Vec<JsonContainer> = Vec::new();
     let mut in_string = false;
+    let mut string_is_key = false;
     let mut escaped = false;
     let mut expecting_key = false;
+    let mut after_open_or_comma = false;
     let mut i = 0;
 
     while i < len {
@@ -2452,8 +2498,51 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
                         escaped = true;
                     }
                     '"' => {
-                        out.push('"');
-                        in_string = false;
+                        let next = skip_ws_and_line_comments(&chars, i + 1);
+                        let is_closing = if next >= len {
+                            true
+                        } else {
+                            match chars[next] {
+                                ':' => string_is_key,
+                                '}' | ']' => !string_is_key,
+                                ',' => {
+                                    if string_is_key {
+                                        false
+                                    } else {
+                                        // Peek past `,` (and any duplicate commas/ws/comments) to
+                                        // distinguish a real field/element separator from an
+                                        // unescaped inner quote like `"她说了"好的", 然后才坐下"`.
+                                        let mut after_comma =
+                                            skip_ws_and_line_comments(&chars, next + 1);
+                                        while after_comma < len && chars[after_comma] == ',' {
+                                            after_comma =
+                                                skip_ws_and_line_comments(&chars, after_comma + 1);
+                                        }
+                                        match stack.last() {
+                                            Some(JsonContainer::Object) => {
+                                                after_comma < len
+                                                    && (matches!(
+                                                        chars[after_comma],
+                                                        '"' | '\'' | '}' | ']'
+                                                    ) || is_bare_ascii_key_at(&chars, after_comma))
+                                            }
+                                            Some(JsonContainer::Array) => {
+                                                is_valid_json_value_start(&chars, after_comma)
+                                            }
+                                            None => true,
+                                        }
+                                    }
+                                }
+                                _ => false,
+                            }
+                        };
+                        if is_closing {
+                            out.push('"');
+                            in_string = false;
+                            string_is_key = false;
+                        } else {
+                            out.push_str("\\\"");
+                        }
                     }
                     '\n' => out.push_str("\\n"),
                     '\r' => out.push_str("\\r"),
@@ -2474,49 +2563,99 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
             continue;
         }
 
+        // Strip outside-string `// ...` line comments up to `\n` (preserve `\n` for line counts).
+        if ch == '/' && i + 1 < len && chars[i + 1] == '/' {
+            i += 2;
+            while i < len && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+
         match ch {
             '"' => {
                 out.push('"');
                 in_string = true;
+                string_is_key =
+                    expecting_key && matches!(stack.last(), Some(JsonContainer::Object));
                 escaped = false;
                 expecting_key = false;
+                after_open_or_comma = false;
                 i += 1;
             }
             '{' => {
                 out.push('{');
                 stack.push(JsonContainer::Object);
                 expecting_key = true;
+                after_open_or_comma = true;
                 i += 1;
             }
             '[' => {
                 out.push('[');
                 stack.push(JsonContainer::Array);
                 expecting_key = false;
+                after_open_or_comma = true;
                 i += 1;
             }
             '}' | ']' => {
                 out.push(ch);
                 stack.pop();
                 expecting_key = false;
+                after_open_or_comma = false;
                 i += 1;
             }
             ':' => {
                 out.push(':');
                 expecting_key = false;
+                after_open_or_comma = false;
                 i += 1;
             }
             ',' => {
-                let mut peek = i + 1;
-                while peek < len && chars[peek].is_whitespace() {
-                    peek += 1;
+                if after_open_or_comma {
+                    // Drop duplicate or stray leading comma (`,,`, `{,`, `[,`).
+                    i += 1;
+                    continue;
                 }
-                if peek < len && matches!(chars[peek], '}' | ']') {
+                let mut peek = skip_ws_and_line_comments(&chars, i + 1);
+                while peek < len && chars[peek] == ',' {
+                    peek = skip_ws_and_line_comments(&chars, peek + 1);
+                }
+                if peek >= len || matches!(chars[peek], '}' | ']') {
                     // Drop trailing comma before closing delimiter.
                     expecting_key = false;
                 } else {
                     out.push(',');
                     expecting_key = matches!(stack.last(), Some(JsonContainer::Object));
+                    after_open_or_comma = true;
                 }
+                i += 1;
+            }
+            '\'' if expecting_key && matches!(stack.last(), Some(JsonContainer::Object)) => {
+                if i + 1 < len && (chars[i + 1].is_ascii_alphabetic() || chars[i + 1] == '_') {
+                    let mut end = i + 2;
+                    while end < len
+                        && (chars[end].is_ascii_alphanumeric() || chars[end] == '_')
+                    {
+                        end += 1;
+                    }
+                    if end < len && chars[end] == '\'' {
+                        let after_ws = skip_ws_and_line_comments(&chars, end + 1);
+                        if after_ws < len && chars[after_ws] == ':' {
+                            out.push('"');
+                            for &id_ch in &chars[i + 1..end] {
+                                out.push(id_ch);
+                            }
+                            out.push('"');
+                            expecting_key = false;
+                            after_open_or_comma = false;
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+                out.push(ch);
+                expecting_key = false;
+                after_open_or_comma = false;
                 i += 1;
             }
             _ => {
@@ -2530,10 +2669,7 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
                     {
                         end += 1;
                     }
-                    let mut after_ws = end;
-                    while after_ws < len && chars[after_ws].is_whitespace() {
-                        after_ws += 1;
-                    }
+                    let after_ws = skip_ws_and_line_comments(&chars, end);
                     if after_ws < len && chars[after_ws] == ':' {
                         out.push('"');
                         for &id_ch in &chars[i..end] {
@@ -2541,18 +2677,74 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
                         }
                         out.push('"');
                         expecting_key = false;
+                        after_open_or_comma = false;
                         i = end;
                         continue;
                     }
                 }
                 out.push(ch);
                 expecting_key = false;
+                after_open_or_comma = false;
                 i += 1;
             }
         }
     }
 
     out
+}
+
+fn format_json_error_near_snippet(source: &str, line: usize, column: usize) -> String {
+    if source.is_empty() {
+        return "<empty>".to_string();
+    }
+    let target_line = line.max(1);
+    let mut cur_line = 1usize;
+    let mut line_start_byte = 0usize;
+    if target_line > 1 {
+        for (byte_idx, ch) in source.char_indices() {
+            if ch == '\n' {
+                cur_line += 1;
+                if cur_line == target_line {
+                    line_start_byte = byte_idx + 1;
+                    break;
+                }
+            }
+        }
+        if cur_line < target_line {
+            line_start_byte = source.len();
+        }
+    }
+    let mut center_byte = line_start_byte
+        .saturating_add(column.saturating_sub(1))
+        .min(source.len());
+    while center_byte > 0 && !source.is_char_boundary(center_byte) {
+        center_byte -= 1;
+    }
+    let before: Vec<char> = source[..center_byte].chars().collect();
+    let after: Vec<char> = source[center_byte..].chars().collect();
+    let before_start = before.len().saturating_sub(40);
+    let after_end = after.len().min(40);
+    let mut snippet = String::with_capacity(96);
+    if before_start > 0 {
+        snippet.push('…');
+    }
+    for &ch in &before[before_start..] {
+        match ch {
+            '\r' | '\n' => snippet.push_str("\\n"),
+            c => snippet.push(c),
+        }
+    }
+    snippet.push_str("<<<");
+    for &ch in &after[..after_end] {
+        match ch {
+            '\r' | '\n' => snippet.push_str("\\n"),
+            c => snippet.push(c),
+        }
+    }
+    if after_end < after.len() {
+        snippet.push('…');
+    }
+    snippet
 }
 
 #[derive(Debug, Deserialize)]
@@ -2773,8 +2965,10 @@ pub fn parse_living_mind_analyzer_json(
         Ok(val) => val,
         Err(_) => {
             let repaired = repair_living_mind_json_syntax(json_slice);
-            serde_json::from_str(&repaired)
-                .map_err(|e| format!("invalid living_mind_four JSON: {e}"))?
+            serde_json::from_str(&repaired).map_err(|e| {
+                let snippet = format_json_error_near_snippet(&repaired, e.line(), e.column());
+                format!("invalid living_mind_four JSON: {e} | near: {snippet}")
+            })?
         }
     };
     let Some(obj) = root_val.as_object() else {
@@ -3989,6 +4183,96 @@ mod tests {
         );
         assert!(
             parse_living_mind_analyzer_json(r#"{"schemaVersion": 1}"#, "n4", "req_neg5", None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn json_syntax_repair_handles_inner_quotes_duplicate_commas_single_keys_comments_and_near_snippet() {
+        // 1. Unescaped ASCII double quotes inside Chinese dialogue (both punctuation-followed and comma-followed).
+        let inner_quotes = r#"{
+  "schemaVersion": 1,
+  "actors": [
+    {
+      "actorId": "actor_q",
+      "baseRevision": 2,
+      "ops": [
+        {
+          "op": "recordObservation",
+          "claimId": "c_q1",
+          "axis": "field",
+          "text": "她警告说"不许伸手碰"，随后转身",
+          "basis": "她说了"好的", 然后才坐下",
+          "evidenceIds": ["ev_1"],
+          "stability": "habitual"
+        }
+      ]
+    }
+  ]
+}"#;
+        let q_deltas = parse_living_mind_analyzer_json(inner_quotes, "n5", "req_q", None)
+            .expect("unescaped inner ASCII quotes in Chinese dialogue should be safely escaped");
+        assert_eq!(q_deltas.len(), 1);
+        match &q_deltas[0].ops[0] {
+            TheaterMindDeltaOp::RecordObservation { text, basis, .. } => {
+                assert_eq!(text, "她警告说\"不许伸手碰\"，随后转身");
+                assert_eq!(basis, "她说了\"好的\", 然后才坐下");
+            }
+            other => panic!("expected RecordObservation, got {other:?}"),
+        }
+
+        // 2. Duplicate/stray commas (`,,`, `{,`, `[,`), single-quoted ASCII keys, and outside-string `//` comments
+        //    while preserving `https://example.com` inside string values.
+        let mixed_slips = r#"{,
+  // analyzer metadata comment
+  'schemaVersion': 1,,
+  'actors': [,
+    {
+      'actorId': "actor_mix",
+      'baseRevision': 0,,
+      'ops': [
+        {
+          'op': "recordObservation",
+          'claimId': "c_mix",
+          'axis': "field",
+          'text': "来源链接 https://example.com/a//b 不应被当成注释", // trailing comment
+          'basis': "scene",,
+          'evidenceIds': ["ev_1",, ],
+          'stability': "tentative",
+        },,
+      ],
+    },
+  ],
+}"#;
+        let mix_deltas = parse_living_mind_analyzer_json(mixed_slips, "n5", "req_mix", None)
+            .expect("duplicate commas, single-quoted keys, and // comments should recover cleanly");
+        assert_eq!(mix_deltas.len(), 1);
+        assert_eq!(mix_deltas[0].actor_id, "actor_mix");
+        match &mix_deltas[0].ops[0] {
+            TheaterMindDeltaOp::RecordObservation {
+                text, evidence_ids, ..
+            } => {
+                assert_eq!(text, "来源链接 https://example.com/a//b 不应被当成注释");
+                assert_eq!(evidence_ids, &vec!["ev_1".to_string()]);
+            }
+            other => panic!("expected RecordObservation, got {other:?}"),
+        }
+
+        // 3. Persistent unrecoverable JSON syntax error includes UTF-8-safe `| near:` diagnostic snippet,
+        //    while non-JSON free text is still strictly rejected.
+        let unrecoverable = r#"{"schemaVersion": 1, "actors": [{"actorId": "actor_bad", "ops": [invalid_bare_token]}]}"#;
+        let err = parse_living_mind_analyzer_json(unrecoverable, "n5", "req_unrec", None)
+            .expect_err("unrecoverable invalid JSON must return Err");
+        assert!(
+            err.contains("invalid living_mind_four JSON:") && err.contains("| near:"),
+            "expected near-column diagnostic snippet, got: {err}"
+        );
+        assert!(
+            err.contains("invalid_bare_token"),
+            "diagnostic snippet should surface offending context, got: {err}"
+        );
+        assert!(
+            parse_living_mind_analyzer_json("纯自然语言总结，不包含任何合法 JSON", "n5", "req_free", None)
                 .is_err()
         );
     }
