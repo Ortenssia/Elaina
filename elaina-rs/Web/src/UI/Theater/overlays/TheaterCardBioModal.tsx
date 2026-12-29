@@ -1,10 +1,23 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { theaterApi, type TheaterCharacterCard } from "../../../Service/theaterApi";
+import {
+  resolveCardExpressionSprite,
+  theaterApi,
+  type TheaterCharacterCard,
+  type TheaterLorebookEntry,
+} from "../../../Service/theaterApi";
 import { theaterFoley } from "../theaterFoley";
 import { TheaterLightShadowWidget } from "../renderers/TheaterLightShadowWidget";
 import { BookOpenIcon, CheckIcon, FileTextIcon, XIcon } from "../TheaterIcons";
+
+export type TheaterCardBioTabKey =
+  | "creatorNotes"
+  | "description"
+  | "persona"
+  | "opening"
+  | "lorebook"
+  | "overview";
 
 const CopyGlyph: React.FC<{ size?: number }> = ({ size = 13 }) => (
   <svg
@@ -22,8 +35,6 @@ const CopyGlyph: React.FC<{ size?: number }> = ({ size = 13 }) => (
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
   </svg>
 );
-
-export type TheaterCardBioTabKey = "creatorNotes" | "description" | "persona" | "overview";
 
 const FULL_CARD_CACHE_MAX = 64;
 const fullCardCache = new Map<string, TheaterCharacterCard>();
@@ -73,7 +84,7 @@ export interface TheaterCardBioModalProps {
   onClose: () => void;
   /** Optional dark-surface override; auto-detects from `document.body.dataset.theaterStageDark` when omitted. */
   isDark?: boolean;
-  /** Optional pre-resolved thumbnail/avatar URL; falls back to `convertFileSrc(card.avatarPath)`. */
+  /** Optional pre-resolved thumbnail/avatar URL or local path; automatically normalized via `convertFileSrc`. */
   avatarSrc?: string | null;
   initialTab?: TheaterCardBioTabKey;
   onNotice?: (msg: string) => void;
@@ -93,16 +104,90 @@ function hasBlockMarkup(text: string): boolean {
   return Boolean(text && BLOCK_HTML_OR_MD_RE.test(text));
 }
 
-function resolveAutoAvatarUrl(card: TheaterCharacterCard | null, avatarSrc?: string | null): string | null {
-  if (avatarSrc) return avatarSrc;
-  const raw = card?.avatarPath?.trim();
-  if (!raw) return null;
-  if (/^(?:https?:|data:|blob:|asset:|tauri:)/i.test(raw)) return raw;
+function isUrlScheme(raw: string): boolean {
+  return /^(?:https?:|data:|blob:|asset:|tauri:|\/)/i.test(raw);
+}
+
+function isAbsoluteFsPath(raw: string): boolean {
+  return /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(raw);
+}
+
+function toDisplayAssetUrl(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  if (isUrlScheme(trimmed)) return trimmed;
   try {
-    return convertFileSrc(raw);
+    return convertFileSrc(trimmed);
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolves the best displayable avatar URL for a card:
+ * prefers explicit `avatarSrc`, then the caller's catalog card path (which `theater_state`
+ * resolves to an absolute path) before falling back to `fullCard` (whose `avatarPath` may be
+ * relative on some saves), always normalizing raw filesystem paths via `convertFileSrc`.
+ */
+function resolveAutoAvatarUrl(
+  callerCard: TheaterCharacterCard | null,
+  fullCard: TheaterCharacterCard | null,
+  avatarSrc?: string | null,
+): string | null {
+  const explicit = toDisplayAssetUrl(avatarSrc);
+  if (explicit) return explicit;
+
+  const callerPath = resolveCardExpressionSprite(callerCard, "gentle");
+  const fullPath = resolveCardExpressionSprite(fullCard, "gentle");
+
+  if (callerPath && (isUrlScheme(callerPath) || isAbsoluteFsPath(callerPath))) {
+    return toDisplayAssetUrl(callerPath);
+  }
+  if (fullPath && (isUrlScheme(fullPath) || isAbsoluteFsPath(fullPath))) {
+    return toDisplayAssetUrl(fullPath);
+  }
+  return toDisplayAssetUrl(callerPath || fullPath);
+}
+
+export function stripHiddenCbsComments(raw?: string | null): string {
+  if (!raw) return "";
+  return raw.replace(/\{\{\/\/[\s\S]*?\}\}/g, "").trim();
+}
+
+function isInitVarLorebookEntry(entry: TheaterLorebookEntry): boolean {
+  const name = (entry.name ?? "").trim();
+  return /^\[?\s*initvar\s*\]?/i.test(name) || /\[initvar\]/i.test(name);
+}
+
+function getReadableLorebookEntries(card: TheaterCharacterCard | null): TheaterLorebookEntry[] {
+  if (!card?.lorebook?.length) return [];
+  const out: TheaterLorebookEntry[] = [];
+  for (const entry of card.lorebook) {
+    if (!entry || isInitVarLorebookEntry(entry)) continue;
+    const cleaned = stripHiddenCbsComments(entry.content);
+    if (!cleaned) continue;
+    out.push(cleaned === entry.content ? entry : { ...entry, content: cleaned });
+  }
+  return out;
+}
+
+function getCardOpenings(
+  card: TheaterCharacterCard | null,
+): Array<{ label: string; text: string }> {
+  if (!card) return [];
+  const list: Array<{ label: string; text: string }> = [];
+  const first = stripHiddenCbsComments(card.firstMes);
+  if (first) {
+    list.push({ label: "主开场白", text: first });
+  }
+  const alts = card.alternateGreetings ?? [];
+  for (let i = 0; i < alts.length; i++) {
+    const trimmed = stripHiddenCbsComments(alts[i]);
+    if (trimmed) {
+      list.push({ label: `备用开场白 #${i + 1}`, text: trimmed });
+    }
+  }
+  return list;
 }
 
 function pickDefaultTab(
@@ -110,9 +195,16 @@ function pickDefaultTab(
   initialTab?: TheaterCardBioTabKey,
 ): TheaterCardBioTabKey {
   if (initialTab) return initialTab;
-  if (card?.creatorNotes?.trim()) return "creatorNotes";
-  if (card?.description?.trim()) return "description";
-  if (card?.personality?.trim() || card?.scenario?.trim()) return "persona";
+  if (stripHiddenCbsComments(card?.creatorNotes)) return "creatorNotes";
+  if (stripHiddenCbsComments(card?.description)) return "description";
+  if (
+    stripHiddenCbsComments(card?.personality) ||
+    stripHiddenCbsComments(card?.scenario)
+  ) {
+    return "persona";
+  }
+  if (getCardOpenings(card).length > 0) return "opening";
+  if (getReadableLorebookEntries(card).length > 0) return "lorebook";
   return "overview";
 }
 
@@ -195,7 +287,10 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
     pickDefaultTab(fullCard, initialTab),
   );
   const [userPickedTab, setUserPickedTab] = useState<boolean>(false);
+  const [openingIdx, setOpeningIdx] = useState<number>(0);
+  const [expandedLoreIds, setExpandedLoreIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState<boolean>(false);
+  const [avatarFailed, setAvatarFailed] = useState<boolean>(false);
 
   // Sync & fetch full card on demand when `cardId` changes
   useEffect(() => {
@@ -204,11 +299,15 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
       setLoading(false);
       setLoadError(null);
       setUserPickedTab(false);
+      setOpeningIdx(0);
+      setExpandedLoreIds({});
       return;
     }
 
     setLoadError(null);
     setUserPickedTab(false);
+    setOpeningIdx(0);
+    setExpandedLoreIds({});
     setCopied(false);
 
     if (card.isSummary === false) {
@@ -249,7 +348,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
     };
   }, [cardId, card, initialTab]);
 
-  // Once the full card finishes hydrating, auto-select `creatorNotes` if the user hasn't manually switched tabs
+  // Once the full card finishes hydrating, auto-select the best populated tab if user hasn't picked one manually
   useEffect(() => {
     if (!fullCard || fullCard.isSummary || userPickedTab || initialTab) return;
     setActiveTab(pickDefaultTab(fullCard));
@@ -272,24 +371,56 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
   }, [cardId, onClose]);
 
   const resolvedAvatar = useMemo(
-    () => resolveAutoAvatarUrl(fullCard ?? card, avatarSrc),
-    [fullCard, card, avatarSrc],
+    () => resolveAutoAvatarUrl(card, fullCard, avatarSrc),
+    [card, fullCard, avatarSrc],
   );
 
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [resolvedAvatar, cardId]);
+
   const effectiveCard = fullCard ?? card;
-  const creatorNotes = effectiveCard?.creatorNotes?.trim() ?? "";
-  const description = effectiveCard?.description?.trim() ?? "";
-  const personality = effectiveCard?.personality?.trim() ?? "";
-  const scenario = effectiveCard?.scenario?.trim() ?? "";
-  const systemPrompt = effectiveCard?.systemPrompt?.trim() ?? "";
+  const creatorNotes = stripHiddenCbsComments(effectiveCard?.creatorNotes);
+  const description = stripHiddenCbsComments(effectiveCard?.description);
+  const personality = stripHiddenCbsComments(effectiveCard?.personality);
+  const scenario = stripHiddenCbsComments(effectiveCard?.scenario);
+  const systemPrompt = stripHiddenCbsComments(effectiveCard?.systemPrompt);
+
+  const openings = useMemo(() => getCardOpenings(effectiveCard), [effectiveCard]);
+  const safeOpeningIdx = Math.max(0, Math.min(openingIdx, Math.max(0, openings.length - 1)));
+  const activeOpening = openings[safeOpeningIdx] ?? null;
+
+  const readableLorebookEntries = useMemo(
+    () => getReadableLorebookEntries(effectiveCard),
+    [effectiveCard],
+  );
+  const enabledReadableLorebookEntries = useMemo(
+    () => readableLorebookEntries.filter((entry) => entry.enabled !== false),
+    [readableLorebookEntries],
+  );
+
+  // Auto-expand first 2 lorebook entries when opening a fresh card
+  useEffect(() => {
+    if (readableLorebookEntries.length === 0) return;
+    setExpandedLoreIds((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const initial: Record<string, boolean> = {};
+      readableLorebookEntries.slice(0, 2).forEach((entry, idx) => {
+        initial[entry.id || `lore_${idx}`] = true;
+      });
+      return initial;
+    });
+  }, [readableLorebookEntries]);
 
   const lorebookCount =
     effectiveCard?.lorebookCount ?? effectiveCard?.lorebook?.length ?? 0;
   const greetingCount =
-    1 +
-    (effectiveCard?.alternateGreetingCount ??
-      effectiveCard?.alternateGreetings?.filter((g) => Boolean(g?.trim())).length ??
-      0);
+    openings.length > 0
+      ? openings.length
+      : 1 +
+        (effectiveCard?.alternateGreetingCount ??
+          effectiveCard?.alternateGreetings?.filter((g) => Boolean(g?.trim())).length ??
+          0);
   const regexCount =
     effectiveCard?.regexCount ?? effectiveCard?.regexScripts?.length ?? 0;
 
@@ -303,14 +434,48 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
       if (scenario) parts.push(`【场景设定】\n${scenario}`);
       return parts.join("\n\n");
     }
+    if (activeTab === "opening") {
+      return activeOpening?.text ?? "";
+    }
+    if (activeTab === "lorebook") {
+      return readableLorebookEntries
+        .map((entry, idx) => {
+          const title = entry.name?.trim() || `词条 #${idx + 1}`;
+          return `### ${title}\n${entry.content.trim()}`;
+        })
+        .join("\n\n");
+    }
     const sections: string[] = [];
     if (creatorNotes) sections.push(`## 作者备注\n${creatorNotes}`);
     if (description) sections.push(`## 角色设定\n${description}`);
     if (personality) sections.push(`## 性格设定\n${personality}`);
     if (scenario) sections.push(`## 场景设定\n${scenario}`);
     if (systemPrompt) sections.push(`## 系统指令\n${systemPrompt}`);
+    if (!creatorNotes && !description) {
+      if (openings[0]?.text) {
+        sections.push(`## 主开场白\n${openings[0].text}`);
+      }
+      if (enabledReadableLorebookEntries.length > 0) {
+        const loreDump = enabledReadableLorebookEntries
+          .map((e, i) => `### ${e.name?.trim() || `词条 #${i + 1}`}\n${e.content.trim()}`)
+          .join("\n\n");
+        sections.push(`## 世界书设定概览\n${loreDump}`);
+      }
+    }
     return sections.join("\n\n");
-  }, [activeTab, effectiveCard, creatorNotes, description, personality, scenario, systemPrompt]);
+  }, [
+    activeTab,
+    effectiveCard,
+    creatorNotes,
+    description,
+    personality,
+    scenario,
+    systemPrompt,
+    activeOpening,
+    openings,
+    readableLorebookEntries,
+    enabledReadableLorebookEntries,
+  ]);
 
   if (!effectiveCard || typeof document === "undefined") return null;
 
@@ -327,16 +492,34 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
     }
   };
 
+  const overviewHasPrimaryBio = Boolean(creatorNotes || description);
+  const overviewHasAnyContent = Boolean(
+    creatorNotes ||
+      description ||
+      personality ||
+      scenario ||
+      systemPrompt ||
+      openings.length > 0 ||
+      enabledReadableLorebookEntries.length > 0,
+  );
+
   const tabs: Array<{ key: TheaterCardBioTabKey; label: string; hasContent: boolean }> = [
     { key: "creatorNotes", label: "作者备注", hasContent: Boolean(creatorNotes) },
     { key: "description", label: "角色设定", hasContent: Boolean(description) },
     { key: "persona", label: "性格与场景", hasContent: Boolean(personality || scenario) },
+    { key: "opening", label: "开场白", hasContent: openings.length > 0 },
     {
-      key: "overview",
-      label: "全文总览",
-      hasContent: Boolean(creatorNotes || description || personality || scenario || systemPrompt),
+      key: "lorebook",
+      label:
+        readableLorebookEntries.length > 0
+          ? `世界书概览 (${readableLorebookEntries.length})`
+          : "世界书概览",
+      hasContent: readableLorebookEntries.length > 0,
     },
+    { key: "overview", label: "全文总览", hasContent: overviewHasAnyContent },
   ];
+
+  const cardInitial = (effectiveCard.name || "角").trim().slice(0, 1).toUpperCase();
 
   const modal = (
     <div
@@ -371,14 +554,27 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
           }`}
         >
           <div className="flex min-w-0 flex-1 items-start gap-3">
-            {resolvedAvatar && (
+            {resolvedAvatar && !avatarFailed ? (
               <img
                 src={resolvedAvatar}
                 alt={effectiveCard.name}
-                className={`h-12 w-12 shrink-0 rounded-xl border object-cover ${
+                onError={() => setAvatarFailed(true)}
+                className={`h-12 w-12 shrink-0 rounded-xl border object-cover object-top ${
                   isDark ? "border-white/15" : "border-[#C9B186]/75"
                 }`}
               />
+            ) : (
+              <div
+                aria-hidden="true"
+                style={{ fontFamily: "var(--font-display)" }}
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border text-[18px] font-semibold select-none ${
+                  isDark
+                    ? "border-white/15 bg-white/[0.06] text-[#E2C287]"
+                    : "border-[#C9B186]/80 bg-[#EDE2CC] text-[#6B4E2B]"
+                }`}
+              >
+                {cardInitial}
+              </div>
             )}
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -506,7 +702,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                       : "border-[#DFCFAF] bg-[#FFFDF8]/75 text-[#68533B] hover:bg-[#EFE4CE]"
                 }`}
               >
-                {tab.key === "creatorNotes" ? (
+                {tab.key === "creatorNotes" || tab.key === "lorebook" ? (
                   <BookOpenIcon size={13} />
                 ) : (
                   <FileTextIcon size={13} />
@@ -550,7 +746,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                   creatorNotes,
                   `${effectiveCard.name} · 作者备注`,
                   isDark,
-                  "该角色卡未填写作者备注（Creator Notes）。可切换上方「角色设定」查看详细设定。",
+                  "该角色卡未填写作者备注（Creator Notes）。可切换上方「角色设定」「开场白」或「世界书概览」查看设定。",
                 )}
 
               {activeTab === "description" &&
@@ -558,7 +754,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                   description,
                   `${effectiveCard.name} · 角色设定`,
                   isDark,
-                  "该角色卡未填写角色设定（Description）。",
+                  "该角色卡未填写角色设定（Description），设定可能主要写在「开场白」或「世界书概览」中。",
                 )}
 
               {activeTab === "persona" && (
@@ -597,6 +793,220 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                 </div>
               )}
 
+              {activeTab === "opening" && (
+                <div className="space-y-3">
+                  {openings.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {openings.map((op, idx) => {
+                        const active = idx === safeOpeningIdx;
+                        return (
+                          <button
+                            key={op.label}
+                            type="button"
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              setOpeningIdx(idx);
+                            }}
+                            className={`rounded-lg border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+                              active
+                                ? isDark
+                                  ? "border-[#D8B986]/60 bg-[#D8B986]/20 font-medium text-[#F4E6C8]"
+                                  : "border-[#9E3B49]/55 bg-[#3B2E24] font-medium text-[#FBF5E8]"
+                                : isDark
+                                  ? "border-white/12 bg-white/[0.04] text-[#B8C0CC] hover:bg-white/10"
+                                  : "border-[#DFCFAF] bg-[#FFFDF8] text-[#68533B] hover:bg-[#EFE4CE]"
+                            }`}
+                          >
+                            {op.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {renderRichOrPlainSection(
+                    activeOpening?.text ?? "",
+                    `${effectiveCard.name} · ${activeOpening?.label ?? "开场白"}`,
+                    isDark,
+                    "该角色卡未填写开场白（First Message）。",
+                  )}
+                </div>
+              )}
+
+              {activeTab === "lorebook" && (
+                <div className="space-y-2.5">
+                  {readableLorebookEntries.length === 0 ? (
+                    <div
+                      className={`rounded-xl border border-dashed px-4 py-8 text-center text-[13px] ${
+                        isDark
+                          ? "border-white/12 bg-white/[0.02] text-[#8E96A4]"
+                          : "border-[#D7C4A2] bg-[#FAF4E8]/60 text-[#8A7557]"
+                      }`}
+                    >
+                      该角色卡暂无可展示的内嵌世界书词条。
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                        <span className={isDark ? "text-[#9CA3AF]" : "text-[#7A654D]"}>
+                          共 {readableLorebookEntries.length} 条设定词条（已自动隐藏 [InitVar] 与空词条）
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              const next: Record<string, boolean> = {};
+                              readableLorebookEntries.forEach((e, i) => {
+                                next[e.id || `lore_${i}`] = true;
+                              });
+                              setExpandedLoreIds(next);
+                            }}
+                            className={`rounded-md border px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
+                              isDark
+                                ? "border-white/12 bg-white/[0.04] text-[#D1D5DB] hover:bg-white/10"
+                                : "border-[#DFCFAF] bg-[#FFFDF8] text-[#68533B] hover:bg-[#EFE4CE]"
+                            }`}
+                          >
+                            全部展开
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              setExpandedLoreIds({});
+                            }}
+                            className={`rounded-md border px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
+                              isDark
+                                ? "border-white/12 bg-white/[0.04] text-[#D1D5DB] hover:bg-white/10"
+                                : "border-[#DFCFAF] bg-[#FFFDF8] text-[#68533B] hover:bg-[#EFE4CE]"
+                            }`}
+                          >
+                            全部收起
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {readableLorebookEntries.map((entry, idx) => {
+                          const keyId = entry.id || `lore_${idx}`;
+                          const isOpen = Boolean(expandedLoreIds[keyId]);
+                          const isDisabled = entry.enabled === false;
+                          const isConstant = Boolean(entry.constant);
+                          const keys = (entry.keys ?? []).filter((k) => Boolean(k?.trim()));
+                          return (
+                            <div
+                              key={keyId}
+                              className={`overflow-hidden rounded-xl border ${
+                                isDark
+                                  ? "border-white/10 bg-[#14171D]/85"
+                                  : "border-[#E3D3B5] bg-[#FFFDF8]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                aria-expanded={isOpen}
+                                onClick={() => {
+                                  theaterFoley.playClick("soft");
+                                  setExpandedLoreIds((prev) => ({
+                                    ...prev,
+                                    [keyId]: !prev[keyId],
+                                  }));
+                                }}
+                                className={`flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors cursor-pointer ${
+                                  isDark ? "hover:bg-white/[0.04]" : "hover:bg-[#F7EFE0]"
+                                }`}
+                              >
+                                <div className="flex min-w-0 flex-1 items-center gap-2">
+                                  <span className="shrink-0 text-[10px] opacity-70">
+                                    {isOpen ? "▾" : "▸"}
+                                  </span>
+                                  <span
+                                    className={`truncate text-[13px] font-medium ${
+                                      isDisabled ? "line-through opacity-55" : ""
+                                    }`}
+                                  >
+                                    {entry.name?.trim() || `词条 #${idx + 1}`}
+                                  </span>
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                  {isDisabled ? (
+                                    <span
+                                      className={`rounded-full border px-2 py-0 text-[10.5px] ${
+                                        isDark
+                                          ? "border-white/12 bg-white/5 text-[#9CA3AF]"
+                                          : "border-[#D7C6AA] bg-[#F3ECE0] text-[#8A7557]"
+                                      }`}
+                                    >
+                                      已禁用
+                                    </span>
+                                  ) : isConstant ? (
+                                    <span
+                                      className={`rounded-full border px-2 py-0 text-[10.5px] font-medium ${
+                                        isDark
+                                          ? "border-[#D8B986]/45 bg-[#D8B986]/15 text-[#F0D9AC]"
+                                          : "border-[#C5A265]/60 bg-[#F7ECD6] text-[#7A5730]"
+                                      }`}
+                                    >
+                                      常驻
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className={`rounded-full border px-2 py-0 text-[10.5px] ${
+                                        isDark
+                                          ? "border-sky-400/30 bg-sky-400/10 text-sky-200"
+                                          : "border-[#B9CBE0] bg-[#EEF4FA] text-[#355A82]"
+                                      }`}
+                                    >
+                                      触发
+                                    </span>
+                                  )}
+                                  <span className="text-[10.5px] opacity-60">
+                                    {entry.content.trim().length} 字
+                                  </span>
+                                </div>
+                              </button>
+
+                              {isOpen && (
+                                <div
+                                  className={`space-y-2 border-t px-3.5 py-2.5 ${
+                                    isDark ? "border-white/10" : "border-[#EAE0CC]"
+                                  }`}
+                                >
+                                  {keys.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {keys.slice(0, 6).map((kw) => (
+                                        <span
+                                          key={kw}
+                                          className={`rounded border px-1.5 py-0 text-[10.5px] ${
+                                            isDark
+                                              ? "border-white/12 bg-white/[0.04] text-[#B8C0CC]"
+                                              : "border-[#DFCFAF] bg-[#FAF4E8] text-[#6B5439]"
+                                          }`}
+                                        >
+                                          {kw}
+                                        </span>
+                                      ))}
+                                      {keys.length > 6 && (
+                                        <span className="text-[10.5px] opacity-60">
+                                          +{keys.length - 6}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className="font-serif text-[13px] leading-[1.72] whitespace-pre-wrap break-words select-text">
+                                    {entry.content.trim()}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
               {activeTab === "overview" && (
                 <div className="space-y-4">
                   {[
@@ -624,7 +1034,85 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                         )}
                       </section>
                     ))}
-                  {!creatorNotes && !description && !personality && !scenario && !systemPrompt && (
+
+                  {!overviewHasPrimaryBio && openings[0]?.text && (
+                    <section className="space-y-1.5">
+                      <h3
+                        className={`text-[12.5px] font-semibold tracking-[0.04em] ${
+                          isDark ? "text-[#E2C287]" : "text-[#7A5730]"
+                        }`}
+                      >
+                        主开场白（First Message）
+                      </h3>
+                      {renderRichOrPlainSection(
+                        openings[0].text,
+                        `${effectiveCard.name} · 主开场白`,
+                        isDark,
+                        "",
+                      )}
+                    </section>
+                  )}
+
+                  {!overviewHasPrimaryBio && enabledReadableLorebookEntries.length > 0 && (
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3
+                          className={`text-[12.5px] font-semibold tracking-[0.04em] ${
+                            isDark ? "text-[#E2C287]" : "text-[#7A5730]"
+                          }`}
+                        >
+                          世界书设定概览（启用 {enabledReadableLorebookEntries.length} 条）
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setUserPickedTab(true);
+                            setActiveTab("lorebook");
+                          }}
+                          className={`text-[11.5px] underline-offset-2 hover:underline cursor-pointer ${
+                            isDark ? "text-[#D8B986]" : "text-[#8E3535]"
+                          }`}
+                        >
+                          查看全部词条 →
+                        </button>
+                      </div>
+                      <div className="space-y-2">
+                        {enabledReadableLorebookEntries.slice(0, 8).map((entry, idx) => (
+                          <div
+                            key={entry.id || `ov_lore_${idx}`}
+                            className={`rounded-xl border px-3.5 py-2.5 ${
+                              isDark
+                                ? "border-white/10 bg-[#14171D]/85"
+                                : "border-[#E3D3B5] bg-[#FFFDF8]"
+                            }`}
+                          >
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <span className="text-[12.5px] font-semibold">
+                                {entry.name?.trim() || `词条 #${idx + 1}`}
+                              </span>
+                              {entry.constant && (
+                                <span
+                                  className={`rounded-full border px-2 py-0 text-[10px] ${
+                                    isDark
+                                      ? "border-[#D8B986]/45 bg-[#D8B986]/15 text-[#F0D9AC]"
+                                      : "border-[#C5A265]/60 bg-[#F7ECD6] text-[#7A5730]"
+                                  }`}
+                                >
+                                  常驻
+                                </span>
+                              )}
+                            </div>
+                            <p className="line-clamp-4 font-serif text-[12.5px] leading-relaxed whitespace-pre-wrap break-words opacity-90 select-text">
+                              {entry.content.trim()}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {!overviewHasAnyContent && (
                     <div
                       className={`rounded-xl border border-dashed px-4 py-8 text-center text-[13px] ${
                         isDark
@@ -632,7 +1120,7 @@ export const TheaterCardBioModal: React.FC<TheaterCardBioModalProps> = ({
                           : "border-[#D7C4A2] bg-[#FAF4E8]/60 text-[#8A7557]"
                       }`}
                     >
-                      该角色卡暂无可展示的简介或备注内容。
+                      该角色卡暂无可展示的简介、备注、开场白或世界书内容。
                     </div>
                   )}
                 </div>

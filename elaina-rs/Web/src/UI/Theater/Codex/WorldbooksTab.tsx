@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  resolveCardExpressionSprite,
   THEATER_LOREBOOK_POSITION_OPTIONS,
   theaterApi,
   type TheaterCharacterCard,
@@ -25,6 +27,7 @@ import { makeClientId, POS_LABEL } from "./codexHelpers";
 import {
   fetchFullCardCached,
   getCachedFullCard,
+  stripHiddenCbsComments,
   TheaterCardBioModal,
 } from "../overlays/TheaterCardBioModal";
 import type {
@@ -1408,43 +1411,64 @@ export default function WorldbooksTab({
                             })}
                           </div>
                         )}
-                        {bioStripTargetCard.creatorNotes?.trim() && (
-                          <div className="space-y-0.5">
-                            <div
-                              className={`text-[11px] font-semibold ${
-                                isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
-                              }`}
-                            >
-                              作者备注摘要
-                            </div>
-                            <p className="line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
-                              {bioStripTargetCard.creatorNotes.trim()}
-                            </p>
-                          </div>
-                        )}
-                        {(bioStripTargetCard.description?.trim() ||
-                          bioStripTargetCard.summaryPreview?.trim()) && (
-                          <div className="space-y-0.5">
-                            <div
-                              className={`text-[11px] font-semibold ${
-                                isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
-                              }`}
-                            >
-                              角色设定摘要
-                            </div>
-                            <p className="line-clamp-3 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
-                              {bioStripTargetCard.description?.trim() ||
-                                bioStripTargetCard.summaryPreview?.trim()}
-                            </p>
-                          </div>
-                        )}
-                        {!bioStripTargetCard.creatorNotes?.trim() &&
-                          !bioStripTargetCard.description?.trim() &&
-                          !bioStripTargetCard.summaryPreview?.trim() && (
-                            <div className="text-[12px] opacity-70">
-                              该角色卡暂无作者备注或角色设定文本。
-                            </div>
-                          )}
+                        {(() => {
+                          const stripNotes = stripHiddenCbsComments(bioStripTargetCard.creatorNotes);
+                          const stripDesc =
+                            stripHiddenCbsComments(bioStripTargetCard.description) ||
+                            stripHiddenCbsComments(bioStripTargetCard.summaryPreview);
+                          const stripFirstMes = stripHiddenCbsComments(bioStripTargetCard.firstMes);
+                          return (
+                            <>
+                              {stripNotes && (
+                                <div className="space-y-0.5">
+                                  <div
+                                    className={`text-[11px] font-semibold ${
+                                      isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
+                                    }`}
+                                  >
+                                    作者备注摘要
+                                  </div>
+                                  <p className="line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
+                                    {stripNotes}
+                                  </p>
+                                </div>
+                              )}
+                              {stripDesc && (
+                                <div className="space-y-0.5">
+                                  <div
+                                    className={`text-[11px] font-semibold ${
+                                      isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
+                                    }`}
+                                  >
+                                    角色设定摘要
+                                  </div>
+                                  <p className="line-clamp-3 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
+                                    {stripDesc}
+                                  </p>
+                                </div>
+                              )}
+                              {!stripNotes && !stripDesc && stripFirstMes && (
+                                <div className="space-y-0.5">
+                                  <div
+                                    className={`text-[11px] font-semibold ${
+                                      isDarkCodex ? "text-[#E2C287]" : "text-[#7A5730]"
+                                    }`}
+                                  >
+                                    开场白摘录
+                                  </div>
+                                  <p className="line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
+                                    {stripFirstMes}
+                                  </p>
+                                </div>
+                              )}
+                              {!stripNotes && !stripDesc && !stripFirstMes && (
+                                <div className="text-[12px] opacity-70">
+                                  该角色卡暂无作者备注、角色设定或开场白文本。
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </>
                     )}
                   </div>
@@ -1960,6 +1984,14 @@ export default function WorldbooksTab({
 
       <TheaterCardBioModal
         card={bioModalCard}
+        avatarSrc={
+          bioModalCard
+            ? (() => {
+                const p = resolveCardExpressionSprite(bioModalCard, "gentle");
+                return p ? convertFileSrc(p) : null;
+              })()
+            : null
+        }
         isDark={isDarkCodex}
         onClose={() => setBioModalCard(null)}
         onNotice={setNotice}

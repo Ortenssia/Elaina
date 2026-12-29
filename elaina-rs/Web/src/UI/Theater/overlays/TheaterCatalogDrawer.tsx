@@ -2886,7 +2886,14 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
 
       <TheaterCardBioModal
         card={bioModalCard}
-        avatarSrc={bioModalCard ? resolveCardThumbPath(bioModalCard) : null}
+        avatarSrc={
+          bioModalCard
+            ? (() => {
+                const p = resolveCardThumbPath(bioModalCard);
+                return p ? convertFileSrc(p) : null;
+              })()
+            : null
+        }
         onClose={() => setBioModalCard(null)}
         onNotice={onShowNotice}
       />
