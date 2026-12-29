@@ -5475,6 +5475,115 @@ async function runPlaywrightSandboxChecks() {
     );
     await q4Page.close();
 
+    // Q5: Card `body { display: flex; justify-content: center }` & `body { display: grid; place-items: center }`
+    // layout forwarding onto `#elaina-sandbox-root` (Track 19B)
+    const q5Page = await bundleGContext.newPage();
+    await q5Page.setViewportSize({ width: 1000, height: 700 });
+    await q5Page.goto(`${baseUrl}/harness.html`);
+    const q5Res = await q5Page.evaluate(
+      ({ baseUrl: b, seed: s }) => {
+        const mountAndMeasure = (id, cardHtml, selector) =>
+          new Promise((resolveCase, rejectCase) => {
+            const timeout = setTimeout(
+              () => rejectCase(new Error(`Timeout waiting for Q5 case ${id}`)),
+              10000,
+            );
+            const mount = document.getElementById("mount");
+            mount.innerHTML = "";
+            const iframe = document.createElement("iframe");
+            iframe.style.width = "100%";
+            iframe.style.height = "260px";
+            iframe.style.border = "0";
+            iframe.src = `${b}/host.html?id=${encodeURIComponent(id)}&parentOrigin=${encodeURIComponent(b)}`;
+
+            let lastHeightMsg = null;
+            const onMsg = (ev) => {
+              const d = ev.data;
+              if (!d || d.channel !== "elaina_sandbox_v1" || d.instanceId !== id) return;
+              if (d.type === "elaina_sandbox_ready") {
+                iframe.contentWindow.postMessage(
+                  {
+                    channel: "elaina_sandbox_v1",
+                    instanceId: id,
+                    type: "elaina_sandbox_mount",
+                    html: cardHtml,
+                    seed: s,
+                    proxyAvailable: true,
+                    vendorBasePath: "/vendor",
+                  },
+                  b,
+                );
+              } else if (d.type === "elaina_iframe_height") {
+                lastHeightMsg = d;
+              } else if (d.type === "elaina_sandbox_scripts_ready") {
+                setTimeout(() => {
+                  try {
+                    const doc = iframe.contentDocument;
+                    const inner = doc?.querySelector(selector);
+                    const root = doc?.getElementById("elaina-sandbox-root");
+                    const winW = iframe.contentWindow?.innerWidth || 0;
+                    const rect = inner ? inner.getBoundingClientRect() : null;
+                    clearTimeout(timeout);
+                    window.removeEventListener("message", onMsg);
+                    resolveCase({
+                      winW,
+                      leftMargin: rect ? Math.round(rect.left) : -1,
+                      rightMargin: rect ? Math.round(winW - rect.right) : -1,
+                      width: rect ? Math.round(rect.width) : 0,
+                      rootDisplay: root ? iframe.contentWindow.getComputedStyle(root).display : "",
+                      rootSynced: root?.dataset?.elainaBodyLayoutSynced || "",
+                      contentInsetRight: lastHeightMsg?.contentInsetRight ?? null,
+                    });
+                  } catch (err) {
+                    clearTimeout(timeout);
+                    window.removeEventListener("message", onMsg);
+                    rejectCase(err);
+                  }
+                }, 120);
+              }
+            };
+            window.addEventListener("message", onMsg);
+            mount.appendChild(iframe);
+          });
+
+        const flexHtml = [
+          "<!DOCTYPE html><html><head><meta charset='UTF-8'/><style>",
+          "body { display: flex; justify-content: center; padding: 6px; }",
+          ".inner { width: 100%; max-width: 580px; padding: 16px; border: 1px solid #cbd5e1; background: #fff; }",
+          "</style></head><body><div class='inner'>Flex centered card widget</div></body></html>",
+        ].join("");
+
+        const gridHtml = [
+          "<!DOCTYPE html><html><head><meta charset='UTF-8'/><style>",
+          "body { display: grid; place-items: center; padding: 8px; }",
+          ".grid-inner { width: 100%; max-width: 520px; padding: 16px; border: 1px solid #cbd5e1; background: #fff; }",
+          "</style></head><body><div class='grid-inner'>Grid centered card widget</div></body></html>",
+        ].join("");
+
+        return (async () => {
+          const flexCase = await mountAndMeasure("sc_bundle_g_q5_flex_center", flexHtml, ".inner");
+          const gridCase = await mountAndMeasure("sc_bundle_g_q5_grid_center", gridHtml, ".grid-inner");
+          return { flexCase, gridCase };
+        })();
+      },
+      { baseUrl, seed },
+    );
+    assert.equal(q5Res.flexCase.rootDisplay, "flex", `Q5 flex card must forward display:flex onto #elaina-sandbox-root, got: ${JSON.stringify(q5Res.flexCase)}`);
+    assert.equal(q5Res.flexCase.rootSynced, "1", "Q5 flex card must mark dataset.elainaBodyLayoutSynced='1'");
+    assert.ok(
+      q5Res.flexCase.leftMargin > 100 &&
+        Math.abs(q5Res.flexCase.leftMargin - q5Res.flexCase.rightMargin) <= 4,
+      `Q5 flex card .inner must be horizontally centered inside wide viewport, got: ${JSON.stringify(q5Res.flexCase)}`,
+    );
+    assert.equal(q5Res.gridCase.rootDisplay, "grid", `Q5 grid card must forward display:grid onto #elaina-sandbox-root, got: ${JSON.stringify(q5Res.gridCase)}`);
+    assert.equal(q5Res.gridCase.rootSynced, "1", "Q5 grid card must mark dataset.elainaBodyLayoutSynced='1'");
+    assert.ok(
+      q5Res.gridCase.leftMargin > 100 &&
+        Math.abs(q5Res.gridCase.leftMargin - q5Res.gridCase.rightMargin) <= 4,
+      `Q5 grid card .grid-inner must be horizontally centered inside wide viewport, got: ${JSON.stringify(q5Res.gridCase)}`,
+    );
+    await q5Page.close();
+
     await bundleGContext.close();
 
     console.log(

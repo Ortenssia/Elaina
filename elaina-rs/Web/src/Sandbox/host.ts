@@ -381,6 +381,92 @@ export function measureSandboxHealth(
   };
 }
 
+const FORWARDED_BODY_LAYOUT_PROPS = [
+  "display",
+  "flexDirection",
+  "flexWrap",
+  "justifyContent",
+  "alignItems",
+  "alignContent",
+  "justifyItems",
+  "columnGap",
+  "rowGap",
+  "gridTemplateColumns",
+  "gridTemplateRows",
+  "gridAutoFlow",
+  "gridAutoColumns",
+  "gridAutoRows",
+] as const;
+
+function resetSandboxRootBodyLayout(root: HTMLElement | null): void {
+  if (!root || root.dataset.elainaBodyLayoutSynced !== "1") return;
+  for (const prop of FORWARDED_BODY_LAYOUT_PROPS) {
+    if (root.style[prop] !== "") {
+      root.style[prop] = "";
+    }
+  }
+  delete root.dataset.elainaBodyLayoutSynced;
+}
+
+/**
+ * Forwards `document.body` flex/grid container layout properties onto `#elaina-sandbox-root`
+ * so centered/flex/grid card widgets are not flattened by the intermediate full-width wrapper.
+ */
+function syncSandboxRootBodyLayout(root: HTMLElement | null): void {
+  if (
+    !root ||
+    !root.isConnected ||
+    root.id !== "elaina-sandbox-root" ||
+    isSessionScriptHostMode ||
+    !document.body
+  ) {
+    return;
+  }
+  const bodyCs = window.getComputedStyle(document.body);
+  const rawDisplay = bodyCs.display;
+  const isFlex = rawDisplay === "flex" || rawDisplay === "inline-flex";
+  const isGrid = rawDisplay === "grid" || rawDisplay === "inline-grid";
+  if (!isFlex && !isGrid) {
+    resetSandboxRootBodyLayout(root);
+    return;
+  }
+
+  const nextValues: Record<(typeof FORWARDED_BODY_LAYOUT_PROPS)[number], string> = {
+    display: isFlex ? "flex" : "grid",
+    flexDirection: isFlex ? bodyCs.flexDirection : "",
+    flexWrap: isFlex ? bodyCs.flexWrap : "",
+    justifyContent: bodyCs.justifyContent,
+    alignItems: bodyCs.alignItems,
+    alignContent: bodyCs.alignContent,
+    justifyItems: isGrid ? bodyCs.justifyItems : "",
+    columnGap: bodyCs.columnGap && bodyCs.columnGap !== "normal" ? bodyCs.columnGap : "",
+    rowGap: bodyCs.rowGap && bodyCs.rowGap !== "normal" ? bodyCs.rowGap : "",
+    // Only forward explicit multi-track grid templates; implicit single-track `body` resolves to
+    // `#elaina-sandbox-root`'s current px width/height and would lock resizing/expansion.
+    gridTemplateColumns:
+      isGrid && bodyCs.gridTemplateColumns !== "none" && /\s/.test(bodyCs.gridTemplateColumns)
+        ? bodyCs.gridTemplateColumns
+        : "",
+    gridTemplateRows:
+      isGrid && bodyCs.gridTemplateRows !== "none" && /\s/.test(bodyCs.gridTemplateRows)
+        ? bodyCs.gridTemplateRows
+        : "",
+    gridAutoFlow: isGrid ? bodyCs.gridAutoFlow : "",
+    gridAutoColumns: isGrid && bodyCs.gridAutoColumns !== "auto" ? bodyCs.gridAutoColumns : "",
+    gridAutoRows: isGrid && bodyCs.gridAutoRows !== "auto" ? bodyCs.gridAutoRows : "",
+  };
+
+  for (const prop of FORWARDED_BODY_LAYOUT_PROPS) {
+    const val = nextValues[prop];
+    if (root.style[prop] !== val) {
+      root.style[prop] = val;
+    }
+  }
+  if (root.dataset.elainaBodyLayoutSynced !== "1") {
+    root.dataset.elainaBodyLayoutSynced = "1";
+  }
+}
+
 function syncSandboxRootHorizontalOverflow(root: HTMLElement | null): void {
   if (!root || !root.isConnected || root.id !== "elaina-sandbox-root") return;
   // Keep `#elaina-sandbox-root` at `overflow: visible` unless horizontal overflow exists,
@@ -1110,6 +1196,7 @@ function measureCardContentInsetRight(root: HTMLElement | null): number {
 function reportHeight(rpc: SandboxRpcClient): void {
   try {
     const root = getLiveMountRoot();
+    syncSandboxRootBodyLayout(root);
     syncSandboxRootHorizontalOverflow(root);
     const rootRect = root ? root.getBoundingClientRect() : null;
     let rootRectH = rootRect ? Math.ceil(Math.max(rootRect.height, rootRect.bottom)) : 0;
@@ -2636,6 +2723,7 @@ async function mountHtmlFragmentInto(
     }
   }
   ensureAutoHeightLayoutClamp(isFixedViewportAppActive);
+  syncSandboxRootBodyLayout(targetEl);
 
   const container = doc.body || doc.documentElement;
   // Rewrite relative asset URLs, inline styles, and local gallery overrides before mounting.
@@ -4204,6 +4292,7 @@ export function bootSandboxHost(): void {
       resetRoot.style.minHeight = "";
       resetRoot.style.height = "";
       resetRoot.style.overflowX = "";
+      resetSandboxRootBodyLayout(resetRoot);
     }
     activeProxyConfig = {
       proxyAvailable,

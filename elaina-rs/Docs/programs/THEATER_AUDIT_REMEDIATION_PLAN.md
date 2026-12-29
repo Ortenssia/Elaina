@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–18 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–19 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -520,3 +520,26 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `81762BF44854AF874C636D5317FAB20FFBD36E9325877F30C4C64E4D517F198E`, stopped locked PID 33348, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Problems encountered**: None.
 - **Commit**: `polish(theater): remove redundant prose status footer and overhaul TheaterStatusCard readability`
+
+---
+
+### Track 19 Planning Record: Empty Protocol Wrapper Cleanup, Closed-Tag Guard & Sandbox `body` Flex/Grid Forwarding
+
+- **Problems** (100% card-agnostic):
+  1. In Grimoire mode (`theaterRichText.ts`), extracting fenced status blocks inside nested custom wrappers (e.g., `<StatusBlock><status1>...</status1><status2>...</status2></StatusBlock>`) left empty closed wrapper shells behind, and Step 8 (unclosed protocol block guard) did not verify whether `</TagName>` existed in the matched body, falsely flagging closed wrappers as unclosed protocol blocks.
+  2. In `elaina-sandbox` (`sandbox/host.html` + `Sandbox/host.ts`), the intermediate `<div id="elaina-sandbox-root">` (`display: flow-root; width: 100%`) intercepted card `body { display: flex; justify-content: center; }` / `body { display: grid; place-items: center; }` layouts, forcing centered card widgets flush-left.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/Web/src/UI/Theater/theaterRichText.ts` & `elaina-rs/Web/scripts/check-theater-stage.mjs`: Strip leftover empty closed custom non-HTML wrapper shells after status/HTML extraction, require actual absence of `</TagName>` before flagging an unclosed protocol block, and add regression assertions.
+  2. `elaina-rs/Web/src/Sandbox/host.ts` & `elaina-rs/Web/scripts/check-theater-compat-runtime.mjs`: Forward `body` flex/grid container layout properties (`display`, `flexDirection`, `flexWrap`, `justifyContent`, `alignItems`, `alignContent`, `justifyItems`, `gap`, grid tracks/flow) onto `#elaina-sandbox-root` (resetting cleanly on teardown) and add a Playwright centering regression test.
+- **Path/OS compatibility check**: Pure TypeScript/DOM/CSS parsing and layout forwarding; zero OS-specific APIs or hard-coded paths; identical on desktop and Android.
+- **Verification & Startup sync**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14 gates incl. `check:docs` & `check:theater-unit`), `check:theater-worldinfo`, `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Keep `#elaina-sandbox-root` `width: 100%` and reset forwarded layout styles on root teardown so subsequent card mounts never inherit prior flex/grid properties.
+
+### Track 19 Result Record
+
+- **Changed**: Stripped empty closed custom non-HTML protocol wrapper shells after status/HTML extraction and required true absence of `</TagName>` before flagging unclosed protocol blocks (`Web/src/UI/Theater/theaterRichText.ts`, Block 66 regressions in `Web/scripts/check-theater-stage.mjs`); forwarded card `body` flex/grid container layout properties onto `#elaina-sandbox-root` with clean teardown reset (`Web/src/Sandbox/host.ts`, Scenario Q5 Playwright regression in `Web/scripts/check-theater-compat-runtime.mjs`).
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [Blocks 1–66 PASS], `vite build` 4.92s, `bridge.js` `214.99 kB`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (first-run clean; vendor gzip `142.7 KB / 700 KB`; Playwright Scenarios A–N, M2, P, Q incl. Scenario Q5 `body` flex & grid horizontal centering), and Debug-only `cargo build -p elaina-tauri` (`6.96s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Block 66 assertions, Scenario Q5 Playwright centering verification, and Windows Debug compilation passed; live desktop visual confirmation across custom-wrapper and centered-widget cards remains pending user playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `0E5B342EA7A5E69ABFD171BF377AB2E373E71E87D28AD79BCA375B90F6BA79F7`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Commit**: `fix(theater): strip empty protocol wrappers, guard closed tags, and forward sandbox body flex/grid layout`

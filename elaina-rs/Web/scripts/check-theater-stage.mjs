@@ -6054,6 +6054,137 @@ try {
     );
   }
 
+  // 66. Track 19A: Nested Empty Custom Wrapper Shell Cleanup & Closed Protocol Tag Guard
+  {
+    // 66a. Nested `<StatusBlock><status1>```...```</status1><status2>```...```</status2></StatusBlock>`
+    // extracts cleanly into statusBlocks with zero shell tag leaks in prose and zero false `未闭合协议块`
+    const nestedStatusSample66 = [
+      "清晨的薄雾正慢慢散去，窗台上的风铃轻轻晃动了一声。",
+      "",
+      "<StatusBlock>",
+      "<status1>",
+      "```",
+      "姓名: 旅人",
+      "年龄: 18",
+      "```",
+      "</status1>",
+      "<status2>",
+      "```",
+      "姓名: 角色A",
+      "好感度: 20",
+      "```",
+      "</status2>",
+      "</StatusBlock>",
+    ].join("\n");
+
+    const extractedNested66 = rich.extractTheaterStatusBlocks(nestedStatusSample66, "auto", false);
+    assert.ok(
+      extractedNested66.statusBlocks.length >= 2,
+      `Expected >= 2 extracted statusBlocks from nested StatusBlock, got ${extractedNested66.statusBlocks.length}`,
+    );
+    assert.ok(
+      extractedNested66.prose.includes("清晨的薄雾正慢慢散去"),
+      "Story prose before nested StatusBlock must be preserved",
+    );
+    assert.ok(
+      !/<\/?(?:StatusBlock|status1|status2)\b/i.test(extractedNested66.prose),
+      `Nested empty wrapper tags must not leak into prose, got: ${extractedNested66.prose}`,
+    );
+    assert.equal(
+      (extractedNested66.inlineFoldBlocks ?? []).filter((b) =>
+        b.summary.includes("未闭合协议块"),
+      ).length,
+      0,
+      "Closed nested StatusBlock must emit ZERO 未闭合协议块 fold blocks",
+    );
+
+    // 66a2. Arbitrary nested non-HTML custom wrappers emptied by fenced-code extraction collapse cleanly
+    // inside-out without touching standard HTML tags or emitting false `未闭合协议块`
+    const arbitraryNestedSample66 = [
+      "夜风拂过长廊的落地窗。",
+      "",
+      "<SheetOuter>",
+      "<paneAlpha>",
+      "```",
+      "姓名: 旅人",
+      "年龄: 18",
+      "职业: 游侠",
+      "```",
+      "</paneAlpha>",
+      "<paneBeta>",
+      "```",
+      "姓名: 角色A",
+      "好感度: 20",
+      "位置: 庭院",
+      "```",
+      "</paneBeta>",
+      "</SheetOuter>",
+    ].join("\n");
+    const extractedArbitrary66 = rich.extractTheaterStatusBlocks(
+      arbitraryNestedSample66,
+      "auto",
+      false,
+    );
+    assert.ok(
+      extractedArbitrary66.statusBlocks.length >= 2,
+      `Expected >= 2 statusBlocks from arbitrary nested fenced sheets, got ${extractedArbitrary66.statusBlocks.length}`,
+    );
+    assert.ok(
+      !/<\/?(?:SheetOuter|paneAlpha|paneBeta)\b/i.test(extractedArbitrary66.prose),
+      `Arbitrary nested empty custom wrapper tags must collapse cleanly, got: ${extractedArbitrary66.prose}`,
+    );
+    assert.equal(
+      (extractedArbitrary66.inlineFoldBlocks ?? []).filter((b) =>
+        b.summary.includes("未闭合协议块"),
+      ).length,
+      0,
+      "Collapsed arbitrary nested custom wrapper must emit ZERO 未闭合协议块 fold blocks",
+    );
+
+    // 66b. Genuinely closed custom protocol tag with non-empty text is NOT mislabeled as 未闭合协议块
+    const closedCustomNoteSample66 = [
+      "走廊尽头传来一阵轻快的脚步声。",
+      "",
+      "<CustomNote>保留内容</CustomNote>",
+    ].join("\n");
+    const extractedClosedNote66 = rich.extractTheaterStatusBlocks(
+      closedCustomNoteSample66,
+      "auto",
+      false,
+    );
+    assert.equal(
+      (extractedClosedNote66.inlineFoldBlocks ?? []).filter((b) =>
+        b.summary.includes("未闭合协议块"),
+      ).length,
+      0,
+      "Closed <CustomNote>保留内容</CustomNote> must NOT be mislabeled as 未闭合协议块",
+    );
+    assert.ok(
+      extractedClosedNote66.prose.includes("保留内容"),
+      "Closed <CustomNote> content must not be discarded",
+    );
+
+    // 66c. Genuinely unclosed trailing protocol tag STILL emits `未闭合协议块 <ta_hub>` (isTruncated: true)
+    const unclosedHubSample66 = [
+      "她正欲开口，却被突然响起的钟声打断。",
+      "",
+      "<ta_hub>",
+      '{"version":1,"hp":50',
+    ].join("\n");
+    const extractedUnclosed66 = rich.extractTheaterStatusBlocks(
+      unclosedHubSample66,
+      "auto",
+      false,
+    );
+    const truncFold66 = (extractedUnclosed66.inlineFoldBlocks ?? []).find(
+      (b) => b.isTruncated === true && b.summary.includes("未闭合协议块 <ta_hub>"),
+    );
+    assert.ok(
+      truncFold66,
+      `Genuinely unclosed trailing <ta_hub> must still emit 未闭合协议块 <ta_hub> with isTruncated: true`,
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

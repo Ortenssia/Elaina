@@ -1254,6 +1254,71 @@ const STANDARD_INLINE_HTML_TAGS = new Set([
   "ul",
 ]);
 
+const STANDARD_BLOCK_HTML_TAGS = new Set([
+  "article",
+  "aside",
+  "audio",
+  "blockquote",
+  "button",
+  "canvas",
+  "details",
+  "dialog",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "iframe",
+  "input",
+  "label",
+  "legend",
+  "main",
+  "nav",
+  "option",
+  "script",
+  "section",
+  "select",
+  "style",
+  "summary",
+  "svg",
+  "table",
+  "tbody",
+  "td",
+  "template",
+  "textarea",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "video",
+]);
+
+function stripEmptyCustomWrapperShells(input: string): string {
+  let cur = input;
+  const emptyCustomShellRe = /<([a-zA-Z][a-zA-Z0-9_-]{1,31})(?:\s[^>]*)?>[ \t\r\n]*<\/\1\s*>/gi;
+  for (let pass = 0; pass < 8; pass += 1) {
+    let changed = false;
+    const next = cur.replace(emptyCustomShellRe, (fullMatch, tagName: string) => {
+      const lower = tagName.toLowerCase();
+      if (STANDARD_INLINE_HTML_TAGS.has(lower) || STANDARD_BLOCK_HTML_TAGS.has(lower)) {
+        return fullMatch;
+      }
+      changed = true;
+      return "";
+    });
+    cur = next;
+    if (!changed) break;
+  }
+  return cur;
+}
+
 function htmlFragmentToCleanText(html: string, preserveNewlines: boolean): string {
   let out = html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
@@ -2386,14 +2451,47 @@ export function extractTheaterStatusBlocks(
     },
   );
 
-  // 2. XML-like blocks: <status>...</status>, <Status_block>...</Status_block>, <ta_status>...</ta_status>, <stats>...</stats>, <statusbar>...</statusbar>
+  // 2. XML-like blocks: <status>...</status>, <status1>...</status1>, <StatusBlock>...</StatusBlock>, <Status_block>...</Status_block>, <ta_status>...</ta_status>, <stats>...</stats>, <statusbar>...</statusbar>
   prose = prose.replace(
-    /<(status|status_block|status_panel|status_bar|stats|state|statusbar|ta_status|tw_status|状态栏)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi,
+    /<(status\d*|status_?block|status_?panel|status_?bar|stats|state|ta_status|tw_status|状态栏)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi,
     (_m, tag: string, inner: string) => {
-      const label = /^(status|status_block|status_panel|status_bar|stats|state|statusbar|ta_status|tw_status)$/i.test(tag)
+      // If an outer wrapper (e.g. `<StatusBlock>`) contains nested `<status1>...</status1>` child blocks,
+      // extract each child block separately first before falling back to whole-body parsing.
+      const nestedChildRe =
+        /<(status\d+|status_?panel|status_?bar|stats|state)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi;
+      const nestedBlocks: TheaterStatusBlock[] = [];
+      let remainder = inner;
+      if (nestedChildRe.test(inner)) {
+        nestedChildRe.lastIndex = 0;
+        remainder = inner.replace(nestedChildRe, (childMatch, _childTag: string, childInner: string) => {
+          const unwrapped = childInner.replace(/```[^\r\n`]*\r?\n?([\s\S]*?)```/g, "$1");
+          const parsedChild = parseStatusSections(htmlFragmentToCleanText(unwrapped, true), "状态栏");
+          if (parsedChild.length > 0) {
+            nestedBlocks.push(...parsedChild);
+            return "";
+          }
+          return childMatch;
+        });
+      }
+      if (nestedBlocks.length > 0) {
+        statusBlocks.push(...nestedBlocks);
+        const remClean = stripEmptyCustomWrapperShells(remainder).trim();
+        if (!remClean) return "";
+        const remBlocks = parseStatusSections(
+          htmlFragmentToCleanText(remClean.replace(/```[^\r\n`]*\r?\n?([\s\S]*?)```/g, "$1"), true),
+          "状态栏",
+        );
+        if (remBlocks.length > 0) {
+          statusBlocks.push(...remBlocks);
+          return "";
+        }
+        return remClean;
+      }
+      const label = /^(?:status\d*|status_?block|status_?panel|status_?bar|stats|state|ta_status|tw_status)$/i.test(tag)
         ? "状态栏"
         : tag;
-      const blocks = parseStatusSections(htmlFragmentToCleanText(inner, true), label);
+      const unwrappedInner = inner.replace(/```[^\r\n`]*\r?\n?([\s\S]*?)```/g, "$1");
+      const blocks = parseStatusSections(htmlFragmentToCleanText(unwrappedInner, true), label);
       if (blocks.length > 0) {
         statusBlocks.push(...blocks);
         return "";
@@ -2561,6 +2659,11 @@ export function extractTheaterStatusBlocks(
     },
   );
 
+  // 7b. Iteratively collapse empty closed custom non-HTML wrapper shells left behind after
+  // status/HTML extraction (e.g. `<StatusBlock>\n<status1>\n</status1>\n</StatusBlock>`),
+  // strictly preserving standard HTML tags (`<div>`, `<span>`, `<details>`, etc.).
+  prose = stripEmptyCustomWrapperShells(prose);
+
   // 8. Guard against unclosed trailing custom protocol tags truncated mid-stream by upstream
   // content filters or max_tokens (e.g. `<ta_hub>\n{"version":1,...` without `</ta_hub>`).
   // During active live streaming, quietly hold the unclosed block instead of firing a false alarm.
@@ -2568,7 +2671,19 @@ export function extractTheaterStatusBlocks(
     /(?:^|\n)[ \t]*<([a-zA-Z][a-zA-Z0-9_-]{1,31})(?:\s[^>]*)?>[ \t]*\r?\n?([\s\S]*)$/,
     (fullMatch, tagName: string, body: string) => {
       const lowerTag = tagName.toLowerCase();
-      if (STANDARD_INLINE_HTML_TAGS.has(lowerTag)) return fullMatch;
+      if (STANDARD_INLINE_HTML_TAGS.has(lowerTag) || STANDARD_BLOCK_HTML_TAGS.has(lowerTag)) {
+        return fullMatch;
+      }
+      const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const closeTagRe = new RegExp(`</${escapedTag}\\s*>`, "i");
+      const closeMatch = closeTagRe.exec(body);
+      if (closeMatch) {
+        const inner = stripEmptyCustomWrapperShells(body.slice(0, closeMatch.index)).trim();
+        if (!inner) {
+          return body.slice(closeMatch.index + closeMatch[0].length);
+        }
+        return fullMatch;
+      }
       const trimmedBody = body.trim();
       const looksLikeProtocolTag =
         tagName.includes("_") ||
