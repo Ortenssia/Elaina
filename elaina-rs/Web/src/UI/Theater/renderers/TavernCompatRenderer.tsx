@@ -1604,8 +1604,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
             卡内状态面板已在宽幅视窗中打开。
           </div>
         ) : null
-      ) : hasFooterContent && !dockedStatusIframeActive ? (
-        /* Collapsible Structured Status Dossier (pure-MVU cards without HTML status panels, or explicit `羊皮纸档案` view) */
+      ) : statusWidgets.length > 0 &&
+        dossierView === "grimoire" &&
+        hasFooterContent &&
+        !dockedStatusIframeActive ? (
+        /* Explicit `羊皮纸档案` structured fallback toggled by user on a card with native HTML status panels */
         <TheaterStatusDossierFooter
           turnId={turnId}
           variant="tavern_compat"

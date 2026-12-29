@@ -262,8 +262,8 @@ export interface TheaterStatusDossierFooterProps {
 export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProps> = ({
   turnId,
   variant,
-  isDarkSurface,
-  isModernSurface = false,
+  isDarkSurface: _isDarkSurface,
+  isModernSurface: _isModernSurface = false,
   statusBlocks,
   totalStatusFields,
   statusExpanded,
@@ -281,19 +281,9 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
     return (
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`mt-4 rounded-[10px] border overflow-hidden ${
-          isDarkSurface
-            ? "border-white/15 bg-[#1B1E24]/94 shadow-[0_2px_10px_rgba(0,0,0,0.3)]"
-            : "border-[#C5A265]/48 bg-[#FBF6EB]/92 shadow-[0_2px_10px_rgba(72,54,34,0.06)]"
-        }`}
+        className="mt-4 overflow-hidden rounded-[var(--th-radius-card,12px)] border border-[var(--th-border,#C5A265)] bg-[var(--th-bg-surface,#FAF4E7)] text-[var(--th-ink-primary,#2F2318)] font-sans shadow-xs"
       >
-        <div
-          className={`flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] ${
-            isDarkSurface
-              ? "bg-[#22262E]/90 text-[#D8CFC2]"
-              : "bg-[#F4EBD7]/80 text-[#5C4426]"
-          }`}
-        >
+        <div className="flex items-center justify-between gap-2.5 bg-[var(--th-bg-subtle,#F4E9D6)] px-3.5 py-2 text-[12.5px] text-[var(--th-ink-primary,#2F2318)]">
           <button
             type="button"
             onClick={() => {
@@ -301,21 +291,13 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
               onToggleStatusExpanded();
             }}
             aria-expanded={statusExpanded}
-            className={`flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer ${
-              isDarkSurface ? "hover:text-[#F2A8B0]" : "hover:text-[#7A2A34]"
-            }`}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-[var(--th-accent,#9E3B49)] cursor-pointer"
           >
-            <span className={`shrink-0 ${isDarkSurface ? "text-[#D8B986]" : "text-[#8E6F42]"}`}>
-              ✦
-            </span>
-            <span className="truncate font-medium">
+            <span className="shrink-0 text-[var(--th-accent,#9E3B49)]">✦</span>
+            <span className="truncate font-semibold">
               本幕状态档案 · {statusBlocks.length} 节 {totalStatusFields} 项
             </span>
-            <span
-              className={`shrink-0 text-[10px] ${
-                isDarkSurface ? "text-[#A8B0BC]" : "text-[#8A7557]"
-              }`}
-            >
+            <span className="shrink-0 text-[12px] text-[var(--th-ink-muted,#8A7354)]">
               {statusExpanded ? "收起 ▴" : "展开 ▾"}
             </span>
           </button>
@@ -325,9 +307,7 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
               theaterFoley.playClick("brass");
               onOpenWideStatusModal();
             }}
-            className={`shrink-0 font-medium hover:underline cursor-pointer text-[10.5px] ${
-              isDarkSurface ? "text-[#93B4F5]" : "text-[#38487E]"
-            }`}
+            className="shrink-0 text-[12px] font-medium text-[var(--th-accent,#9E3B49)] hover:underline cursor-pointer"
             title="在居中宽幅弹窗中查看完整状态档案"
           >
             宽幅视窗 ⤢
@@ -335,11 +315,7 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
         </div>
 
         {statusExpanded && (
-          <div
-            className={`border-t p-3 space-y-2.5 ${
-              isDarkSurface ? "border-white/12" : "border-[#E4D3B3]/80"
-            }`}
-          >
+          <div className="border-t border-[var(--th-border,#C5A265)] p-3.5 space-y-2.5">
             {expandedContent ??
               statusBlocks.map((block, bIdx) => (
                 <TheaterStatusCard
@@ -358,25 +334,11 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className={`mt-4 rounded-[10px] border overflow-hidden font-sans tracking-normal ${
+      className={`mt-4 overflow-hidden rounded-[var(--th-radius-card,12px)] border border-[var(--th-border,#C5A265)] bg-[var(--th-bg-surface,#FAF4E7)] text-[var(--th-ink-primary,#2F2318)] font-sans tracking-normal shadow-xs ${
         statusExpanded ? "" : "tavern-prose-column"
-      } ${
-        isModernSurface
-          ? isDarkSurface
-            ? "border-[var(--card-border,rgba(148,163,184,0.24))] bg-[#1F2229]/90"
-            : "border-[var(--card-border,rgba(148,163,184,0.28))] bg-white/95 shadow-[0_1px_4px_rgba(15,23,42,0.05)]"
-          : "border-[#C5A265]/48 bg-[#FBF6EB]/92 shadow-[0_2px_10px_rgba(72,54,34,0.06)]"
       }`}
     >
-      <div
-        className={`flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] ${
-          isModernSurface
-            ? isDarkSurface
-              ? "bg-[var(--card-tint,rgba(255,255,255,0.04))] text-[#D1D5DB]"
-              : "bg-[var(--card-tint,rgba(107,114,128,0.05))] text-[#374151]"
-            : "bg-[#F4EBD7]/80 text-[#5C4426]"
-        }`}
-      >
+      <div className="flex items-center justify-between gap-2.5 bg-[var(--th-bg-subtle,#F4E9D6)] px-3.5 py-2 text-[12.5px] text-[var(--th-ink-primary,#2F2318)]">
         <button
           type="button"
           onClick={() => {
@@ -384,17 +346,10 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
             onToggleStatusExpanded();
           }}
           aria-expanded={statusExpanded}
-          className={`flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer ${
-            isModernSurface ? "hover:text-[var(--card-accent-ink,#111827)]" : "hover:text-[#7A2A34]"
-          }`}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-[var(--th-accent,#9E3B49)] cursor-pointer"
         >
-          <span
-            className="shrink-0"
-            style={{ color: isModernSurface ? "var(--card-accent, #6B7280)" : "#8E6F42" }}
-          >
-            ✦
-          </span>
-          <span className="truncate font-medium">
+          <span className="shrink-0 text-[var(--th-accent,#9E3B49)]">✦</span>
+          <span className="truncate font-semibold">
             本幕状态档案
             {statusBlocks.length > 0
               ? ` · ${statusBlocks.length} 节 ${totalStatusFields} 项`
@@ -402,17 +357,17 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
           </span>
           {staleMvu && (
             <span
-              className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-[0.5px] text-[10px] text-amber-700"
+              className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11.5px] text-amber-700"
               title="本幕模型未输出 <UpdateVariable> 变量更新块，当前沿用上一版快照；下一幕将自动提醒模型补全更新"
             >
               本幕未更新·沿用旧值
             </span>
           )}
-          <span className={`shrink-0 text-[10px] ${isModernSurface ? "opacity-65" : "text-[#8A7557]"}`}>
+          <span className="shrink-0 text-[12px] text-[var(--th-ink-muted,#8A7354)]">
             {statusExpanded ? "收起 ▴" : "展开 ▾"}
           </span>
         </button>
-        <div className="flex shrink-0 items-center gap-2 text-[10.5px]">
+        <div className="flex shrink-0 items-center gap-2 text-[12px]">
           {statusExpanded &&
             hasStatusWidgets &&
             statusBlocks.length > 0 &&
@@ -426,17 +381,13 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
                   }}
                   className={`cursor-pointer ${
                     dossierView === "grimoire"
-                      ? isModernSurface
-                        ? "font-semibold text-[var(--card-accent-ink,#111827)] underline"
-                        : "font-semibold text-[#7A2A34] underline"
-                      : isModernSurface
-                        ? "opacity-70 hover:opacity-100"
-                        : "text-[#867154] hover:text-[#3B2E24]"
+                      ? "font-semibold text-[var(--th-accent,#9E3B49)] underline"
+                      : "text-[var(--th-ink-muted,#8A7354)] hover:text-[var(--th-ink-primary,#2F2318)]"
                   }`}
                 >
                   羊皮纸档案
                 </button>
-                <span className="opacity-45">·</span>
+                <span className="text-[var(--th-ink-muted,#8A7354)]">·</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -445,17 +396,13 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
                   }}
                   className={`cursor-pointer ${
                     dossierView === "card_html"
-                      ? isModernSurface
-                        ? "font-semibold text-[var(--card-accent-ink,#111827)] underline"
-                        : "font-semibold text-[#38487E] underline"
-                      : isModernSurface
-                        ? "opacity-70 hover:opacity-100"
-                        : "text-[#867154] hover:text-[#3B2E24]"
+                      ? "font-semibold text-[var(--th-accent,#9E3B49)] underline"
+                      : "text-[var(--th-ink-muted,#8A7354)] hover:text-[var(--th-ink-primary,#2F2318)]"
                   }`}
                 >
                   卡内原版面板
                 </button>
-                <span className="opacity-35">|</span>
+                <span className="text-[var(--th-border-strong,#C5A265)]">|</span>
               </>
             )}
           <button
@@ -464,9 +411,7 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
               theaterFoley.playClick("brass");
               onOpenWideStatusModal();
             }}
-            className={`font-medium hover:underline cursor-pointer ${
-              isModernSurface ? "text-[var(--card-accent-ink,#374151)]" : "text-[#38487E]"
-            }`}
+            className="font-medium text-[var(--th-accent,#9E3B49)] hover:underline cursor-pointer"
             title="在居中宽幅弹窗中查看完整状态档案"
           >
             宽幅视窗 ⤢
@@ -475,13 +420,7 @@ export const TheaterStatusDossierFooter: React.FC<TheaterStatusDossierFooterProp
       </div>
 
       {statusExpanded && (
-        <div
-          className={`border-t p-3 ${
-            isModernSurface
-              ? "border-[var(--card-border,rgba(148,163,184,0.24))]"
-              : "border-[#E4D3B3]/80"
-          }`}
-        >
+        <div className="border-t border-[var(--th-border,#C5A265)] p-3.5">
           {expandedContent !== undefined ? (
             expandedContent
           ) : statusBlocks.length > 0 ? (

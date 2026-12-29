@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–17 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–18 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -499,3 +499,24 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `3DD8901D1A880CE9C9F6A3AC39678163BB095885B7B3D8ADFB3470C7AD0554F9`, stopped locked PID 33788, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Problems encountered**: None.
 - **Commit**: `fix(theater): clamp living-mind analyzer prose, localize drawer errors, and avoid drawer toast overlap`
+
+---
+
+### Track 18 Planning Record: Clean Prose Footer & `TheaterStatusCard` / Status Dossier Readability Overhaul
+
+- **Problem**: The auto-generated `TheaterStatusDossierFooter` strip appended below prose duplicates the top status-bar dock entry and clutters clean reading, while `TheaterStatusCard` suffers from hardcoded parchment colors (`#FAF4E8`/`#5C4426`/`#C5A265`), cramped `10px–11px` 3-column truncated grids, all-expanded 8-section walls of raw `key: value` text, and missing section navigation or semantic icons.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/Web/src/UI/Theater/renderers/{TavernCompatRenderer.tsx,GrimoirePageRenderer.tsx}`: Remove the auto-appended `TheaterStatusDossierFooter` strip below prose while leaving native card HTML status widgets untouched (MVU status remains accessible via the top status-bar dock button and wide status modal).
+  2. `elaina-rs/Web/src/UI/Theater/{renderers/theaterRenderPrimitives.tsx,TheaterFolio.css,TheaterStatusDockWing.tsx,overlays/TheaterWideStatusModal.tsx}`: Redesign `TheaterStatusCard` and add a shared `TheaterStatusDossierCollection` section navigator ("All" + per-section pills with counts when `> 2` sections), token-driven `--th-*` surfaces across all 5 themes (zero Tailwind v4 `[var(--th-...)]/N` opacity modifiers), crisp `12.5px–13.5px` typography, responsive 1–2 column metric/KPI cards without aggressive truncation, semantic icons, and structured sub-item splitting + collapsible long text fields reusing `parseLedgerFieldDisplayItems`.
+- **Path/OS compatibility check**: Pure React/TypeScript/CSS styling using existing `--th-*` tokens; zero OS-specific APIs or hard-coded paths; responsive across desktop and mobile viewports.
+- **Verification & Startup sync**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14 gates incl. `check:docs` & `check:theater-unit`), `check:theater-worldinfo`, `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Update any stage test assertions referencing `TheaterStatusDossierFooter` intentionally while preserving native card HTML status rendering and wide status modal accessibility.
+
+### Track 18 Result Record
+
+- **Changed**: Removed auto-appended `TheaterStatusDossierFooter` below prose (`GrimoirePageRenderer.tsx`, `TavernCompatRenderer.tsx`, `theaterTurnBlocks.tsx`) while preserving native card HTML status widgets and top status-bar/modal access; overhauled `TheaterStatusCard` and added shared `TheaterStatusDossierCollection` section navigator with `--th-*` token surfaces across all 5 themes, `12.5px–13.5px` typography, responsive 1–2 column metric cards, semantic icons, and structured sub-item splitting + collapsible long text (`theaterRenderPrimitives.tsx`, `TheaterFolio.css`, `TheaterStatusDockWing.tsx`, `overlays/TheaterWideStatusModal.tsx`).
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 4.46s), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (first-run clean; vendor gzip `142.7 KB / 700 KB`; Playwright Scenarios A–N, M2, P, Q incl. Scenario L7c dark `.theater-status-card` contrast & panel switching), and Debug-only `cargo build -p elaina-tauri` (`10.34s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Playwright compat suite (incl. Scenario L7c with zero `oklab`/luminance regressions), and Windows Debug compilation passed; live desktop visual confirmation of the redesigned status dock wing and wide status modal remains pending user playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `81762BF44854AF874C636D5317FAB20FFBD36E9325877F30C4C64E4D517F198E`, stopped locked PID 33348, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Commit**: `polish(theater): remove redundant prose status footer and overhaul TheaterStatusCard readability`

@@ -16,7 +16,6 @@ import {
   TheaterParagraphInlineMedia,
   TheaterParagraphRichContent,
   TheaterReaderParagraphShell,
-  TheaterStatusDossierFooter,
   type TheaterEmptyOpeningGuardConfig,
 } from "./theaterTurnBlocks";
 import {
@@ -114,12 +113,12 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
   onStartEditCurrentPage: _onStartEditCurrentPage,
   typography,
   activeWorldbookGlossTerms,
-  frontispieceStatusBlocks,
-  totalFrontispieceStatusFields,
-  showStatusDossierBar,
-  statusExpanded,
-  onToggleStatusExpanded,
-  onOpenWideStatusModal,
+  frontispieceStatusBlocks: _frontispieceStatusBlocks,
+  totalFrontispieceStatusFields: _totalFrontispieceStatusFields,
+  showStatusDossierBar: _showStatusDossierBar,
+  statusExpanded: _statusExpanded,
+  onToggleStatusExpanded: _onToggleStatusExpanded,
+  onOpenWideStatusModal: _onOpenWideStatusModal,
   activeReaderParagraphIndex = null,
   readerPlaying = false,
   onStartReadFromParagraph,
@@ -553,20 +552,6 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
           isDarkSurface={isNocturneDark}
           isModernSurface={false}
           className="mt-3 mb-2"
-        />
-      )}
-
-      {/* Full-Width Collapsible Parchment Status Dossier Strip (Zero-iframe MVU/Extracted Cards) */}
-      {showStatusDossierBar && (
-        <TheaterStatusDossierFooter
-          turnId={turnId}
-          variant="grimoire"
-          isDarkSurface={isNocturneDark}
-          statusBlocks={frontispieceStatusBlocks}
-          totalStatusFields={totalFrontispieceStatusFields}
-          statusExpanded={statusExpanded}
-          onToggleStatusExpanded={onToggleStatusExpanded}
-          onOpenWideStatusModal={onOpenWideStatusModal}
         />
       )}
     </>

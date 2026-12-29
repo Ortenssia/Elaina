@@ -12,7 +12,7 @@ import {
   type ExtractedCardHtmlWidget,
   type TheaterHtmlWidgetSeedContext,
 } from "../TheaterHtmlWidget";
-import { TheaterStatusCard } from "../renderers/theaterRenderPrimitives";
+import { TheaterStatusDossierCollection } from "../renderers/theaterRenderPrimitives";
 import { theaterFoley } from "../theaterFoley";
 import { resolveSmartThemeTokens } from "../../../Sandbox/themeTokens";
 
@@ -299,14 +299,11 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
               }}
             />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {frontispieceStatusBlocks.map((block, bIdx) => (
-                <TheaterStatusCard
-                  key={`wide-modal-status-${turnId}-${bIdx}`}
-                  block={block}
-                />
-              ))}
-            </div>
+            <TheaterStatusDossierCollection
+              blocks={frontispieceStatusBlocks}
+              turnKey={turnId}
+              layout="grid"
+            />
           )}
         </div>
       </div>

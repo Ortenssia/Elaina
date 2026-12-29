@@ -708,17 +708,19 @@
   background: rgba(158, 59, 73, 0.16);
 }
 
-/* Storybook Parchment Status Card */
+/* Token-Driven Status Card (`parchment` / `vellum` / `adaptive` / `nocturne`) */
 .theater-status-card {
-  background: linear-gradient(175deg, rgba(252, 248, 238, 0.96) 0%, rgba(244, 236, 220, 0.94) 100%);
-  border: 1px solid rgba(197, 162, 101, 0.48);
-  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.85), 0 3px 10px rgba(72, 54, 34, 0.06);
+  background: var(--th-bg-surface, #faf4e7);
+  border: 1px solid var(--th-border, rgba(197, 162, 101, 0.48));
+  color: var(--th-ink-primary, #2f2318);
+  box-shadow: 0 2px 8px rgba(40, 28, 14, 0.05);
 }
 
 .theater-status-meter-track {
-  height: 4px;
+  height: 6px;
   border-radius: 9999px;
-  background: rgba(197, 162, 101, 0.24);
+  background: var(--th-bg-elevated, #fffdf8);
+  border: 1px solid var(--th-border, rgba(197, 162, 101, 0.36));
   overflow: hidden;
 }
 
@@ -1975,7 +1977,6 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 }
 
 .theater-stage-root[data-modern-chrome="1"] .grimoire-folio-pane,
-.theater-stage-root[data-modern-chrome="1"] .theater-status-card,
 .theater-stage-root[data-modern-chrome="1"] .grimoire-choice-plate {
   background: #f7f8fa !important;
   background-image: none !important;
@@ -2310,10 +2311,8 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 }
 
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-folio-pane,
-.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card,
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-choice-plate,
 .theater-stage-root[data-stage-theme="nocturne"] .grimoire-folio-pane,
-.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card,
 .theater-stage-root[data-stage-theme="nocturne"] .grimoire-choice-plate {
   background: #20232a !important;
   background-image: none !important;
@@ -2771,39 +2770,40 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 
 /* 4a. Light Modern Surface (`adaptive` light / `vellum`) */
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card {
-  background: #f8f9fb !important;
+  background: var(--th-bg-surface, #ffffff) !important;
   background-image: none !important;
-  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.28)) !important;
+  border: 1px solid var(--th-border, rgba(148, 163, 184, 0.28)) !important;
   box-shadow: none !important;
-  color: #1f2328 !important;
+  color: var(--th-ink-primary, #1f2328) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-icon {
-  color: var(--card-accent, #4b5563) !important;
+  color: var(--th-accent, #4b5563) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-title,
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-field-value {
-  color: #1f2328 !important;
+  color: var(--th-ink-primary, #1f2328) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-count,
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-preview,
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-field-key {
-  color: #4b5563 !important;
+  color: var(--th-ink-secondary, #4b5563) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-action {
-  color: var(--card-accent-ink, #374151) !important;
+  color: var(--th-ink-secondary, #374151) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-body,
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-text-row {
-  border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
+  border-color: var(--th-border, rgba(148, 163, 184, 0.22)) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-meter-track {
-  background: rgba(148, 163, 184, 0.24) !important;
+  background: rgba(148, 163, 184, 0.22) !important;
+  border-color: rgba(148, 163, 184, 0.24) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-pill[data-tone="crimson"] {
@@ -2835,14 +2835,20 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 .theater-stage-root[data-stage-theme="nocturne"] .theater-status-card {
   background: #1d2027 !important;
   background-image: none !important;
-  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.24)) !important;
+  border: 1px solid var(--th-border, rgba(148, 163, 184, 0.24)) !important;
   box-shadow: none !important;
   color: #f3f4f6 !important;
 }
 
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-tile,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-tile {
+  background: #242832 !important;
+  border-color: rgba(148, 163, 184, 0.20) !important;
+}
+
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-icon,
 .theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-icon {
-  color: var(--card-accent, #9ca3af) !important;
+  color: var(--th-accent, #d8b986) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-title,
@@ -2863,7 +2869,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-action,
 .theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-action {
-  color: var(--card-accent-ink, #e5e7eb) !important;
+  color: #e5e7eb !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-body,
@@ -2876,6 +2882,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-meter-track,
 .theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-meter-track {
   background: rgba(255, 255, 255, 0.12) !important;
+  border-color: rgba(148, 163, 184, 0.22) !important;
 }
 
 .theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-pill[data-tone="crimson"],

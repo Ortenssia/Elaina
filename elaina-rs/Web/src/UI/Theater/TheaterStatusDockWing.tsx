@@ -13,7 +13,7 @@ import {
   type TheaterHtmlWidgetSeedContext,
 } from "./TheaterHtmlWidget";
 import type { TheaterStatusBlock } from "./theaterRichText";
-import { TheaterStatusCard } from "./renderers/theaterRenderPrimitives";
+import { TheaterStatusDossierCollection } from "./renderers/theaterRenderPrimitives";
 import { TheaterMemoryDockView } from "./TheaterMemoryLedgerPanel";
 
 export interface TheaterStatusDockWingProps {
@@ -417,14 +417,11 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
             />
           </div>
         ) : frontispieceStatusBlocks.length > 0 ? (
-          <div className="space-y-3">
-            {frontispieceStatusBlocks.map((block, bIdx) => (
-              <TheaterStatusCard
-                key={`dock-status-block-${displayedStageTurn?.id ?? "none"}-${bIdx}`}
-                block={block}
-              />
-            ))}
-          </div>
+          <TheaterStatusDossierCollection
+            blocks={frontispieceStatusBlocks}
+            turnKey={displayedStageTurn?.id ?? "none"}
+            layout="stack"
+          />
         ) : (
           <div className="p-4 text-center text-[12.5px] text-[var(--th-ink-muted)]">
             宽幅视窗已打开，关闭后自动恢复侧翼面板。
