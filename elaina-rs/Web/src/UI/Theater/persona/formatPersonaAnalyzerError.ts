@@ -17,7 +17,7 @@ export function formatPersonaAnalyzerError(raw: string): {
 
   let friendly: string | null = null;
   if (
-    /invalid living_mind_four JSON|key must be a string|trailing comma|EOF while parsing|expected value at line|expected `:` at line|control character.*while parsing/i.test(
+    /invalid living_mind_four JSON|invalid living_mind_four payload schema|key must be a string|trailing comma|EOF while parsing|expected value at line|expected `:` at line|control character.*while parsing/i.test(
       body,
     )
   ) {

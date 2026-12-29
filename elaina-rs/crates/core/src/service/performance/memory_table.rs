@@ -201,10 +201,26 @@ pub fn upgrade_memory_tables_to_six_sheet_template(
     upgraded
 }
 
-/// Optional perspective-isolation scope used by `format_memory_tables_for_prompt_scoped`
-/// when `TheaterNarrativePerspectiveMode::RestrictedPresent` is active.
+/// Compact 2-sheet Memory Ledger (`地图与区域` + `重要事件与伏笔`) for cards that already
+/// ship a native status bar / MVU panel, avoiding duplicate/conflicting Time, Outfit, Inventory,
+/// and Quest channels while preserving spatial topology and long-arc event foreshadowing.
+pub fn compact_spatial_event_memory_tables() -> Vec<TheaterMemoryTable> {
+    default_theater_memory_tables()
+        .into_iter()
+        .filter(|t| matches!(t.id.as_str(), "tbl_map" | "tbl_events"))
+        .collect()
+}
+
+/// Optional perspective-isolation and Single-Source-of-Truth filter scope used by
+/// `format_memory_tables_for_prompt_scoped`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryTablePerspectiveScope {
+    /// When true (`RestrictedPresent`), hide/mask off-screen secrets and concealed tokens.
+    pub enforce_perspective: bool,
+    /// When true (e.g. `living_mind_four` Four-Mind is active), omit subjective attitude /
+    /// psychology columns from `tbl_characters` in prompt injection so Four-Mind remains the
+    /// sole source of truth for character psychology and attitudes.
+    pub strip_psychology_columns: bool,
     /// Non-player characters currently present in the scene.
     pub present_non_player_actors: Vec<String>,
     /// Characters explicitly marked off-screen (`present == false`).
@@ -213,6 +229,15 @@ pub struct MemoryTablePerspectiveScope {
     pub concealed_tokens: Vec<String>,
     /// Titles/tokens of commitments where ALL present non-player actors are `Unaware`.
     pub unaware_commitment_tokens: Vec<String>,
+}
+
+fn is_subjective_psychology_column(col: &str) -> bool {
+    let trimmed = col.trim();
+    trimmed.contains("对玩家态度")
+        || trimmed.contains("态度")
+        || trimmed.contains("心理")
+        || trimmed.contains("好感")
+        || trimmed.contains("情感倾向")
 }
 
 fn cell_matches_any_token_ci(text: &str, tokens: &[String]) -> bool {
@@ -283,7 +308,9 @@ pub fn format_memory_tables_for_prompt_scoped(
             continue;
         }
 
-        let filtered_rows: Vec<(usize, Vec<String>)> = if let Some(sc) = scope {
+        let filtered_rows: Vec<(usize, Vec<String>)> = if let Some(sc) =
+            scope.filter(|s| s.enforce_perspective)
+        {
             let mut out = Vec::new();
             for (row_idx, row) in table.rows.iter().enumerate() {
                 match table.id.as_str() {
@@ -373,23 +400,37 @@ pub fn format_memory_tables_for_prompt_scoped(
             continue;
         }
 
+        let strip_psych_cols = scope.is_some_and(|s| s.strip_psychology_columns)
+            && table.id == "tbl_characters";
+        let kept_col_indices: Vec<usize> = (0..table.columns.len())
+            .filter(|&c_idx| !(strip_psych_cols && is_subjective_psychology_column(&table.columns[c_idx])))
+            .collect();
+        if kept_col_indices.is_empty() {
+            continue;
+        }
+
         let mut lines = Vec::new();
         lines.push(format!("## {}（id: {}）", table.name, table.id));
         if !table.note.trim().is_empty() {
             lines.push(format!("说明：{}", table.note.trim()));
         }
         let mut header_cells = vec!["#".to_string()];
-        header_cells.extend(table.columns.iter().map(|c| escape_md_cell(c)));
+        header_cells.extend(
+            kept_col_indices
+                .iter()
+                .map(|&c_idx| escape_md_cell(&table.columns[c_idx])),
+        );
         lines.push(format!("| {} |", header_cells.join(" | ")));
         let sep: Vec<&str> = std::iter::repeat("---").take(header_cells.len()).collect();
         lines.push(format!("| {} |", sep.join(" | ")));
         if filtered_rows.is_empty() {
-            let empty_cells: Vec<&str> = std::iter::repeat("—").take(table.columns.len()).collect();
+            let empty_cells: Vec<&str> =
+                std::iter::repeat("—").take(kept_col_indices.len()).collect();
             lines.push(format!("| - | {} |", empty_cells.join(" | ")));
         } else {
             for (row_idx, row) in filtered_rows {
                 let mut cells = vec![row_idx.to_string()];
-                for col_idx in 0..table.columns.len() {
+                for &col_idx in &kept_col_indices {
                     let val = row.get(col_idx).map(String::as_str).unwrap_or("");
                     cells.push(escape_md_cell(val));
                 }
@@ -1372,7 +1413,7 @@ pub fn build_memory_table_backfill_messages_with_context(
          2. 「地图与区域」按地点去重记录：写清所属区域与方位、连通路径/相邻出入口（如“北门→走廊；窗外→阳台”）、关键家具/设施/锁具，以及探索状态与隐藏线索；\n\
          3. 「人物与实时状态」按角色去重：客观保真当前衣装/配饰/发式/伤势与体态状态（换装、脱衣、沾污或受伤必须立刻更新；未提及变化则保留原事实切勿删空），并记录情绪状态词、精确所在位置、对玩家态度/数值、信息差（已知/未知秘密）和未兑现承诺；**更新「掌握情报与未兑现承诺」列时，凡既有未清债务、转账、未兑现承诺与未揭穿秘密必须合并保留，严禁用本轮新事件直接覆盖抹掉旧账**；\n\
          4. 「背包与物品」追踪每一件关键道具/衣物/信物/消耗品：写清当前持有者或具体存放处（如“玩家外套内袋”“主卧床头柜”）、数量与客观外观特征、状态（完好/装备中/破损/已消耗）、来源与用途；物品转移或消耗时用 patch 更新而非静默丢失；\n\
-         5. 「任务与约定」与「重要事件与伏笔」务必保留具体人名、数字/金额（如借款、转账、保证金、积分）、关键证词、限时截止条件与未解伏笔，拒绝空泛概括；**凡尚未在正文中明确结清或了结的债务、转账、约定与暗线，严禁删除或因超过几幕而遗漏**；严禁编造正文未出现的事实；\n\
+         5. 「任务与约定」与「重要事件与伏笔」务必保留具体人名、数字/金额（如借款、转账、保证金、积分）、关键证词、限时截止条件与未解伏笔，拒绝空泛概括；**凡尚未在正文中明确结清或了结的债务、转账、约定与暗线，严禁删除或因超过几幕而遗漏**；反之，**凡已在最新正文中明确完成、履约、交割、取消或被玩家明确叫停的事项，必须立刻用 `delete` 移除或将进度改写为「已完结/已取消」，严禁让过期旧待办与最新剧情打架**；严禁编造正文未出现的事实；\n\
          6. 优先用 `patch` 仅改发生变化的列；若所有分表均已准确无需变动，输出 `[]`。",
         schema_list.join("\n")
     );
@@ -1858,5 +1899,38 @@ insertRow(2, {broken_json_not_valid
         assert_eq!(st_after[0][0], "B_银怀表");
         assert_eq!(st_after[0][3], "裂纹");
         assert_eq!(st_after[1][0], "D_地图");
+    }
+
+    #[test]
+    fn compact_spatial_event_tables_and_four_mind_psychology_strip_prevent_channel_conflict() {
+        let compact = compact_spatial_event_memory_tables();
+        let ids: Vec<&str> = compact.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["tbl_map", "tbl_events"]);
+
+        let mut full = default_theater_memory_tables();
+        let char_idx = full.iter().position(|t| t.id == "tbl_characters").unwrap();
+        full[char_idx].rows.push(vec![
+            "结月缘".into(),
+            "淡紫针织短裙、铂金婚戒".into(),
+            "位于书房、轻度紧张".into(),
+            "极度依恋但内心自责".into(),
+            "已知丈夫幻想".into(),
+        ]);
+
+        // With Four-Mind active in Omniscient mode (`enforce_perspective=false`,
+        // `strip_psychology_columns=true`), attitude column is stripped while physical outfit &
+        // location stay intact.
+        let scope = MemoryTablePerspectiveScope {
+            enforce_perspective: false,
+            strip_psychology_columns: true,
+            ..Default::default()
+        };
+        let rendered = format_memory_tables_for_prompt_scoped(&full, false, Some(&scope));
+        assert!(rendered.contains("淡紫针织短裙"));
+        assert!(rendered.contains("位于书房"));
+        assert!(
+            !rendered.contains("对玩家态度/数值") && !rendered.contains("极度依恋但内心自责"),
+            "subjective attitude column must be stripped when Four-Mind is active: {rendered}"
+        );
     }
 }

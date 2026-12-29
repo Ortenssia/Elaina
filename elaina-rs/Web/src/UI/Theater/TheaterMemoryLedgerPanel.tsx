@@ -417,11 +417,54 @@ export function parseStMemoryTemplateJson(rawJson: string): TheaterMemoryTable[]
   return tables;
 }
 
+const OVERLAPPING_NATIVE_STATUS_SHEET_IDS = new Set([
+  "tbl_scene",
+  "tbl_characters",
+  "tbl_items",
+  "tbl_quests",
+]);
+
+/**
+ * Build the compact 2-sheet Spatial + Event Memory Ledger (`地图与区域` + `重要事件与伏笔`)
+ * for cards that already provide a native status bar / MVU panel, preserving any existing
+ * `tbl_map`, `tbl_events`, and user custom sheets while removing overlapping status sheets.
+ */
+export function buildCompactSpatialEventTables(
+  existing: TheaterMemoryTable[],
+): TheaterMemoryTable[] {
+  const defaultMap: TheaterMemoryTable = {
+    id: "tbl_map",
+    name: "地图与区域",
+    columns: ["区域/地点名", "所属/方位", "连通路径", "环境特征与设施", "探索状态与隐藏线索"],
+    rows: [],
+    note: "记录已出场或提及的空间地点、相邻通道/出入口、关键设施锁具与探索状态，防止空间拓扑漂移",
+  };
+  const defaultEvents: TheaterMemoryTable = {
+    id: "tbl_events",
+    name: "重要事件与伏笔",
+    columns: ["时间/阶段", "地点", "关键经过与细节", "已知后果与未解伏笔"],
+    rows: [],
+    note: "按时间顺序留存高信息密度事件：保留具体人名、数字、关键证词、原话线索与未解伏笔",
+  };
+
+  const existingMap = existing.find((t) => t.id === "tbl_map");
+  const existingEvents = existing.find((t) => t.id === "tbl_events");
+  const customSheets = existing.filter(
+    (t) =>
+      t.id !== "tbl_map" &&
+      t.id !== "tbl_events" &&
+      !OVERLAPPING_NATIVE_STATUS_SHEET_IDS.has(t.id),
+  );
+
+  return [existingMap ?? defaultMap, existingEvents ?? defaultEvents, ...customSheets];
+}
+
 export interface TheaterMemoryLedgerPanelProps {
   tables: TheaterMemoryTable[];
   enabled: boolean;
   autoExtract: boolean;
   updateMode?: TheaterMemoryTableUpdateMode;
+  hasCardStatusBar?: boolean;
   busy: boolean;
   refreshing: boolean;
   onUpdate: (opts: {
@@ -440,6 +483,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
   enabled,
   autoExtract,
   updateMode,
+  hasCardStatusBar = false,
   busy,
   refreshing,
   onUpdate,
@@ -656,12 +700,38 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
 
   const totalRows = draftTables.reduce((acc, t) => acc + t.rows.length, 0);
 
+  const hasOverlappingFullSheets = draftTables.some((t) =>
+    OVERLAPPING_NATIVE_STATUS_SHEET_IDS.has(t.id),
+  );
+  const isCompactSpatialEventOnly =
+    draftTables.length > 0 &&
+    !hasOverlappingFullSheets &&
+    draftTables.some((t) => t.id === "tbl_map") &&
+    draftTables.some((t) => t.id === "tbl_events");
+
   const needsSixSheetUpgrade =
     draftTables.length > 0 &&
+    !isCompactSpatialEventOnly &&
     (!draftTables.some((t) => t.id === "tbl_map") ||
       !draftTables.some((t) => t.id === "tbl_quests") ||
       draftTables.some((t) => t.id === "tbl_characters" && t.columns.length < 5) ||
       draftTables.some((t) => t.id === "tbl_items" && t.columns.length < 5));
+
+  const handleSlimToCompactTwoSheets = () => {
+    theaterFoley.playClick("brass");
+    const compact = buildCompactSpatialEventTables(draftTables);
+    setEditingRowKey(null);
+    setActiveSheetId(compact[0]?.id ?? "tbl_map");
+    cellDirtyRef.current = false;
+    draftTablesRef.current = compact;
+    setDraftTables(compact);
+    void onUpdate({
+      tables: compact,
+      enabled: true,
+      updateMode: effectiveMode,
+      autoExtract: effectiveMode !== "manual",
+    });
+  };
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden text-[13px] text-[var(--th-ink-primary)]">
@@ -750,6 +820,18 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
               ✦ 升级至六表（保留数据）
             </GrimoireButton>
           )}
+          {!isCompactSpatialEventOnly && (
+            <GrimoireButton
+              variant="parchment"
+              size="xs"
+              disabled={busy || refreshing}
+              onClick={handleSlimToCompactTwoSheets}
+              className="!text-[12.5px]"
+              title="保留「地图与区域」「重要事件与伏笔」已有记录，移除与原卡状态栏/四元意识重叠的时空、人物、背包、任务表"
+            >
+              精简两表（地图+事件）
+            </GrimoireButton>
+          )}
           <GrimoireButton
             variant="parchment"
             size="xs"
@@ -796,6 +878,22 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
             导入酒馆表格 JSON
           </GrimoireButton>
         </div>
+        {hasCardStatusBar && enabled && hasOverlappingFullSheets && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[rgba(217,119,6,0.42)] bg-[rgba(217,119,6,0.11)] px-3 py-2 text-[12.5px] leading-[1.55] text-[var(--th-ink-primary)]">
+            <span className="min-w-0 flex-1">
+              当前卡已自带状态栏，「时空 / 人物 / 背包 / 任务」会与原卡状态栏重复记账并产生时序冲突；建议精简为「地图 + 事件」两表（保留已有记录）。
+            </span>
+            <button
+              type="button"
+              disabled={busy || refreshing}
+              onClick={handleSlimToCompactTwoSheets}
+              className="shrink-0 rounded-md border border-[var(--th-accent)] bg-[var(--th-accent)] px-2.5 py-1 text-[12px] font-medium text-[var(--th-accent-ink)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              一键精简为两表
+            </button>
+          </div>
+        )}
+
         {importFeedback && (
           <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--th-ink-secondary)]">
             <span className="truncate">{importFeedback}</span>
@@ -843,20 +941,58 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
           <div className="text-[14px] font-semibold text-[var(--th-ink-primary)]">
             当前篇章尚未启用通用记忆表册
           </div>
-          <p className="max-w-[360px] text-[13px] leading-[1.68] text-[var(--th-ink-muted)]">
-            适合所有角色卡的精细世界账簿：以六册结构（时空场景、地图与区域、人物衣装与状态、背包与物品、任务约定、事件伏笔）由后台副模型低成本同步，不打断主回复节奏。
+          <p className="max-w-[380px] text-[13px] leading-[1.68] text-[var(--th-ink-muted)]">
+            {hasCardStatusBar
+              ? "检测到当前卡自带状态栏：推荐仅启用「地图与区域 + 重要事件与伏笔」精简两表，补足空间拓扑与伏笔记录，同时避免与原卡状态栏、四元意识和情节记忆重复冲突。"
+              : "适合无状态栏纯文字卡的精细世界账簿：以六册结构（时空场景、地图与区域、人物衣装与状态、背包与物品、任务约定、事件伏笔）由后台副模型低成本同步。"}
           </p>
-          <GrimoireButton
-            variant="seal"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              theaterFoley.playClick("brass");
-              void onUpdate({ initDefault: true, enabled: true, updateMode: "sidecar", autoExtract: true });
-            }}
-          >
-            ✦ 立即启用六表世界账簿
-          </GrimoireButton>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {hasCardStatusBar ? (
+              <>
+                <GrimoireButton
+                  variant="seal"
+                  size="sm"
+                  disabled={busy}
+                  onClick={handleSlimToCompactTwoSheets}
+                >
+                  ✦ 启用精简两表（地图 + 事件）
+                </GrimoireButton>
+                <GrimoireButton
+                  variant="parchment"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    void onUpdate({
+                      initDefault: true,
+                      enabled: true,
+                      updateMode: "sidecar",
+                      autoExtract: true,
+                    });
+                  }}
+                >
+                  仍启用完整六表
+                </GrimoireButton>
+              </>
+            ) : (
+              <GrimoireButton
+                variant="seal"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  theaterFoley.playClick("brass");
+                  void onUpdate({
+                    initDefault: true,
+                    enabled: true,
+                    updateMode: "sidecar",
+                    autoExtract: true,
+                  });
+                }}
+              >
+                ✦ 立即启用六表世界账簿
+              </GrimoireButton>
+            )}
+          </div>
         </div>
       ) : (
         <>
@@ -1307,6 +1443,7 @@ export interface TheaterMemoryDockViewProps {
   tables: TheaterMemoryTable[];
   enabled: boolean;
   updateMode?: TheaterMemoryTableUpdateMode;
+  hasCardStatusBar?: boolean;
   busy: boolean;
   refreshing: boolean;
   onUpdate: (opts: {
@@ -1330,6 +1467,7 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
   tables,
   enabled,
   updateMode,
+  hasCardStatusBar = false,
   busy,
   refreshing,
   onUpdate,
@@ -1355,8 +1493,15 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
   };
 
   const activeSheet = tables.find((t) => t.id === activeSheetId) ?? tables[0] ?? null;
+  const dockHasOverlapping = tables.some((t) => OVERLAPPING_NATIVE_STATUS_SHEET_IDS.has(t.id));
+  const dockIsCompact =
+    tables.length > 0 &&
+    !dockHasOverlapping &&
+    tables.some((t) => t.id === "tbl_map") &&
+    tables.some((t) => t.id === "tbl_events");
   const needsSixSheetUpgrade =
     tables.length > 0 &&
+    !dockIsCompact &&
     (!tables.some((t) => t.id === "tbl_map") ||
       !tables.some((t) => t.id === "tbl_quests") ||
       tables.some((t) => t.id === "tbl_characters" && t.columns.length < 5) ||
@@ -1366,26 +1511,37 @@ export const TheaterMemoryDockView: React.FC<TheaterMemoryDockViewProps> = ({
     return (
       <div className="rounded-[var(--th-radius-card,12px)] border border-dashed border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] p-4 text-center space-y-3 text-[13px]">
         <div className="text-[13.5px] font-semibold text-[var(--th-ink-primary)]">
-          六表世界与细节账簿
+          {hasCardStatusBar ? "精简空间与事件账簿" : "六表世界与细节账簿"}
         </div>
         <p className="text-[12.5px] leading-[1.65] text-[var(--th-ink-secondary)]">
-          实时记录当前时空场景、地图区域与连通路径、人物衣装与状态、背包物品存放处、任务约定及伏笔，后台副模型同步且不破坏缓存。
+          {hasCardStatusBar
+            ? "当前卡已自带状态栏，推荐仅启用「地图与区域 + 重要事件」两表，防与原卡状态栏重复冲突。"
+            : "实时记录当前时空场景、地图区域与连通路径、人物衣装与状态、背包物品存放处、任务约定及伏笔，后台副模型同步且不破坏缓存。"}
         </p>
         <button
           type="button"
           disabled={busy}
           onClick={() => {
             theaterFoley.playClick("brass");
-            void onUpdate({
-              initDefault: tables.length === 0,
-              enabled: true,
-              updateMode: "sidecar",
-              autoExtract: true,
-            });
+            if (hasCardStatusBar && tables.length === 0) {
+              void onUpdate({
+                tables: buildCompactSpatialEventTables([]),
+                enabled: true,
+                updateMode: "sidecar",
+                autoExtract: true,
+              });
+            } else {
+              void onUpdate({
+                initDefault: tables.length === 0,
+                enabled: true,
+                updateMode: "sidecar",
+                autoExtract: true,
+              });
+            }
           }}
           className="rounded-full border border-[var(--th-accent)] bg-[var(--th-accent)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--th-accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
         >
-          ✦ 启用并后台自动记账
+          {hasCardStatusBar ? "✦ 启用精简两表（地图 + 事件）" : "✦ 启用并后台自动记账"}
         </button>
       </div>
     );

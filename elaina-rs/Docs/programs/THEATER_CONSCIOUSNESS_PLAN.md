@@ -181,3 +181,14 @@ Future gates from the Rust workspace include `cargo check --workspace`, core dom
   - Real-run result: Verified via automated Rust/Web gates and Debug build; visual card readability in live drawer awaits user confirmation.
   - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
   - Commit: `fix(theater): default Memory Ledger drawer to readable structured cards and repair missing-quote JSON keys`.
+
+### Increment G — Single Source of Truth Convergence & `living_mind_four` Payload Shape Normalization (Completed)
+
+- **Scope** — (1) Eliminate active cross-channel contradictions between `TheaterMemoryTable` (6-sheet ledger), native card status bars, `@D1` episodic continuity, and `living_mind_four` consciousness via `MemoryTablePerspectiveScope.strip_psychology_columns`, Four-Mind sidecar boundary rules, resolved-quest pruning discipline, and a first-class compact 2-sheet mode (`地图与区域` + `重要事件与伏笔`) with conflict banner on native-status-bar cards. (2) Add deterministic `normalize_living_mind_payload_shapes` in `living_mind.rs` (auto-wrapping scalar strings for sequence fields like `preconditions`/`targetIds`/`evidenceIds`, joining array-for-string prose fields, and clearing `"none"`/`""` `tension.pulling`) plus localized `payload schema` handling in `formatPersonaAnalyzerError.ts`.
+- **Affected surfaces** — `crates/core/src/service/performance/memory_table.rs`, `crates/core/src/runtime/theater/{helpers.rs, memory_ops.rs}`, `crates/core/src/domain/stage/living_mind.rs`, `Web/src/UI/Theater/{TheaterMemoryLedgerPanel.tsx, overlays/TheaterNotesDrawer.tsx, TheaterStatusDockWing.tsx, persona/formatPersonaAnalyzerError.ts}`.
+- **Result** — **PASS**:
+  - Changed: Implemented `compact_spatial_event_memory_tables()`, `strip_psychology_columns` on `MemoryTablePerspectiveScope`, `append_consciousness_memory_table_boundary_note`, resolved-quest pruning instructions, UI overlap banner + one-click slimming to 2-sheet (`tbl_map` + `tbl_events`) on native-status-bar cards, `normalize_living_mind_payload_shapes` in `living_mind.rs`, and `payload schema` localization in `formatPersonaAnalyzerError.ts`.
+  - Verified: `service::performance::memory_table` 10/10, `domain::stage::living_mind` 11/11, `theater_long_rp_regression` 18/18, `Web npm run build` (`tsc` + 14 gates + `check:docs` + Vite dist) PASS.
+  - Real-run result: Verified via automated Rust/Web harnesses and Debug build; live visual and LLM adherence on real romance/status-bar cards awaits user playtest.
+  - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
+  - Commit: `feat(theater): converge memory channels (Single Source of Truth) and normalize living_mind_four payload shapes`.

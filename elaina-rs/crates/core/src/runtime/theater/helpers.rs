@@ -4052,14 +4052,25 @@ pub(super) async fn build_turn_assembly_with_world_context(
     );
     final_lore_hits.extend(universal_state_hits);
 
-    let memory_table_perspective_scope_owned = visibility_scope.restricted.then(|| {
-        crate::service::performance::memory_table::MemoryTablePerspectiveScope {
-            present_non_player_actors: visibility_scope.present_actor_names.clone(),
-            offscreen_actors: restricted_offscreen_actors.clone(),
-            concealed_tokens: restricted_concealed_tokens.clone(),
-            unaware_commitment_tokens: restricted_unaware_tokens.clone(),
-        }
-    });
+    let living_mind_four_active = session.persona_analyzer_enabled
+        && session
+            .persona_analyzer_config
+            .as_ref()
+            .and_then(|c| c.template_id.as_deref())
+            .is_some_and(|t| t.eq_ignore_ascii_case("living_mind_four"));
+
+    let memory_table_perspective_scope_owned = (visibility_scope.restricted
+        || living_mind_four_active)
+        .then(|| {
+            crate::service::performance::memory_table::MemoryTablePerspectiveScope {
+                enforce_perspective: visibility_scope.restricted,
+                strip_psychology_columns: living_mind_four_active,
+                present_non_player_actors: visibility_scope.present_actor_names.clone(),
+                offscreen_actors: restricted_offscreen_actors.clone(),
+                concealed_tokens: restricted_concealed_tokens.clone(),
+                unaware_commitment_tokens: restricted_unaware_tokens.clone(),
+            }
+        });
 
     let voice_lang = card
         .voice_binding

@@ -447,6 +447,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               activeSession.memoryTableUpdateMode ??
               (activeSession.memoryTableAutoExtract === false ? "manual" : "sidecar")
             }
+            hasCardStatusBar={hasCardStatusBar}
             busy={savingMemoryTables}
             refreshing={refreshingMemoryTables}
             onUpdate={onUpdateMemoryTables}

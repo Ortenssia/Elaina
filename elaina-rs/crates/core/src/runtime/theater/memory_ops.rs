@@ -1132,6 +1132,36 @@ pub(super) fn build_branch_memory_table_backfill_messages(
     )
 }
 
+/// Append a Single-Source-of-Truth boundary note to the Memory Table sidecar prompt when
+/// `living_mind_four` (Four-Mind) is enabled so the ledger never writes subjective attitudes,
+/// psychological diagnoses, or motive guesses that fight Four-Mind.
+pub(super) fn append_consciousness_memory_table_boundary_note(
+    messages: &mut Vec<Value>,
+    session: &TheaterSession,
+) {
+    let four_mind_active = session.persona_analyzer_enabled
+        && session
+            .persona_analyzer_config
+            .as_ref()
+            .and_then(|c| c.template_id.as_deref())
+            .is_some_and(|t| t.eq_ignore_ascii_case("living_mind_four"));
+    if !four_mind_active {
+        return;
+    }
+    const FOUR_MIND_BOUNDARY_NOTE: &str = "\n【四元意识单一事实源分工】本存档已开启「四元意识」引擎负责角色的深层心理、态度、爱欲张力与主观动机；\
+        请勿在记忆表册（尤其是「人物与实时状态」）中写入主观心理评价、好感猜测、内心动机或情绪长篇剖析。\
+        记忆表册仅保留可客观核验的物理与时空事实（衣装、伤势、确切房间位置、地图连通、物品归属与硬性事件节点）。";
+    if let Some(sys_msg) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        if let Some(existing) = sys_msg.get("content").and_then(Value::as_str) {
+            let merged = format!("{existing}{FOUR_MIND_BOUNDARY_NOTE}");
+            sys_msg["content"] = Value::String(merged);
+        }
+    }
+}
+
 /// Append a concise Phase 5B deterministic ledger non-duplication note to the Memory Table
 /// sidecar extraction prompt whenever the active branch has authoritative resource/obligation
 /// ledger records, preventing Memory Tables from contradicting settled/known ledger truth.
@@ -1385,6 +1415,7 @@ impl TheaterManager {
             &session,
             resolved_leaf_id.as_deref(),
         );
+        append_consciousness_memory_table_boundary_note(&mut messages, &session);
         apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut ledger_sampling = crate::domain::stage::SamplingParams::default();

@@ -354,6 +354,7 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
               tables={activeSession?.memoryTables ?? []}
               enabled={Boolean(activeSession?.memoryTableEnabled)}
               updateMode={activeSession?.memoryTableUpdateMode}
+              hasCardStatusBar={hasStatusDossierContent}
               busy={savingMemoryTables}
               refreshing={refreshingMemoryTables}
               onUpdate={onUpdateMemoryTables}

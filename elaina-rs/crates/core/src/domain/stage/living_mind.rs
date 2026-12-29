@@ -4006,6 +4006,191 @@ fn clamp_analyzer_ops_in_place(ops: &mut Vec<TheaterMindDeltaOp>) {
     }
 }
 
+/// Deterministically normalize minor LLM JSON type-shape slips inside an already-parsed
+/// `living_mind_four` JSON object (never inventing semantic values):
+/// - List-of-string fields receiving a single string `"foo"` wrap into `["foo"]` (or `[]` if blank/null).
+/// - String fields receiving an array of strings join with `"；"`; required string fields receiving `null` become `""`.
+/// - `tension.pulling` receiving `""` / `"none"` / `"null"` / `"无"` is cleared to `None`, and enum
+///   tokens in `tension` are trimmed/lowercased.
+fn normalize_living_mind_payload_shapes(root: &mut Value) {
+    const LIST_FIELDS: &[&str] = &[
+        "evidenceIds",
+        "targetIds",
+        "preconditions",
+        "disclosedTo",
+        "resistanceFactors",
+        "alternatives",
+        "supportEvidenceIds",
+        "counterEvidenceIds",
+        "originNodeIds",
+        "beforeClaims",
+        "afterClaims",
+        "retainedClaims",
+        "reinterpretsEvidenceIds",
+    ];
+    const REQUIRED_STRING_FIELDS: &[&str] = &[
+        "foundation",
+        "worldHorizon",
+        "realVsFacade",
+        "truthAndLens",
+        "ultimateTelos",
+        "anchorOrBoundary",
+        "boundaryAndTaboo",
+        "selfAnchor",
+        "disavowalDefense",
+        "sacrificeAndRedline",
+        "fissureOrTension",
+        "fieldFissure",
+        "ontologicalFissure",
+        "blindSpot",
+        "avowedVsDrive",
+        "loveVsLustSplit",
+        "desireVsJouissance",
+        "intimacyTabooAndTrigger",
+        "text",
+        "basis",
+        "believedDetail",
+        "source",
+        "intent",
+        "authority",
+        "hypothesis",
+        "counterexample",
+        "failingAssumption",
+        "distinguishingChoice",
+    ];
+    const OPTIONAL_STRING_FIELDS: &[&str] = &[
+        "causalLoop",
+        "failingPremise",
+        "shiftSummary",
+        "reason",
+        "openQuestion",
+        "conditions",
+        "timeWindow",
+        "storyDeadline",
+        "resistanceFactor",
+    ];
+
+    let Some(root_obj) = root.as_object_mut() else {
+        return;
+    };
+    let actors_key = if root_obj.contains_key("actors") {
+        "actors"
+    } else if root_obj.contains_key("deltas") {
+        "deltas"
+    } else {
+        return;
+    };
+    let Some(actors_arr) = root_obj.get_mut(actors_key).and_then(Value::as_array_mut) else {
+        return;
+    };
+    for actor in actors_arr.iter_mut() {
+        let Some(actor_obj) = actor.as_object_mut() else {
+            continue;
+        };
+        if let Some(ops_val) = actor_obj.get_mut("ops") {
+            match ops_val {
+                Value::Null => *ops_val = Value::Array(Vec::new()),
+                Value::Object(_) => {
+                    let single = ops_val.take();
+                    *ops_val = Value::Array(vec![single]);
+                }
+                _ => {}
+            }
+        }
+        let Some(ops_arr) = actor_obj.get_mut("ops").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for op in ops_arr.iter_mut() {
+            let Some(op_obj) = op.as_object_mut() else {
+                continue;
+            };
+            for &key in LIST_FIELDS {
+                if let Some(val) = op_obj.get_mut(key) {
+                    match val {
+                        Value::Null => *val = Value::Array(Vec::new()),
+                        Value::String(s) => {
+                            let trimmed = s.trim();
+                            if trimmed.is_empty() {
+                                *val = Value::Array(Vec::new());
+                            } else {
+                                *val = Value::Array(vec![Value::String(trimmed.to_string())]);
+                            }
+                        }
+                        Value::Array(items) => {
+                            let cleaned: Vec<Value> = items
+                                .iter()
+                                .filter_map(|el| match el {
+                                    Value::String(s) => {
+                                        let t = s.trim();
+                                        (!t.is_empty()).then(|| Value::String(t.to_string()))
+                                    }
+                                    Value::Number(n) => Some(Value::String(n.to_string())),
+                                    Value::Bool(b) => Some(Value::String(b.to_string())),
+                                    _ => None,
+                                })
+                                .collect();
+                            *items = cleaned;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for &key in REQUIRED_STRING_FIELDS {
+                if let Some(val) = op_obj.get_mut(key) {
+                    match val {
+                        Value::Null => *val = Value::String(String::new()),
+                        Value::Array(items) => {
+                            let joined: String = items
+                                .iter()
+                                .filter_map(|el| el.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                                .collect::<Vec<_>>()
+                                .join("；");
+                            *val = Value::String(joined);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for &key in OPTIONAL_STRING_FIELDS {
+                if let Some(val) = op_obj.get_mut(key) {
+                    if let Value::Array(items) = val {
+                        let joined: String = items
+                            .iter()
+                            .filter_map(|el| el.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                            .collect::<Vec<_>>()
+                            .join("；");
+                        if joined.is_empty() {
+                            *val = Value::Null;
+                        } else {
+                            *val = Value::String(joined);
+                        }
+                    }
+                }
+            }
+            if let Some(tension_obj) = op_obj.get_mut("tension").and_then(Value::as_object_mut) {
+                for enum_key in ["primary", "motion"] {
+                    if let Some(Value::String(s)) = tension_obj.get_mut(enum_key) {
+                        *s = s.trim().to_ascii_lowercase();
+                    }
+                }
+                let clear_pulling = match tension_obj.get("pulling") {
+                    Some(Value::Null) => true,
+                    Some(Value::String(s)) => {
+                        let lc = s.trim().to_ascii_lowercase();
+                        lc.is_empty() || lc == "none" || lc == "null" || lc == "无"
+                    }
+                    _ => false,
+                };
+                if clear_pulling {
+                    tension_obj.remove("pulling");
+                } else if let Some(Value::String(s)) = tension_obj.get_mut("pulling") {
+                    *s = s.trim().to_ascii_lowercase();
+                }
+            }
+        }
+    }
+}
+
 /// Strictly parse `living_mind_four` analyzer JSON into per-actor `TheaterMindDelta`s.
 ///
 /// On parse or schema failure, returns `Err` and NEVER falls back to overwriting cards
@@ -4017,7 +4202,7 @@ pub fn parse_living_mind_analyzer_json(
     source_fingerprint: Option<String>,
 ) -> Result<Vec<TheaterMindDelta>, String> {
     let json_slice = extract_strict_json_slice(raw)?;
-    let root_val: Value = match serde_json::from_str(json_slice) {
+    let mut root_val: Value = match serde_json::from_str(json_slice) {
         Ok(val) => val,
         Err(_) => {
             let repaired = repair_living_mind_json_syntax(json_slice);
@@ -4036,6 +4221,8 @@ pub fn parse_living_mind_analyzer_json(
     if !obj.contains_key("actors") && !obj.contains_key("deltas") {
         return Err("missing required actors array".into());
     }
+
+    normalize_living_mind_payload_shapes(&mut root_val);
 
     let parsed: RawAnalyzerPayload = serde_json::from_value(root_val)
         .map_err(|e| format!("invalid living_mind_four payload schema: {e}"))?;
@@ -6072,5 +6259,49 @@ mod tests {
                 .expect("missing-opening-quote key and stray value backslash should auto-repair");
         assert_eq!(parsed_missing_open.len(), 1);
         assert_eq!(parsed_missing_open[0].ops.len(), 1);
+
+        // 7. Real gemini-4-hydrogen schema slip: string passed for `preconditions` sequence +
+        //    empty-string `tension.pulling` + string array passed for prose slot.
+        let scalar_for_seq_raw = r#"{"schemaVersion":1,"actors":[{"actorId":"actor_yukari","baseRevision":0,"ops":[
+            {"op":"suggestAction","agendaId":"ag1","targetIds":"龙傲天","intent":"守住底线","preconditions":"丈夫先开口提俱乐部或协议，且态度仍温柔不逼迫。","authority":"self","status":"intent","evidenceIds":"ev_1","disclosedTo":null},
+            {"op":"updateIdeologyDomain","axis":"fieldology","tension":{"primary":"Order","pulling":"none","motion":"Anchored"},"foundation":["规则A","规则B"],"anchorOrBoundary":null,"fissureOrTension":"裂缝","evidenceIds":["ev_1"]}
+        ]}]}"#;
+        let parsed_norm =
+            parse_living_mind_analyzer_json(scalar_for_seq_raw, "n4", "req_norm_shape", None)
+                .expect("scalar-for-sequence and empty/none pulling should auto-normalize");
+        assert_eq!(parsed_norm.len(), 1);
+        assert_eq!(parsed_norm[0].ops.len(), 2);
+        match &parsed_norm[0].ops[0] {
+            TheaterMindDeltaOp::SuggestAction {
+                target_ids,
+                preconditions,
+                evidence_ids,
+                disclosed_to,
+                ..
+            } => {
+                assert_eq!(target_ids, &vec!["龙傲天".to_string()]);
+                assert_eq!(
+                    preconditions,
+                    &vec!["丈夫先开口提俱乐部或协议，且态度仍温柔不逼迫。".to_string()]
+                );
+                assert_eq!(evidence_ids, &vec!["ev_1".to_string()]);
+                assert!(disclosed_to.is_empty());
+            }
+            other => panic!("expected SuggestAction, got {other:?}"),
+        }
+        match &parsed_norm[0].ops[1] {
+            TheaterMindDeltaOp::UpdateIdeologyDomain {
+                tension,
+                foundation,
+                anchor_or_boundary,
+                ..
+            } => {
+                assert_eq!(tension.primary, TheaterIdeologyPole::Order);
+                assert_eq!(tension.pulling, None);
+                assert_eq!(foundation, "规则A；规则B");
+                assert_eq!(anchor_or_boundary, "");
+            }
+            other => panic!("expected UpdateIdeologyDomain, got {other:?}"),
+        }
     }
 }
