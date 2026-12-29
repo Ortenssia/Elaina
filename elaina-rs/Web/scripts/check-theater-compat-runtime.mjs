@@ -5584,6 +5584,147 @@ async function runPlaywrightSandboxChecks() {
     );
     await q5Page.close();
 
+    // Q6: Decorative ambient `<canvas>` + script-populated tall page must NOT lock `#elaina-sandbox-root`
+    // to `--elaina-stage-vh` (and any pre-script percent-height promotion must auto-demote when tall content mounts).
+    const q6Page = await bundleGContext.newPage();
+    await q6Page.setViewportSize({ width: 1000, height: 700 });
+    await q6Page.goto(`${baseUrl}/harness.html`);
+    const q6Res = await q6Page.evaluate(
+      ({ baseUrl: b, seed: s }) => {
+        const mountAndMeasure = (id, cardHtml) =>
+          new Promise((resolveCase, rejectCase) => {
+            const timeout = setTimeout(
+              () => rejectCase(new Error(`Timeout waiting for Q6 case ${id}`)),
+              10000,
+            );
+            const mount = document.getElementById("mount");
+            mount.innerHTML = "";
+            const iframe = document.createElement("iframe");
+            iframe.style.width = "100%";
+            iframe.style.height = "580px";
+            iframe.style.border = "0";
+            iframe.src = `${b}/host.html?id=${encodeURIComponent(id)}&parentOrigin=${encodeURIComponent(b)}`;
+
+            let lastReportedHeight = 0;
+            const onMsg = (ev) => {
+              const d = ev.data;
+              if (!d || d.channel !== "elaina_sandbox_v1" || d.instanceId !== id) return;
+              if (d.type === "elaina_sandbox_ready") {
+                iframe.contentWindow.postMessage(
+                  {
+                    channel: "elaina_sandbox_v1",
+                    instanceId: id,
+                    type: "elaina_sandbox_visible_viewport",
+                    top: 0,
+                    height: 580,
+                    stageHeight: 580,
+                  },
+                  b,
+                );
+                iframe.contentWindow.postMessage(
+                  {
+                    channel: "elaina_sandbox_v1",
+                    instanceId: id,
+                    type: "elaina_sandbox_mount",
+                    html: cardHtml,
+                    seed: s,
+                    proxyAvailable: true,
+                    vendorBasePath: "/vendor",
+                  },
+                  b,
+                );
+              } else if (d.type === "elaina_iframe_height" && typeof d.height === "number") {
+                lastReportedHeight = Math.ceil(d.height);
+                iframe.style.height = `${lastReportedHeight}px`;
+              } else if (d.type === "elaina_sandbox_scripts_ready") {
+                setTimeout(() => {
+                  try {
+                    const doc = iframe.contentDocument;
+                    const root = doc?.getElementById("elaina-sandbox-root");
+                    const bodyRect = doc?.body?.getBoundingClientRect();
+                    const rootRect = root?.getBoundingClientRect();
+                    clearTimeout(timeout);
+                    window.removeEventListener("message", onMsg);
+                    resolveCase({
+                      reportedHeight: lastReportedHeight,
+                      bodyHeight: bodyRect ? Math.round(bodyRect.height) : 0,
+                      rootHeight: rootRect ? Math.round(rootRect.height) : 0,
+                      rootPromoted: root?.dataset?.elainaPercentRootPromoted || "",
+                      rootInlineHeight: root?.style?.height || "",
+                    });
+                  } catch (err) {
+                    clearTimeout(timeout);
+                    window.removeEventListener("message", onMsg);
+                    rejectCase(err);
+                  }
+                }, 160);
+              }
+            };
+            window.addEventListener("message", onMsg);
+            mount.appendChild(iframe);
+          });
+
+        const decorativeCanvasHtml = [
+          "<!DOCTYPE html><html><head><meta charset='UTF-8'/><style>",
+          ".shell { position: relative; width: 100%; }",
+          ".ambient { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }",
+          "</style></head><body>",
+          "<div class='shell'>",
+          "  <canvas class='ambient' aria-hidden='true'></canvas>",
+          "  <div id='app'></div>",
+          "</div>",
+          "<script>",
+          "  var app = document.getElementById('app');",
+          "  var tall = document.createElement('div');",
+          "  tall.id = 'tall-content';",
+          "  tall.style.height = '1220px';",
+          "  tall.textContent = 'Tall script-rendered opening content';",
+          "  app.appendChild(tall);",
+          "</script></body></html>",
+        ].join("");
+
+        const promotedThenDemotedHtml = [
+          "<!DOCTYPE html><html><head><meta charset='UTF-8'/><style>",
+          "html, body { height: 100%; }",
+          "</style></head><body>",
+          "<div id='shell'><canvas id='interactive-canvas' width='10' height='10'></canvas><div id='app'></div></div>",
+          "<script>",
+          "  var app = document.getElementById('app');",
+          "  var tall = document.createElement('div');",
+          "  tall.style.height = '1260px';",
+          "  tall.textContent = 'Tall content after percent-root promotion';",
+          "  app.appendChild(tall);",
+          "</script></body></html>",
+        ].join("");
+
+        return (async () => {
+          const decorativeCase = await mountAndMeasure("sc_bundle_g_q6_decorative_canvas", decorativeCanvasHtml);
+          const demoteCase = await mountAndMeasure("sc_bundle_g_q6_demote_promoted_root", promotedThenDemotedHtml);
+          return { decorativeCase, demoteCase };
+        })();
+      },
+      { baseUrl, seed },
+    );
+    assert.ok(
+      q6Res.decorativeCase.bodyHeight >= 1200 && q6Res.decorativeCase.rootHeight >= 1200,
+      `Q6a decorative ambient canvas must not clip tall script-rendered page at stageVh, got: ${JSON.stringify(q6Res.decorativeCase)}`,
+    );
+    assert.notEqual(
+      q6Res.decorativeCase.rootPromoted,
+      "1",
+      `Q6a decorative ambient canvas must not leave elainaPercentRootPromoted='1', got: ${JSON.stringify(q6Res.decorativeCase)}`,
+    );
+    assert.ok(
+      q6Res.demoteCase.bodyHeight >= 1250 && q6Res.demoteCase.rootHeight >= 1250,
+      `Q6b pre-script promoted percent root must auto-demote once tall content mounts, got: ${JSON.stringify(q6Res.demoteCase)}`,
+    );
+    assert.notEqual(
+      q6Res.demoteCase.rootPromoted,
+      "1",
+      `Q6b auto-demote must clear elainaPercentRootPromoted, got: ${JSON.stringify(q6Res.demoteCase)}`,
+    );
+    await q6Page.close();
+
     await bundleGContext.close();
 
     console.log(

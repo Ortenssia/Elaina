@@ -315,7 +315,7 @@ pub(crate) fn compute_bubble_work_area_rect(
     let width = ((332.0 * scale).round() as i32).min(work_w.saturating_sub(24).max(200));
     let height = ((86.0 * scale).round() as i32).min(work_h.saturating_sub(24).max(72));
     let margin_x = (20.0 * scale).round() as i32;
-    let margin_y = (20.0 * scale).round() as i32;
+    let margin_y = (72.0 * scale).round() as i32;
     let x = (work_right - width - margin_x).max(work_left + 8);
     let y = (work_bottom - height - margin_y).max(work_top + 8);
     (x, y, width, height)
@@ -2181,19 +2181,30 @@ mod tests {
 
     #[test]
     fn compute_bubble_work_area_rect_handles_negative_origin_and_hidpi_monitors() {
-        // DISPLAY1: (-2560, 0, 0, 1600) @ 200% (192 DPI) -> 332×86 * 2.0 = 664×172
+        // DISPLAY1: (-2560, 0, 0, 1600) @ 200% (192 DPI) -> 332×86 * 2.0 = 664×172,
+        // margin_x = 40px, margin_y = 144px
         let (x1, y1, w1, h1) = compute_bubble_work_area_rect(-2560, 0, 0, 1600, 192);
         assert_eq!(w1, 664);
         assert_eq!(h1, 172);
         assert!(x1 >= -2560 && x1 + w1 < 0);
         assert!(y1 >= 0 && y1 + h1 < 1600);
+        assert_eq!(0 - (x1 + w1), 40);
+        assert_eq!(1600 - (y1 + h1), 144);
 
-        // DISPLAY6: (0, 0, 2560, 1440) @ 150% (144 DPI) -> 332×86 * 1.5 = 498×129
+        // DISPLAY6: (0, 0, 2560, 1440) @ 150% (144 DPI) -> 332×86 * 1.5 = 498×129,
+        // margin_x = 30px, margin_y = 108px (clears Windows taskbar even when floating/transparent)
         let (x6, y6, w6, h6) = compute_bubble_work_area_rect(0, 0, 2560, 1440, 144);
         assert_eq!(w6, 498);
         assert_eq!(h6, 129);
         assert!(x6 >= 0 && x6 + w6 < 2560);
         assert!(y6 >= 0 && y6 + h6 < 1440);
+        assert_eq!(2560 - (x6 + w6), 30);
+        assert_eq!(1440 - (y6 + h6), 108);
+        assert_eq!(y6, 1440 - 129 - 108);
+
+        // Short work area still clamps y to work_top + 8 despite raised margin_y
+        let (_, y_clamped, _, _) = compute_bubble_work_area_rect(0, 40, 800, 180, 96);
+        assert_eq!(y_clamped, 48);
     }
 
     #[cfg(target_os = "windows")]

@@ -975,6 +975,9 @@ function maybePromoteCollapsedPercentHeightRoot(
   if (rootH >= 48 || root.id !== "elaina-sandbox-root") return false;
   if (root.dataset.elainaPercentRootPromoted === "1") return false;
   if (root.querySelector("[data-elaina-error-banner='1']")) return false;
+  const isDecorativeAmbientCanvas = (el: Element): boolean =>
+    el.getAttribute("aria-hidden") === "true" ||
+    window.getComputedStyle(el).pointerEvents === "none";
   let hasAppChild = false;
   for (const child of Array.from(root.children)) {
     if (!(child instanceof HTMLElement)) continue;
@@ -982,9 +985,12 @@ function maybePromoteCollapsedPercentHeightRoot(
     if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") continue;
     const cs = window.getComputedStyle(child);
     if (cs.display === "none" || cs.visibility === "hidden") continue;
-    const hasInteractiveOrMedia = Boolean(
-      child.querySelector("canvas, svg, img, button, input, select, textarea, iframe"),
+    const hasInteractiveCanvasInChild = Array.from(child.querySelectorAll("canvas")).some(
+      (canvasEl) => !isDecorativeAmbientCanvas(canvasEl),
     );
+    const hasInteractiveOrMedia =
+      hasInteractiveCanvasInChild ||
+      Boolean(child.querySelector("svg, img, button, input, select, textarea, iframe"));
     const hasVisibleText = ((child.innerText || "").trim().length > 0);
     if (hasInteractiveOrMedia || hasVisibleText) {
       hasAppChild = true;
@@ -992,8 +998,10 @@ function maybePromoteCollapsedPercentHeightRoot(
     }
   }
   if (!hasAppChild) return false;
-  const hasCanvas = root.querySelector("canvas") !== null;
-  if (!cardDeclaresPercentRootHeight && !hasCanvas) return false;
+  const hasInteractiveCanvas = Array.from(root.querySelectorAll("canvas")).some(
+    (canvasEl) => !isDecorativeAmbientCanvas(canvasEl),
+  );
+  if (!cardDeclaresPercentRootHeight && !hasInteractiveCanvas) return false;
   // Promote `#elaina-sandbox-root` to the host-driven `--elaina-stage-vh` so `height: 100%`
   // child chains resolve deterministically without entering a ResizeObserver feedback loop.
   root.dataset.elainaPercentRootPromoted = "1";
@@ -1196,6 +1204,17 @@ function measureCardContentInsetRight(root: HTMLElement | null): number {
 function reportHeight(rpc: SandboxRpcClient): void {
   try {
     const root = getLiveMountRoot();
+    // Auto-demote a pre-script percent-height root lock whenever real in-flow content later
+    // expands past the promoted stage height, preventing `body { overflow: hidden }` clipping.
+    if (
+      root &&
+      root.dataset.elainaPercentRootPromoted === "1" &&
+      root.scrollHeight > root.clientHeight + 8
+    ) {
+      delete root.dataset.elainaPercentRootPromoted;
+      root.style.height = "";
+      root.style.minHeight = "";
+    }
     syncSandboxRootBodyLayout(root);
     syncSandboxRootHorizontalOverflow(root);
     const rootRect = root ? root.getBoundingClientRect() : null;

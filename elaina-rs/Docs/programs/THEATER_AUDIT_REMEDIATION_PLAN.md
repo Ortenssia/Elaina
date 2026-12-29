@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–22 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–23 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -596,3 +596,28 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Real-run result**: Automated Web build, Playwright compat suite, and Windows Debug compilation passed; live desktop visual check of 2x2 tile boundaries and `13px–14px` legibility remains pending user confirmation.
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `33992F4844F210C2F4188B5F8DBEA51839F2B52DDF7F9ECB2B5D96A5D4F0F25A`, stopped locked PID 39424, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Commit**: `polish(theater): add 2x2 consciousness tile borders and lift drawer typography to 13-14px`
+
+---
+
+### Track 23 Planning Record: Sandbox Decorative-Canvas Height Lock, Interactive Iframe Scroll Anchoring, World Laws Default & Bubble Margin
+
+- **Problems**:
+  1. `Sandbox/host.ts`: `maybePromoteCollapsedPercentHeightRoot` locked `#elaina-sandbox-root` to fixed `height: var(--elaina-stage-vh)` (`body { overflow: hidden }`) when a script-rendered card had a decorative `aria-hidden="true"` / `pointer-events: none` ambient `<canvas>` before inline scripts populated the DOM, slicing tall pages in half with blank space below.
+  2. `WorldLawsAndObligationsSection.tsx`: World Laws lacked an explicit collapse/expand toggle label and defaulted to expanded even with 11+ cached laws, crowding the Consciousness drawer.
+  3. `crates/tauri/src/completion_bubble.rs`: `compute_bubble_work_area_rect` used `margin_y = 20.0 * scale`, overlapping transparent/floating Windows taskbars.
+  4. `TheaterHtmlWidget.tsx` & `TheaterWindow.tsx`: `elaina:theater-iframe-resized` fired inside `setFrameHeight` before DOM commit, and `reapplyGraceScroll` hard-returned after the `850ms` stream window, leaving interactively expanded bottom card flyouts/docks clipped below `.theater-manuscript-leaf`.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/Web/src/Sandbox/host.ts` & `elaina-rs/Web/scripts/check-theater-compat-runtime.mjs`: Auto-demote `elainaPercentRootPromoted` when `root.scrollHeight > root.clientHeight + 8`, skip decorative `aria-hidden="true"` / `pointer-events: none` canvases in `maybePromoteCollapsedPercentHeightRoot`, and add Scenario Q6 Playwright regression.
+  2. `elaina-rs/Web/src/UI/Theater/persona/WorldLawsAndObligationsSection.tsx`: Add explicit collapse/expand chevron label and default collapsed when cached laws exist (auto-expanding on user-initiated distill or click).
+  3. `elaina-rs/crates/tauri/src/completion_bubble.rs`: Raise `margin_y` from `20.0 * scale` to `72.0 * scale` and update unit tests so the completion bubble sits clearly above Windows taskbars.
+  4. `elaina-rs/Web/src/UI/Theater/{TheaterHtmlWidget.tsx,TheaterWindow.tsx}`: Dispatch `elaina:theater-iframe-resized` in `useLayoutEffect` after `frameHeight` DOM commit with `{ delta, iframeEl }`, and allow post-stream positive interactive iframe growth (`delta > 0`) when the user was near bottom or the visible iframe overflows below `leafRect.bottom` to scroll `.theater-manuscript-leaf` down (capped so `iframeRect.top` never scrolls past `leafRect.top`).
+- **Path/OS compatibility check**: Pure DOM/React/CSS sandbox logic plus portable DPI-scaled work-area geometry in `completion_bubble.rs` (zero hard-coded paths).
+- **Verification & Startup sync**: `cargo test -p elaina-tauri --lib completion_bubble`, `npm --prefix elaina-rs/Web run build`, `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+
+### Track 23 Result Record
+
+- **Changed**: Skipped decorative `aria-hidden="true"` / `pointer-events: none` canvases and auto-demoted `elainaPercentRootPromoted` on `scrollHeight > clientHeight + 8` (`Web/src/Sandbox/host.ts`, Scenario Q6 Playwright regression in `check-theater-compat-runtime.mjs`); dispatched `elaina:theater-iframe-resized` post-commit in `useLayoutEffect` with `{ delta, iframeEl }` and anchored post-stream positive interactive iframe growth inside `.theater-manuscript-leaf` (`TheaterHtmlWidget.tsx`, `TheaterWindow.tsx`); added explicit collapse/expand toggle defaulting World Laws collapsed when cached (`persona/WorldLawsAndObligationsSection.tsx`); raised Win32 completion bubble `margin_y` to `72.0 * scale` (`crates/tauri/src/completion_bubble.rs`).
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 7.84s, `bridge.js` `215.32 kB`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (first-run clean; vendor gzip `142.7 KB / 700 KB`; Playwright Scenarios A–N, M2, P, Q incl. Scenario Q6), Rust `elaina-tauri --lib completion_bubble` (`10/10`), and Debug-only `cargo build -p elaina-tauri` (`9.68s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Scenario Q6 Playwright height-lock verification, `completion_bubble` geometry tests, and Windows Debug compilation passed; live desktop verification of interactive bottom-dock scroll anchoring and taskbar bubble clearance remains pending user playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `71DFD0DE7230117A411CAECAF34EC9C437B0078E4195782EC0DD1986BC898357`, stopped locked PID 15416, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Commit**: `fix(theater): unblock decorative-canvas height lock, anchor interactive iframe growth, collapse world laws, and raise bubble margin`

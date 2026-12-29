@@ -2646,7 +2646,7 @@ export default function TheaterWindow() {
         pendingScrollRestoreRef.current = null;
         el.scrollTop = 0;
         lastKnownScrollTopRef.current = 0;
-        isUserNearBottomRef.current = true;
+        isUserNearBottomRef.current = el.scrollHeight - el.clientHeight < 64;
       }
     } else if (!isViewingHistory && beatChanged && clampedBeatIndex > 0) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -2662,10 +2662,12 @@ export default function TheaterWindow() {
     currentBeatProse.length,
   ]);
 
-  // Keep viewport anchored to the bottom right after streaming ends, or re-apply saved scrollTop
-  // within the 850ms iframe/ResizeObserver growth grace window when returning to a page.
+  // Keep viewport anchored to the bottom right after streaming ends, re-apply saved scrollTop
+  // within the 850ms iframe/ResizeObserver growth grace window when returning to a page, and
+  // follow positive interactive iframe growth (`delta > 0`) when the user is already near bottom
+  // or the visible iframe overflows past the bottom edge of `.theater-manuscript-leaf`.
   useEffect(() => {
-    const reapplyGraceScroll = () => {
+    const reapplyGraceScroll = (ev?: Event) => {
       const node = manuscriptScrollRef.current;
       if (!node) return;
       const pending = pendingScrollRestoreRef.current;
@@ -2678,10 +2680,60 @@ export default function TheaterWindow() {
           return;
         }
       }
-      if (Date.now() - streamFinalizedAtRef.current > 850) return;
-      if (isUserNearBottomRef.current) {
-        node.scrollTop = node.scrollHeight;
+      if (Date.now() - streamFinalizedAtRef.current <= 850) {
+        if (isUserNearBottomRef.current) {
+          node.scrollTop = node.scrollHeight;
+          lastKnownScrollTopRef.current = node.scrollTop;
+        }
+        return;
+      }
+
+      const detail =
+        ev instanceof CustomEvent
+          ? (ev.detail as { delta?: number; height?: number; iframeEl?: HTMLIFrameElement | null } | null | undefined)
+          : undefined;
+      const delta =
+        typeof detail?.delta === "number" && Number.isFinite(detail.delta) ? detail.delta : 0;
+      if (delta <= 0) return;
+
+      const iframeEl = detail?.iframeEl ?? null;
+      if (iframeEl && !node.contains(iframeEl)) return;
+
+      const prevDistanceFromBottom =
+        node.scrollHeight - delta - node.scrollTop - node.clientHeight;
+      const wasNearBottom = prevDistanceFromBottom <= 64;
+
+      const leafRect = node.getBoundingClientRect();
+      const iframeRect = iframeEl ? iframeEl.getBoundingClientRect() : null;
+      const iframeVisibleAndOverflowingBottom = Boolean(
+        iframeRect &&
+          iframeRect.height > 0 &&
+          iframeRect.top < leafRect.bottom &&
+          iframeRect.bottom > leafRect.bottom,
+      );
+
+      if (!wasNearBottom && !iframeVisibleAndOverflowingBottom) return;
+
+      let scrollByPx = delta;
+      if (iframeRect) {
+        const overflowBelowLeaf = Math.ceil(iframeRect.bottom - leafRect.bottom) + 8;
+        if (overflowBelowLeaf <= 0) return;
+        scrollByPx = Math.min(delta, overflowBelowLeaf);
+        const maxScrollKeepingTopVisible = Math.max(
+          0,
+          Math.floor(iframeRect.top - leafRect.top),
+        );
+        scrollByPx = Math.min(scrollByPx, maxScrollKeepingTopVisible);
+      }
+      if (scrollByPx <= 0) return;
+
+      const maxScrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      const nextScrollTop = Math.min(maxScrollTop, node.scrollTop + scrollByPx);
+      if (nextScrollTop > node.scrollTop) {
+        node.scrollTop = nextScrollTop;
         lastKnownScrollTopRef.current = node.scrollTop;
+        isUserNearBottomRef.current =
+          node.scrollHeight - node.scrollTop - node.clientHeight < 64;
       }
     };
     window.addEventListener("elaina:theater-iframe-resized", reapplyGraceScroll);

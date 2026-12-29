@@ -105,7 +105,10 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
   const [worldLawsDistilling, setWorldLawsDistilling] = useState(false);
   const [worldLawsSaving, setWorldLawsSaving] = useState(false);
   const [worldLawsError, setWorldLawsError] = useState<string | null>(null);
-  const [worldLawsExpanded, setWorldLawsExpanded] = useState(true);
+  const [worldLawsExpanded, setWorldLawsExpanded] = useState<boolean>(
+    () => (storeCardWorldLaws?.laws?.length ?? 0) === 0,
+  );
+  const worldLawsUserToggledRef = useRef(false);
   const worldLawsFetchSeqRef = useRef(0);
 
   // Lean Phase 5B: Deterministic Obligation / Contract tracker
@@ -143,6 +146,12 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
   const [extendDueInput, setExtendDueInput] = useState("");
   const ledgerFetchSeqRef = useRef(0);
 
+  // Reset World Laws collapsed state on card or session switch
+  useEffect(() => {
+    worldLawsUserToggledRef.current = false;
+    setWorldLawsExpanded(false);
+  }, [activeCardId, activeSessionId]);
+
   // Phase 5A / 5.1B: Fetch per-card World Laws cache & token/coverage preview on card or tier change
   useEffect(() => {
     const seq = ++worldLawsFetchSeqRef.current;
@@ -154,6 +163,9 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
       return;
     }
     setWorldLawsCache(storeCardWorldLaws);
+    if (!worldLawsUserToggledRef.current && (storeCardWorldLaws?.laws?.length ?? 0) > 0) {
+      setWorldLawsExpanded(false);
+    }
     setWorldLawsLoading(true);
     void theaterApi
       .getCardWorldLaws(activeCardId, {
@@ -162,9 +174,13 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
       })
       .then((res) => {
         if (seq !== worldLawsFetchSeqRef.current) return;
-        setWorldLawsCache(res?.cache ?? null);
+        const nextCache = res?.cache ?? null;
+        setWorldLawsCache(nextCache);
         setWorldLawsPreview(res?.preview ?? null);
         setWorldLawsStale(Boolean(res?.isStale));
+        if (!worldLawsUserToggledRef.current) {
+          setWorldLawsExpanded((nextCache?.laws?.length ?? 0) === 0);
+        }
       })
       .catch(() => {
         if (seq !== worldLawsFetchSeqRef.current) return;
@@ -321,6 +337,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
       setWorldLawsCache(res.cache);
       if (res.preview) setWorldLawsPreview(res.preview);
       setWorldLawsStale(false);
+      worldLawsUserToggledRef.current = true;
       setWorldLawsExpanded(true);
       syncCardWorldLawsIntoSnapshot(res.cache);
       onShowNotice(
@@ -684,6 +701,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
               aria-expanded={worldLawsExpanded}
               onClick={() => {
                 theaterFoley.playClick("soft");
+                worldLawsUserToggledRef.current = true;
                 setWorldLawsExpanded((v) => !v);
               }}
               className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
@@ -704,6 +722,12 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   卡内容已变 · 建议刷新
                 </span>
               )}
+              <span
+                data-testid="world-laws-collapse-indicator"
+                className="shrink-0 whitespace-nowrap rounded-md border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary)]"
+              >
+                {worldLawsExpanded ? "收起 ▴" : "展开 ▾"}
+              </span>
             </button>
 
             <div className="flex shrink-0 items-center gap-1.5">

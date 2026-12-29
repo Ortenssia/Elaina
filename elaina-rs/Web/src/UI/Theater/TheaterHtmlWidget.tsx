@@ -461,6 +461,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   const [frameHeight, setFrameHeight] = useState<number>(
     Math.min(maxHeight, Math.max(minHeight, 160)),
   );
+  const lastCommittedFrameHeightRef = useRef<number>(frameHeight);
   const [diagnostics, setDiagnostics] = useState<SandboxDiagnosticsSnapshot | null>(null);
   const [health, setHealth] = useState<SandboxHealthReport | null>(null);
   const [bypassCircuitBreaker, setBypassCircuitBreaker] = useState(false);
@@ -569,6 +570,22 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     );
     setFrameHeight((prev) => (prev < initialTarget ? initialTarget : prev));
   }, [isVisibleToMount, likelyFullViewportWidget, instanceId]);
+  useLayoutEffect(() => {
+    const prevHeight = lastCommittedFrameHeightRef.current;
+    if (frameHeight === prevHeight) return;
+    lastCommittedFrameHeightRef.current = frameHeight;
+    if (viewportOverlayMode || isSessionScriptHost) return;
+    window.dispatchEvent(
+      new CustomEvent("elaina:theater-iframe-resized", {
+        detail: {
+          delta: frameHeight - prevHeight,
+          height: frameHeight,
+          iframeEl: iframeRef.current,
+        },
+      }),
+    );
+  }, [frameHeight, viewportOverlayMode, isSessionScriptHost]);
+
   const pendingPromptReadyRef = useRef(
     new Map<string, { resolve: (chat: Array<Record<string, unknown>>) => void; timerId: number }>(),
   );
@@ -774,11 +791,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       ) {
         const { minHeight: minH, maxHeight: maxH } = heightBoundsRef.current;
         const clamped = Math.max(minH, Math.min(maxH, Math.ceil(rawData.height)));
-        setFrameHeight((prev) => {
-          if (Math.abs(clamped - prev) < 2) return prev;
-          window.dispatchEvent(new CustomEvent("elaina:theater-iframe-resized"));
-          return clamped;
-        });
+        setFrameHeight((prev) => (Math.abs(clamped - prev) < 2 ? prev : clamped));
         return;
       }
 
@@ -1097,11 +1110,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             const rawReportedH = Math.ceil(msg.height);
             const { minHeight: minH, maxHeight: maxH } = heightBoundsRef.current;
             const clamped = Math.max(minH, Math.min(maxH, rawReportedH));
-            setFrameHeight((prev) => {
-              if (Math.abs(clamped - prev) < 2) return prev;
-              window.dispatchEvent(new CustomEvent("elaina:theater-iframe-resized"));
-              return clamped;
-            });
+            setFrameHeight((prev) => (Math.abs(clamped - prev) < 2 ? prev : clamped));
             // Auto-recover from a soft empty-render fuse if genuine content height arrives later.
             if (rawReportedH >= 48) {
               setHealth((prev) =>
