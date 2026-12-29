@@ -1312,22 +1312,130 @@ function convertBlockMarkdownLinesInLightHtml(
   return outLines.join("\n");
 }
 
+/**
+ * Normalizes bounded single-line LLM bold typos with stray inner horizontal spaces
+ * (e.g. `** \`...\`**`, `** 标题**`, `**标题 **`, `** \`标题\` **`, `** 标题 **`) while
+ * strictly preserving inline code spans, multi-line boundaries, empty `** **`, and math
+ * exponentiation (`2 ** 3 ** 4`, `a ** b ** c`).
+ */
+function normalizeBoundedBoldLineSpaces(line: string, protectBackticks: boolean): string {
+  if (!line || !line.includes("**")) return line;
+  let out = "";
+  let i = 0;
+  const len = line.length;
+
+  while (i < len) {
+    if (protectBackticks && line[i] === "`") {
+      const closeTick = line.indexOf("`", i + 1);
+      if (closeTick !== -1) {
+        out += line.slice(i, closeTick + 1);
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    if (line[i] === "*" && line[i + 1] === "*") {
+      const prevIsStar = i > 0 && line[i - 1] === "*";
+      const nextIsStar = i + 2 < len && line[i + 2] === "*";
+      if (prevIsStar || nextIsStar) {
+        let j = i;
+        while (j < len && line[j] === "*") j += 1;
+        out += line.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      // Find matching standalone `**` on the same line (skipping inline backticks when requested
+      // and aborting if an unmatched single `*` appears outside code).
+      let closeIdx = -1;
+      let scan = i + 2;
+      let abortedBySingleStar = false;
+      while (scan < len) {
+        if (protectBackticks && line[scan] === "`") {
+          const tickEnd = line.indexOf("`", scan + 1);
+          if (tickEnd !== -1) {
+            scan = tickEnd + 1;
+            continue;
+          }
+        }
+        if (line[scan] === "*") {
+          if (
+            scan + 1 < len &&
+            line[scan + 1] === "*" &&
+            (scan + 2 >= len || line[scan + 2] !== "*")
+          ) {
+            closeIdx = scan;
+            break;
+          }
+          abortedBySingleStar = true;
+          break;
+        }
+        scan += 1;
+      }
+
+      if (closeIdx !== -1 && !abortedBySingleStar) {
+        const inner = line.slice(i + 2, closeIdx);
+        const trimmed = inner.trim();
+        const hasLeading = /^[ \t]+/.test(inner);
+        const hasTrailing = /[ \t]+$/.test(inner);
+
+        if (trimmed.length > 0 && !hasLeading && !hasTrailing) {
+          // Already valid `**...**`
+          out += line.slice(i, closeIdx + 2);
+          i = closeIdx + 2;
+          continue;
+        }
+
+        if (trimmed.length > 0 && (hasLeading || hasTrailing)) {
+          const isAsymmetric = hasLeading !== hasTrailing;
+          const wrapsInlineCode =
+            /^`[^`\n]+`$/.test(trimmed) ||
+            /^@@ELAINA_LHTML_(?:ICODE|CODE)_\d+@@$/.test(trimmed);
+          const hasCjk = /[\u4E00-\u9FFF]/.test(trimmed);
+          const flankedByAlnumBothSides =
+            /[A-Za-z0-9][ \t]*$/.test(line.slice(0, i)) &&
+            /^[ \t]*[A-Za-z0-9]/.test(line.slice(closeIdx + 2));
+
+          if (isAsymmetric || ((wrapsInlineCode || hasCjk) && !flankedByAlnumBothSides)) {
+            out += `**${trimmed}**`;
+            i = closeIdx + 2;
+            continue;
+          }
+        }
+      }
+
+      out += "**";
+      i += 2;
+      continue;
+    }
+
+    out += line[i];
+    i += 1;
+  }
+
+  return out;
+}
+
 function collapseStrayBoldWhitespaceInLightSegment(text: string): string {
   if (!text || !text.includes("**")) return text;
+  const bounded = text
+    .split("\n")
+    .map((line) => normalizeBoundedBoldLineSpaces(line, false))
+    .join("\n");
   const validBoldRe =
     /\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g;
   let out = "";
   let cursor = 0;
   let m: RegExpExecArray | null;
-  while ((m = validBoldRe.exec(text)) !== null) {
-    let gap = text.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+  while ((m = validBoldRe.exec(bounded)) !== null) {
+    let gap = bounded.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
     if (m[0].startsWith("**") && !m[0].startsWith("***")) {
       gap = gap.replace(/(?<!\*)\*\*[ \t]+$/, "");
     }
     out += gap + m[0];
     cursor = m.index + m[0].length;
   }
-  out += text.slice(cursor).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+  out += bounded.slice(cursor).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
   return out;
 }
 
@@ -1501,6 +1609,66 @@ function convertMarkdownInsideLightHtmlBody(
     /@@ELAINA_LHTML_KEEP_(\d+)@@/g,
     (_m, idx: string) => preserved[Number(idx)] ?? "",
   );
+}
+
+/**
+ * Safely renders plain Markdown inside parchment (`书卷`) `<details>` foldouts into sanitized
+ * HTML (`elaina-md-*` headings, horizontal rules, lists, blockquotes, paragraphs, inline code,
+ * bold/italic/strikethrough). Escapes ALL raw HTML tags and attributes so untrusted `<script>`
+ * or inline event handlers can never execute.
+ */
+export function renderFoldoutMarkdownToSafeHtml(markdownText: string): string {
+  if (!markdownText) return "";
+  const normalized = markdownText.replace(/\r\n?/g, "\n");
+  const fencedStashed: string[] = [];
+  const inlineStashed: string[] = [];
+
+  // 1. Stash fenced code blocks first so their contents are escaped once cleanly.
+  let working = normalized.replace(
+    /```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)(?:\n?```|$)/g,
+    (_m, _lang: string, codeBody: string) => {
+      const cleaned = (codeBody ?? "").replace(/\n$/, "");
+      const idx = fencedStashed.length;
+      fencedStashed.push(
+        `<pre class="elaina-md-codeblock"><code>${escapeHtmlText(cleaned)}</code></pre>`,
+      );
+      return `@@ELAINA_LHTML_KEEP_${idx}@@`;
+    },
+  );
+
+  // 2. Stash inline backtick code spans so their contents are escaped once cleanly while
+  // allowing outer `** \`...\` **` bold wrappers to match across the placeholder.
+  if (working.includes("`")) {
+    working = working.replace(/`([^`\n]+?)`/g, (_m, codeText: string) => {
+      const idx = inlineStashed.length;
+      inlineStashed.push(
+        `<code class="elaina-md-inline-code">${escapeHtmlText(codeText)}</code>`,
+      );
+      return `@@ELAINA_LHTML_ICODE_${idx}@@`;
+    });
+  }
+
+  // 3. Escape all remaining raw HTML (`<script>`, `<img onerror=...>`, etc.) while keeping
+  // line-start Markdown blockquote prefixes (`> `) intact for block parsing.
+  working = escapeHtmlText(working).replace(/^([ \t]*)&gt;([ \t]?)/gm, "$1>$2");
+
+  // 4. Run block + inline Markdown conversion on the fully escaped text.
+  working = convertMarkdownInsideLightHtmlBody(working, { isDetailsInner: true });
+
+  // 5. Restore pre-escaped inline code and fenced code blocks.
+  if (inlineStashed.length > 0) {
+    working = working.replace(
+      /@@ELAINA_LHTML_ICODE_(\d+)@@/g,
+      (_m, idx: string) => inlineStashed[Number(idx)] ?? "",
+    );
+  }
+  if (fencedStashed.length > 0) {
+    working = working.replace(
+      /@@ELAINA_LHTML_KEEP_(\d+)@@/g,
+      (_m, idx: string) => fencedStashed[Number(idx)] ?? "",
+    );
+  }
+  return working;
 }
 
 const TOP_LEVEL_BLOCK_OPEN_RE =

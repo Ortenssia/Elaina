@@ -5162,6 +5162,100 @@ try {
     );
   }
 
+  // 60. Track 11: Bounded bold whitespace tolerance, Grimoire foldout safe Markdown, & toolbar layout/icon parity
+  {
+    const displayRegexMod60 = await import(
+      `${pathToFileURL(join(tempDir, "theaterDisplayRegex.mjs")).href}?t=${Date.now()}`
+    );
+
+    // 60a. Light-HTML bounded bold whitespace tolerance (stray inner spaces vs math/code preservation)
+    const strayBoldHtml = displayRegexMod60.normalizeStaticLightHtmlFragment(
+      '<details><summary>记录</summary>\n\n### ** `哼，不过是区区门外老仆的敲门罢了，本宫岂会乱了阵脚`**\n\n### **`哼，区区荒唐透顶的惩罚条例，岂能吓住本宫半步`**\n\n** 标题** 与 **标题 ** 与 ** `双侧空格` ** 与 ** 中文双侧 **\n\n2 ** 3 ** 4 和 a ** b ** c 和 `** 代码内不改 **`\n</details>',
+    );
+    assert.ok(
+      strayBoldHtml.includes(
+        '<h3 class="elaina-md-heading elaina-md-h3"><strong><code class="elaina-md-inline-code">哼，不过是区区门外老仆的敲门罢了，本宫岂会乱了阵脚</code></strong></h3>',
+      ),
+      `Asymmetric stray bold space before inline code must render cleanly, got:\n${strayBoldHtml}`,
+    );
+    assert.ok(
+      strayBoldHtml.includes(
+        '<h3 class="elaina-md-heading elaina-md-h3"><strong><code class="elaina-md-inline-code">哼，区区荒唐透顶的惩罚条例，岂能吓住本宫半步</code></strong></h3>',
+      ),
+      `Valid bold around inline code must render cleanly, got:\n${strayBoldHtml}`,
+    );
+    assert.ok(
+      strayBoldHtml.includes("<strong>标题</strong>") &&
+        strayBoldHtml.includes('<strong><code class="elaina-md-inline-code">双侧空格</code></strong>') &&
+        strayBoldHtml.includes("<strong>中文双侧</strong>"),
+      `Bounded inner bold spaces must normalize cleanly, got:\n${strayBoldHtml}`,
+    );
+    assert.ok(
+      strayBoldHtml.includes("2 ** 3 ** 4") &&
+        strayBoldHtml.includes("a ** b ** c") &&
+        strayBoldHtml.includes('<code class="elaina-md-inline-code">** 代码内不改 **</code>'),
+      `Math exponentiation and inline code must stay untouched, got:\n${strayBoldHtml}`,
+    );
+
+    // 60b. RichText bounded bold whitespace tolerance
+    const richStrayRuns = rich.parseTheaterInlineRuns(
+      "** `哼，不过是区区门外老仆的敲门罢了`** 与 ** 标题** 与 2 ** 3 ** 4 与 a ** b ** c",
+    );
+    const richJoined = richStrayRuns.map((r) => r.text).join("");
+    assert.ok(
+      !richStrayRuns.some((r) => r.text.includes("哼") && !r.bold),
+      `parseTheaterInlineRuns must render ** \`...\`** as bold, got: ${JSON.stringify(richStrayRuns)}`,
+    );
+    assert.ok(
+      richJoined.includes("2 ** 3 ** 4") && richJoined.includes("a ** b ** c"),
+      `parseTheaterInlineRuns must preserve math exponentiation, got: ${richJoined}`,
+    );
+
+    // 60c. Parchment (`书卷`) foldout safe Markdown renderer + XSS neutralization
+    const foldHtml = displayRegexMod60.renderFoldoutMarkdownToSafeHtml(
+      '---\n### ** `内心独白`**\n- **状态:** `冷静`\n> 窗外雨声渐密\n<script>alert(1)</script><img src=x onerror="alert(2)">',
+    );
+    assert.ok(foldHtml.includes('<hr class="elaina-md-hr" />'), foldHtml);
+    assert.ok(
+      foldHtml.includes(
+        '<h3 class="elaina-md-heading elaina-md-h3"><strong><code class="elaina-md-inline-code">内心独白</code></strong></h3>',
+      ),
+      foldHtml,
+    );
+    assert.ok(
+      foldHtml.includes(
+        '<ul class="elaina-md-list"><li><strong>状态:</strong> <code class="elaina-md-inline-code">冷静</code></li></ul>',
+      ),
+      foldHtml,
+    );
+    assert.ok(foldHtml.includes('<blockquote class="elaina-md-blockquote">窗外雨声渐密</blockquote>'), foldHtml);
+    assert.ok(
+      !foldHtml.includes("<script>") &&
+        !foldHtml.includes("<img") &&
+        foldHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"),
+      `renderFoldoutMarkdownToSafeHtml must neutralize raw HTML/script tags, got:\n${foldHtml}`,
+    );
+
+    // 60d. Composer toolbar wrap & footer overlap guard
+    const toolbarSrc60 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterComposerToolbar.tsx"),
+      "utf8",
+    );
+    const composerSrc60 = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterQuillComposer.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      !toolbarSrc60.includes("sm:flex-nowrap"),
+      "TheaterComposerToolbar must not use rigid sm:flex-nowrap that overflows narrow book layouts",
+    );
+    assert.match(
+      composerSrc60,
+      /flex flex-wrap items-center justify-between gap-x-2 gap-y-1|flex-wrap items-center justify-between gap-x-2 gap-y-1/,
+      "TheaterQuillComposer footer row must allow flex-wrap with gap-y-1 to prevent left/right overlap",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

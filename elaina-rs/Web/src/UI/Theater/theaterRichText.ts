@@ -2673,22 +2673,119 @@ function extractColorAttr(tagBody: string): { color?: string; rawColor?: string 
   return {};
 }
 
+function normalizeBoundedBoldLineOutsideCode(line: string): string {
+  if (!line || !line.includes("**")) return line;
+  let out = "";
+  let i = 0;
+  const len = line.length;
+
+  while (i < len) {
+    if (line[i] === "`") {
+      const closeTick = line.indexOf("`", i + 1);
+      if (closeTick !== -1) {
+        out += line.slice(i, closeTick + 1);
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    if (line[i] === "*" && line[i + 1] === "*") {
+      const prevIsStar = i > 0 && line[i - 1] === "*";
+      const nextIsStar = i + 2 < len && line[i + 2] === "*";
+      if (prevIsStar || nextIsStar) {
+        let j = i;
+        while (j < len && line[j] === "*") j += 1;
+        out += line.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      let closeIdx = -1;
+      let scan = i + 2;
+      let abortedBySingleStar = false;
+      while (scan < len) {
+        if (line[scan] === "`") {
+          const tickEnd = line.indexOf("`", scan + 1);
+          if (tickEnd !== -1) {
+            scan = tickEnd + 1;
+            continue;
+          }
+        }
+        if (line[scan] === "*") {
+          if (
+            scan + 1 < len &&
+            line[scan + 1] === "*" &&
+            (scan + 2 >= len || line[scan + 2] !== "*")
+          ) {
+            closeIdx = scan;
+            break;
+          }
+          abortedBySingleStar = true;
+          break;
+        }
+        scan += 1;
+      }
+
+      if (closeIdx !== -1 && !abortedBySingleStar) {
+        const inner = line.slice(i + 2, closeIdx);
+        const trimmed = inner.trim();
+        const hasLeading = /^[ \t]+/.test(inner);
+        const hasTrailing = /[ \t]+$/.test(inner);
+
+        if (trimmed.length > 0 && !hasLeading && !hasTrailing) {
+          out += line.slice(i, closeIdx + 2);
+          i = closeIdx + 2;
+          continue;
+        }
+
+        if (trimmed.length > 0 && (hasLeading || hasTrailing)) {
+          const isAsymmetric = hasLeading !== hasTrailing;
+          const wrapsInlineCode = /^`[^`\n]+`$/.test(trimmed);
+          const hasCjk = /[\u4E00-\u9FFF]/.test(trimmed);
+          const flankedByAlnumBothSides =
+            /[A-Za-z0-9][ \t]*$/.test(line.slice(0, i)) &&
+            /^[ \t]*[A-Za-z0-9]/.test(line.slice(closeIdx + 2));
+
+          if (isAsymmetric || ((wrapsInlineCode || hasCjk) && !flankedByAlnumBothSides)) {
+            out += `**${trimmed}**`;
+            i = closeIdx + 2;
+            continue;
+          }
+        }
+      }
+
+      out += "**";
+      i += 2;
+      continue;
+    }
+
+    out += line[i];
+    i += 1;
+  }
+
+  return out;
+}
+
 function collapseStrayBoldWhitespaceOutsideCode(text: string): string {
   if (!text || !text.includes("**")) return text;
+  const bounded = text
+    .split("\n")
+    .map(normalizeBoundedBoldLineOutsideCode)
+    .join("\n");
   const protectedOrValidBoldRe =
     /`[^`\n]+`|\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g;
   let out = "";
   let cursor = 0;
   let m: RegExpExecArray | null;
-  while ((m = protectedOrValidBoldRe.exec(text)) !== null) {
-    let gap = text.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+  while ((m = protectedOrValidBoldRe.exec(bounded)) !== null) {
+    let gap = bounded.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
     if (m[0].startsWith("**") && !m[0].startsWith("***")) {
       gap = gap.replace(/(?<!\*)\*\*[ \t]+$/, "");
     }
     out += gap + m[0];
     cursor = m.index + m[0].length;
   }
-  out += text.slice(cursor).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+  out += bounded.slice(cursor).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
   return out;
 }
 

@@ -1181,7 +1181,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
         </div>
 
         <div
-          className={`relative z-[1] mt-0.5 flex items-center justify-between gap-2 border-t pt-1 ${
+          className={`relative z-[1] mt-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t pt-1 ${
             modernStage ? "" : "border-[#C5A265]/22"
           }`}
           style={
@@ -1205,7 +1205,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {!sending && (
               <div className="hidden items-center gap-0.5 sm:flex">
                 <button

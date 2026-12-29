@@ -38,6 +38,20 @@ import {
   TheaterInkBleedText,
   TheaterStaticRichText,
 } from "./theaterRenderPrimitives";
+import { renderFoldoutMarkdownToSafeHtml } from "./theaterDisplayRegex";
+
+function shouldRenderFoldoutAsMarkdown(body: string, isTruncated?: boolean): boolean {
+  if (isTruncated) return false;
+  const trimmed = body.trim();
+  if (!trimmed) return false;
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export interface GrimoireParsedBeat {
   beat: TheaterStageBeat;
@@ -639,17 +653,30 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
                         展开 ▾
                       </span>
                     </summary>
-                    {foldBlock.body && (
-                      <div
-                        className={`max-h-[70vh] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.72] whitespace-pre-wrap break-words select-text ${
-                          isNocturneDark
-                            ? "border-white/12 text-[#D1D5DB]"
-                            : "border-[#DFCFAF]/75 text-[#665442]"
-                        }`}
-                      >
-                        {foldBlock.body}
-                      </div>
-                    )}
+                    {foldBlock.body &&
+                      (shouldRenderFoldoutAsMarkdown(foldBlock.body, foldBlock.isTruncated) ? (
+                        <div
+                          data-testid="grimoire-foldout-md"
+                          className={`theater-grimoire-foldout-md max-h-[70vh] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.72] break-words select-text ${
+                            isNocturneDark
+                              ? "is-dark border-white/12 text-[#D1D5DB]"
+                              : "border-[#DFCFAF]/75 text-[#665442]"
+                          }`}
+                          dangerouslySetInnerHTML={{
+                            __html: renderFoldoutMarkdownToSafeHtml(foldBlock.body),
+                          }}
+                        />
+                      ) : (
+                        <div
+                          className={`max-h-[70vh] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.72] whitespace-pre-wrap break-words select-text ${
+                            isNocturneDark
+                              ? "border-white/12 text-[#D1D5DB]"
+                              : "border-[#DFCFAF]/75 text-[#665442]"
+                          }`}
+                        >
+                          {foldBlock.body}
+                        </div>
+                      ))}
                   </details>
                 );
               }

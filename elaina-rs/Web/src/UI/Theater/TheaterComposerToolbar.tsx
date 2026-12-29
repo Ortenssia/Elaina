@@ -37,7 +37,10 @@ import { theaterOverlayStore, theaterSessionStore } from "./stores";
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
+  FileTextIcon,
+  MicIcon,
   MusicIcon,
+  PencilIcon,
   RefreshCwIcon,
   SlidersIcon,
   SparklesIcon,
@@ -420,7 +423,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   return (
     <div
       ref={toolbarRootRef}
-      className="relative flex min-w-0 flex-wrap items-center gap-1.5 sm:flex-nowrap sm:gap-2"
+      className="relative flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2"
     >
       {/* Settings Button (`设定`) */}
       <div className="relative shrink-0">
@@ -441,6 +444,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             title="剧场设定（语音 / 音效 / 自动翻页 / 绘插画 / 版式快捷开关）"
             className={`theater-modern-pill ${toolkitMenuOpen ? "is-active" : ""}`}
           >
+            <SlidersIcon className="h-3.5 w-3.5 shrink-0" />
             <span>设定</span>
             {(voiceOn || cgGenerating) && (
               <span
@@ -1220,6 +1224,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               title={directorTooltip}
               className={`theater-modern-pill ${directorPopoverOpen ? "is-active" : ""}`}
             >
+              <PencilIcon className="h-3.5 w-3.5 shrink-0" />
               <span>导戏</span>
               {pinnedConstraints.length > 0 && (
                 <span className="font-mono text-[10.5px] opacity-85">
@@ -1247,6 +1252,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               }}
               title={directorTooltip}
             >
+              <PencilIcon className="h-3.5 w-3.5 shrink-0" />
               <span>导戏</span>
               {pinnedConstraints.length > 0 && (
                 <span className="font-mono text-[10.5px] opacity-85">
@@ -1748,6 +1754,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             title="打开宽幅状态档案视窗"
             className={`theater-modern-pill ${wideWidgetModalOpen ? "is-active" : ""}`}
           >
+            <FileTextIcon className="h-3.5 w-3.5 shrink-0" />
             <span>
               状态档案
               {totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}
@@ -1769,7 +1776,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             }}
             title="打开宽幅状态档案视窗（支持羊皮纸多栏总览与卡内原版交互面板）"
           >
-            <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
+            <FileTextIcon className="h-3.5 w-3.5 shrink-0" />
             <span>
               状态档案
               {totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}
@@ -1799,6 +1806,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               }
               className={`theater-modern-pill ${sparksPopoverOpen ? "is-active" : ""}`}
             >
+              <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {isViewingHistory ? "本页选项" : "续写灵感"}
                 {displayedSparksList.length > 0 ? ` (${displayedSparksList.length})` : ""}
@@ -1825,7 +1833,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               }
             >
               <SparklesIcon
-                className={`h-3.5 w-3.5 ${sparksPopoverOpen ? "text-[#F2D9A6]" : "text-[#B08A4E]"}`}
+                className={`h-3.5 w-3.5 shrink-0 ${sparksPopoverOpen ? "text-[#F2D9A6]" : "text-[#B08A4E]"}`}
               />
               <span>
                 {isViewingHistory ? "本页选项" : "续写灵感"}
@@ -2073,6 +2081,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             title={`环境声景：${ambientSnap.enabled ? (ambientSnap.mutedForCardBgm ? "已为卡内 BGM 静音" : "已开启") : "已关闭"}`}
             className={`theater-modern-pill ${ambientPopoverOpen || (ambientSnap.enabled && !ambientSnap.mutedForCardBgm) ? "is-active" : ""}`}
           >
+            <MusicIcon className="h-3.5 w-3.5 shrink-0" />
             <span>声景</span>
             {ambientSnap.enabled && !ambientSnap.mutedForCardBgm && (
               <span
@@ -2101,7 +2110,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             aria-label="环境声景控制"
             title={`环境声景：${ambientSnap.enabled ? (ambientSnap.mutedForCardBgm ? "已为卡内 BGM 静音" : "已开启") : "已关闭"}`}
           >
-            <MusicIcon className="h-3.5 w-3.5" />
+            <MusicIcon className="h-3.5 w-3.5 shrink-0" />
             <span>声景</span>
             {ambientSnap.enabled && !ambientSnap.mutedForCardBgm && (
               <span
@@ -2280,6 +2289,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             title="切换多角色自动配音（依据说话人/客串卡/声线映射自动分声线朗读）"
             className={`theater-modern-pill shrink-0 ${multiSpeakerEnabled ? "is-active" : ""}`}
           >
+            <MicIcon className="h-3.5 w-3.5 shrink-0" />
             <span>多角色配音</span>
             {multiSpeakerEnabled && (
               <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current opacity-85" />
@@ -2295,6 +2305,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             }}
             title="切换多角色自动配音（依据说话人/客串卡/声线映射自动分声线朗读）"
           >
+            <MicIcon className="h-3.5 w-3.5 shrink-0" />
             <span>多角色配音</span>
             <span
               aria-hidden="true"

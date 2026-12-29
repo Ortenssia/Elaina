@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–10 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
+**Status**: Tracks 1–11 Completed & Verified (2026-12-29); Debug deployed to `Startup/elaina-tauri-debug.exe`.
 
 ## Scope
 
@@ -322,3 +322,30 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
   - **Verified**: `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [249 links / 57 files], `check:protocol`, `check:core-boundaries` [0 violations], `check:release-gate` [v1.0.0], `check:theater-unit`, `TheaterCardBioModal` `20.55 kB`), `npm --prefix E:\Elaina\elaina-rs\Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), and Debug `cargo build -p elaina-tauri` — **PASS**.
   - **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 76.0 MB, SHA-256 `7AB2AF7926F4C9FA16298C29AA84BC04114B7A946129AD8360E9E8C55A787A4C`, relaunched cleanly after stopping PID 18932; Release `Startup/elaina-tauri.exe` untouched).
   - **Commit**: `fix(theater): fix bio modal avatar URL and add opening and lorebook tabs for worldbook-driven cards`
+
+---
+
+## Track 11 Planning Record: Composer Toolbar Icon Parity, Bold Tolerance, Parchment Foldouts & Footer Wrap
+
+- **Scope**: Pure-frontend UI and Markdown polish across four Theater surfaces:
+  1. **Composer Toolbar Icon Parity (`elaina-rs/Web/src/UI/Theater/TheaterComposerToolbar.tsx`)**: Unify linear SVG icons from `TheaterIcons.tsx` across both `isModernTavernSurface` (`theater-modern-pill`) and parchment (`GrimoireButton`) branches (Settings `SlidersIcon`, Director `PencilIcon`, Status Ledger `FileTextIcon`, Sparks `SparklesIcon`, Soundscape `MusicIcon`, Multi-Voice TTS `MicIcon`).
+  2. **Bounded Bold Whitespace Tolerance (`elaina-rs/Web/src/UI/Theater/renderers/theaterDisplayRegex.ts`, `elaina-rs/Web/src/UI/Theater/theaterRichText.ts`)**: Normalize single-line LLM bold typos with stray inner horizontal spaces (e.g., `** \`...\`**`, `** Heading**`, `**Heading **`, `** \`Heading\` **`) while strictly preserving code spans, multi-line isolation, and math exponentiation (`2 ** 3 ** 4` / `a ** b ** c`).
+  3. **Parchment `<details>` Foldout Markdown Rendering (`elaina-rs/Web/src/UI/Theater/renderers/GrimoirePageRenderer.tsx`, `theaterDisplayRegex.ts`)**: Render non-truncated `inlineFoldBlocks` bodies via safe sanitized block+inline Markdown HTML (reusing the light-HTML Markdown converter with parchment/nocturne styling) instead of raw `whitespace-pre-wrap` text so `###`, `---`, `- **...**`, `` `...` ``, and `> ...` format cleanly in Grimoire/parchment mode just like TavernCompat mode.
+  4. **Composer Footer Overflow/Overlap Fix (`elaina-rs/Web/src/UI/Theater/TheaterQuillComposer.tsx`, `TheaterComposerToolbar.tsx`)**: Remove rigid `sm:flex-nowrap` overflow in `TheaterComposerToolbar` and enable clean `flex-wrap` / `gap-y-1` in `TheaterQuillComposer`'s footer row so left toolbar pills and speed metrics (`t/s`) never overlap action insertion buttons or right-side controls in narrower parchment layouts.
+- **Affected surfaces**: `elaina-rs/Web/src/UI/Theater/{TheaterComposerToolbar.tsx,TheaterQuillComposer.tsx,theaterRichText.ts,renderers/theaterDisplayRegex.ts,renderers/GrimoirePageRenderer.tsx}`, `elaina-rs/Web/scripts/check-theater-stage.mjs`.
+- **Path/OS compatibility check**: Pure React/TypeScript UI, CSS flexbox wrap, and sanitized text-tokenization logic; zero OS-specific APIs or hard-coded paths; identical on desktop and Android.
+- **Implementation steps**: Align icon props across both toolbar branches and enable clean footer wrapping (`TheaterComposerToolbar.tsx`, `TheaterQuillComposer.tsx`), add bounded single-line bold whitespace normalization with negative math/code-span/multi-line guards (`theaterDisplayRegex.ts`, `theaterRichText.ts`), render `GrimoirePageRenderer` `inlineFoldBlocks` through the sanitized Markdown HTML path, and add regression assertions.
+- **Verification**: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` & `check:theater-unit`, `vite build`), `check:theater-worldinfo`, `check:theater-compat` (Playwright), and Debug `cargo build -p elaina-tauri`.
+- **Real-run plan**: Automated Web build, pure-Node stage/Markdown assertions (positive bold typos + negative math/code-span/multi-line guards), Playwright compat suite, and Windows Debug compilation; toolbar visual alignment remains for user desktop confirmation.
+- **Startup sync plan**: Atomic Debug deploy to `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb` (Release `Startup/elaina-tauri.exe` untouched).
+- **Rollback/follow-up risks**: Whitespace normalization must stay strictly single-line and never rewrite `a ** b ** c` expressions or inline code contents; rollback is a clean revert commit.
+
+### Track 11 Result Record
+
+- **Changed**: Unified linear SVG toolbar icons across modern and parchment branches (`TheaterComposerToolbar.tsx`); added bounded single-line bold whitespace tolerance preserving code spans, multi-line isolation, and math exponentiation (`theaterDisplayRegex.ts`, `theaterRichText.ts`); rendered non-truncated Grimoire/parchment `inlineFoldBlocks` through sanitized Markdown HTML with parchment/nocturne styling (`GrimoirePageRenderer.tsx`, `TheaterFolio.css`, `theaterDisplayRegex.ts`); removed rigid footer nowrap overflow in `TheaterComposerToolbar.tsx` and `TheaterQuillComposer.tsx`; added Block 60 regression tests in `Web/scripts/check-theater-stage.mjs`.
+- **Verified**: Web `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc`, all 14+ gates incl. `check:docs` [249 links / 57 files], `check:core-boundaries` [0 debt, 0 violations], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit` [incl. Block 60], `vite build`), `check:theater-worldinfo` (`6/6`), `check:theater-compat` (Playwright Scenarios A–N, M2, P, Q; vendor gzip `142.7 KB / 700 KB`), and Debug `cargo build -p elaina-tauri` — **PASS**.
+- **Real-run result**: Automated Web build, Block 60 bold/foldout/icon/wrap checks, Playwright compat suite, and Windows Debug compilation passed; live desktop visual alignment of parchment toolbar icons, foldout typography, and narrow-width footer wrapping remains pending manual confirmation.
+- **Startup sync result**: deployed (`Startup/elaina-tauri-debug.exe`, 76.2 MB, SHA-256 `A0579605666E07EE64E6FE3BE54EE1390986D884BA09B3E50FE720AB03DC138A`; no running copy stopped; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Remaining risks/follow-up**: Manual desktop visual confirmation of toolbar icon alignment, parchment foldout rendering, and narrow-width footer wrapping remains pending.
+- **Commit**: `fix(theater): align toolbar icons, tolerate stray bold spaces, render parchment foldout markdown, and fix footer overlap`
