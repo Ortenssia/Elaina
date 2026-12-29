@@ -3425,6 +3425,10 @@ fn is_bare_ascii_key_at(chars: &[char], start: usize) -> bool {
     while end < len && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
         end += 1;
     }
+    // Accept both `bareKey:` and missing-opening-quote `bareKey":` / `bareKey':`.
+    if end < len && matches!(chars[end], '"' | '\'') {
+        end += 1;
+    }
     let after_ws = skip_ws_and_line_comments(chars, end);
     after_ws < len && chars[after_ws] == ':'
 }
@@ -3560,6 +3564,11 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
         }
 
         match ch {
+            '\\' if i + 1 < len && chars[i + 1] == '"' => {
+                // Drop a stray backslash immediately before an opening string quote outside strings
+                // (e.g. `intent":\"守住…"` emitted by LLMs).
+                i += 1;
+            }
             '"' => {
                 out.push('"');
                 in_string = true;
@@ -3656,7 +3665,11 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
                     {
                         end += 1;
                     }
-                    let after_ws = skip_ws_and_line_comments(&chars, end);
+                    let mut scan_end = end;
+                    if scan_end < len && matches!(chars[scan_end], '"' | '\'') {
+                        scan_end += 1;
+                    }
+                    let after_ws = skip_ws_and_line_comments(&chars, scan_end);
                     if after_ws < len && chars[after_ws] == ':' {
                         out.push('"');
                         for &id_ch in &chars[i..end] {
@@ -3665,7 +3678,7 @@ fn repair_living_mind_json_syntax(raw: &str) -> String {
                         out.push('"');
                         expecting_key = false;
                         after_open_or_comma = false;
-                        i = end;
+                        i = scan_end;
                         continue;
                     }
                 }
@@ -6051,5 +6064,13 @@ mod tests {
             TheaterIdeologyPole::Order,
             "locked domain must remain untouched by analyzer delta"
         );
+
+        // 6. Real gemini-4-hydrogen typo: missing opening quote on key + stray `\"` before value.
+        let missing_open_key_raw = r#"{"schemaVersion":1,"actors":[{"actorId":"actor_yukari","baseRevision":0,"ops":[{"op":"suggestAction","agendaId":"agenda_yukari_hold_line","targetIds":["龙傲天"],intent":\"守住「只去一次」底线","preconditions":[],"authority":"self","status":"intent","evidenceIds":["ev_1"],"disclosedTo":[]}]}]}"#;
+        let parsed_missing_open =
+            parse_living_mind_analyzer_json(missing_open_key_raw, "n3", "req_missing_open", None)
+                .expect("missing-opening-quote key and stray value backslash should auto-repair");
+        assert_eq!(parsed_missing_open.len(), 1);
+        assert_eq!(parsed_missing_open[0].ops.len(), 1);
     }
 }

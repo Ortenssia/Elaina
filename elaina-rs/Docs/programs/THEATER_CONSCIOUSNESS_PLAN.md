@@ -170,3 +170,14 @@ Future gates from the Rust workspace include `cargo check --workspace`, core dom
   - Problems encountered: Initial UI editor used native `<select>` elements caught by Bundle W gate (`check-theater-stage.mjs`); replaced with pill-toggle buttons and re-verified green. Live playtest also revealed that new sessions inheriting `card_prefs` carried a stale snapshotted `mind_four_journal` `prompt_template` (still instructing legacy `recordObservation` ops instead of `updateIdeologyDomain` / `updateErosAxis`), causing `r1..r3` commits with `0/4` ideology domains; fixed in `build_living_mind_four_analyzer_messages` to auto-refresh stale built-in `mind_four_journal` prompt snapshots lacking `updateIdeologyDomain` to the current built-in template.
   - Remaining risks/follow-up: Monitor live LLM output adherence to the dynamic tension & `eros` schema across multi-turn playtests on real character cards.
   - Commit: `feat(theater): redesign living_mind_four with dynamic Fieldology-Teleology tension, Eros axis, and actor name cleanup`.
+
+### Increment F.2 — Memory Ledger Drawer Card Readability & JSON Key/Quote Auto-Repair (Completed)
+
+- **Scope** — (1) Replace the unreadable 6-column truncated single-line `<input>` HTML table default in `TheaterMemoryLedgerPanel` (`本场记忆 → 记忆表册` drawer) with the structured icon-led card reading view (`卡片` default + optional wrapping multi-line `表格` toggle + wrapping 6-sheet tabs so no tabs clip horizontally). (2) Extend `repair_living_mind_json_syntax` in `living_mind.rs` to deterministically heal real LLM typos observed on `gemini-4-hydrogen`: missing opening quote on object keys (`key":`) and stray backslash before an opening value quote (`:\"`).
+- **Affected surfaces** — `Web/src/UI/Theater/TheaterMemoryLedgerPanel.tsx`, `crates/core/src/domain/stage/living_mind.rs`.
+- **Result** — **PASS**:
+  - Changed: Switched `TheaterMemoryLedgerPanel` default view to structured vertical reading cards with icons, semantic status pills, map exit path chips, expandable prose, and inline multi-line edit form (`卡片 / 表格` toggle, multi-line `<textarea>` table fallback, wrapping 6-sheet tab bar); added missing-opening-quote key (`key":`) and stray value-quote backslash (`:\"`) repair + unit test in `living_mind.rs`.
+  - Verified: `domain::stage::living_mind` 11/11 PASS; `Web npm run build` (`tsc` + 14 gates + `check:docs` + Vite dist) PASS.
+  - Real-run result: Verified via automated Rust/Web gates and Debug build; visual card readability in live drawer awaits user confirmation.
+  - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
+  - Commit: `fix(theater): default Memory Ledger drawer to readable structured cards and repair missing-quote JSON keys`.

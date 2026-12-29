@@ -453,6 +453,10 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
   const [activeSheetId, setActiveSheetId] = useState<string>(tables[0]?.id ?? "");
+  const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
+  const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
+  const [editRowDraft, setEditRowDraft] = useState<string[]>([]);
+  const [expandedFields, setExpandedFields] = useState<Record<string, boolean>>({});
   const [addingSheet, setAddingSheet] = useState(false);
   const [newSheetName, setNewSheetName] = useState("");
   const [newSheetCols, setNewSheetCols] = useState("名称, 详情, 备注");
@@ -516,10 +520,41 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
     if (!activeSheet) return;
     theaterFoley.playClick("soft");
     const emptyRow = activeSheet.columns.map(() => "");
+    const newIdx = activeSheet.rows.length;
     const next = draftTables.map((sheet) =>
       sheet.id === activeSheet.id ? { ...sheet, rows: [...sheet.rows, emptyRow] } : sheet,
     );
     commitTables(next);
+    if (viewMode === "cards") {
+      setEditingRowKey(`${activeSheet.id}:${newIdx}`);
+      setEditRowDraft(emptyRow);
+    }
+  };
+
+  const handleStartCardEditRow = (rowIdx: number, row: string[]) => {
+    if (!activeSheet) return;
+    const padded = [...row];
+    while (padded.length < activeSheet.columns.length) padded.push("");
+    setEditingRowKey(`${activeSheet.id}:${rowIdx}`);
+    setEditRowDraft(padded);
+  };
+
+  const handleSaveCardEditRow = (rowIdx: number) => {
+    if (!activeSheet) return;
+    const next = draftTables.map((sheet) =>
+      sheet.id === activeSheet.id
+        ? { ...sheet, rows: sheet.rows.map((r, i) => (i === rowIdx ? editRowDraft : r)) }
+        : sheet,
+    );
+    setEditingRowKey(null);
+    commitTables(next);
+  };
+
+  const toggleLedgerFieldExpanded = (fieldKey: string) => {
+    setExpandedFields((prev) => ({
+      ...prev,
+      [fieldKey]: !prev[fieldKey],
+    }));
   };
 
   const handleDeleteRow = (rowIdx: number) => {
@@ -530,6 +565,9 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
         ? { ...sheet, rows: sheet.rows.filter((_, idx) => idx !== rowIdx) }
         : sheet,
     );
+    if (editingRowKey === `${activeSheet.id}:${rowIdx}`) {
+      setEditingRowKey(null);
+    }
     commitTables(next);
   };
 
@@ -822,7 +860,7 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
         </div>
       ) : (
         <>
-          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--th-border)] bg-[var(--th-bg-surface)] px-3.5 py-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--th-border)] bg-[var(--th-bg-surface)] px-3.5 py-2.5">
             {draftTables.map((sheet) => {
               const isActive = activeSheet?.id === sheet.id;
               return (
@@ -831,12 +869,13 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                   type="button"
                   onClick={() => {
                     theaterFoley.playClick("soft");
+                    setEditingRowKey(null);
                     setActiveSheetId(sheet.id);
                   }}
-                  className={`shrink-0 rounded-md px-3 py-1.5 text-[12.5px] transition-colors cursor-pointer ${
+                  className={`rounded-md px-2.5 py-1 text-[12.5px] transition-colors cursor-pointer ${
                     isActive
                       ? "bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-medium"
-                      : "text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)]"
+                      : "border border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)]"
                   }`}
                 >
                   {sheet.name} ({sheet.rows.length})
@@ -845,12 +884,41 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
             })}
           </div>
 
-          {/* Active Sheet Editable Table */}
+          {/* Active Sheet Structured Reading Cards (default) or Multi-Line Table */}
           {activeSheet && (
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--th-ink-muted)]">
-                <span className="truncate">{activeSheet.note || "点击任意单元格可直接改写，失焦自动保存。"}</span>
-                <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--th-ink-muted)]">
+                <span className="min-w-0 flex-1 leading-relaxed">
+                  {activeSheet.note || "以阅读卡片完整展示每条记录，点「编辑」可修改任意字段。"}
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <div
+                    className="inline-flex items-center rounded-md border border-[var(--th-border)] bg-[var(--th-bg-elevated)] p-0.5 text-[12px]"
+                    title="切换阅读卡片视图或宽表格视图"
+                  >
+                    {(
+                      [
+                        ["cards", "卡片"],
+                        ["table", "表格"],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setViewMode(mode);
+                        }}
+                        className={`cursor-pointer rounded px-2 py-0.5 transition-colors ${
+                          viewMode === mode
+                            ? "bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-medium"
+                            : "text-[var(--th-ink-secondary)] hover:text-[var(--th-ink-primary)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={handleAddRow}
@@ -871,66 +939,343 @@ export const TheaterMemoryLedgerPanel: React.FC<TheaterMemoryLedgerPanelProps> =
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-elevated)]">
-                <table className="w-full border-collapse text-left text-[13px]">
-                  <thead>
-                    <tr className="border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] text-[var(--th-ink-secondary)]">
-                      <th className="w-8 px-2 py-2.5 text-center font-mono text-[12px] text-[var(--th-ink-muted)]">
-                        #
-                      </th>
-                      {activeSheet.columns.map((col, cIdx) => (
-                        <th key={cIdx} className="px-2.5 py-2.5 text-[12.5px] font-semibold whitespace-nowrap">
-                          {col}
-                        </th>
-                      ))}
-                      <th className="w-9 px-1 py-2.5" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--th-border)]">
-                    {activeSheet.rows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={activeSheet.columns.length + 2}
-                          className="px-4 py-6 text-center text-[13px] text-[var(--th-ink-muted)]"
+              {viewMode === "cards" ? (
+                <div className="space-y-3">
+                  {activeSheet.rows.length === 0 ? (
+                    <div className="rounded-[var(--th-radius-card,12px)] border border-dashed border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-4 py-6 text-center text-[13px] leading-[1.65] text-[var(--th-ink-muted)]">
+                      暂无记录；点击上方「✦ AI 梳理填表」自动填充，或点「+ 添加一行」手写录入。
+                    </div>
+                  ) : (
+                    activeSheet.rows.map((row, rIdx) => {
+                      const rowKey = `${activeSheet.id}:${rIdx}`;
+                      const isEditing = editingRowKey === rowKey;
+                      if (isEditing) {
+                        return (
+                          <div
+                            key={rowKey}
+                            className="rounded-[var(--th-radius-card,12px)] border border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] p-3.5 space-y-3"
+                          >
+                            <div className="text-[12.5px] font-semibold text-[var(--th-ink-secondary)]">
+                              编辑记录 #{rIdx + 1}
+                            </div>
+                            {activeSheet.columns.map((col, cIdx) => {
+                              const val = editRowDraft[cIdx] ?? "";
+                              const useTextarea =
+                                val.length > 36 || val.includes("\n") || val.includes("；");
+                              return (
+                                <label key={cIdx} className="block space-y-1.5">
+                                  <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--th-ink-secondary)]">
+                                    {renderLedgerFieldIcon(col, activeSheet.id)}
+                                    <span>{col}</span>
+                                  </span>
+                                  {useTextarea ? (
+                                    <textarea
+                                      rows={3}
+                                      value={val}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        setEditRowDraft((prev) => {
+                                          const copy = [...prev];
+                                          copy[cIdx] = nextVal;
+                                          return copy;
+                                        });
+                                      }}
+                                      className="w-full rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-2 text-[13px] leading-[1.6] text-[var(--th-ink-primary)] focus:border-[var(--th-accent)] focus:outline-none resize-y"
+                                    />
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      value={val}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        setEditRowDraft((prev) => {
+                                          const copy = [...prev];
+                                          copy[cIdx] = nextVal;
+                                          return copy;
+                                        });
+                                      }}
+                                      className="w-full rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-1.5 text-[13px] leading-[1.55] text-[var(--th-ink-primary)] focus:border-[var(--th-accent)] focus:outline-none"
+                                    />
+                                  )}
+                                </label>
+                              );
+                            })}
+                            <div className="flex justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setEditingRowKey(null)}
+                                className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-3 py-1 text-[12.5px] text-[var(--th-ink-secondary)] hover:bg-[var(--th-bg-hover)] cursor-pointer"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveCardEditRow(rIdx)}
+                                className="rounded-[var(--th-radius-control,7px)] bg-[var(--th-accent)] px-3 py-1 text-[12.5px] font-medium text-[var(--th-accent-ink)] hover:opacity-90 cursor-pointer"
+                              >
+                                保存
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const title = (row[0] ?? "").trim() || `记录 #${rIdx + 1}`;
+                      const isMapSheet = activeSheet.id === "tbl_map";
+                      const visibleFieldIndices: number[] = [];
+                      for (let cIdx = 1; cIdx < activeSheet.columns.length; cIdx += 1) {
+                        if (activeSheet.id === "tbl_scene" && cIdx === 1 && row[1]?.trim()) {
+                          continue;
+                        }
+                        if ((row[cIdx] ?? "").trim()) visibleFieldIndices.push(cIdx);
+                      }
+
+                      return (
+                        <article
+                          key={rowKey}
+                          className="rounded-[var(--th-radius-card,12px)] border border-[var(--th-border)] bg-[var(--th-bg-elevated)] p-3.5 space-y-3 transition-colors hover:border-[var(--th-border-strong)]"
                         >
-                          暂无记录；点击上方「✦ AI 梳理填表」自动填充，或点「+ 添加一行」手写录入。
-                        </td>
+                          <div className="flex items-start justify-between gap-2 pb-2 border-b border-[var(--th-border)]">
+                            <div className="min-w-0 flex items-baseline gap-2">
+                              <span className="shrink-0 font-mono text-[12px] text-[var(--th-ink-muted)]">
+                                #{rIdx + 1}
+                              </span>
+                              <h4 className="font-semibold text-[14px] leading-snug text-[var(--th-ink-primary)] break-words">
+                                {activeSheet.id === "tbl_scene" && row[1]?.trim()
+                                  ? `${row[1].trim()} · ${title}`
+                                  : title}
+                              </h4>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleStartCardEditRow(rIdx, row)}
+                                className="rounded-[var(--th-radius-control,7px)] border border-[var(--th-border)] bg-[var(--th-bg-surface)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--th-ink-secondary)] transition-colors hover:border-[var(--th-border-strong)] hover:bg-[var(--th-bg-hover)] hover:text-[var(--th-ink-primary)] cursor-pointer"
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRow(rIdx)}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--th-radius-control,7px)] text-[13px] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-danger-soft)] hover:text-[var(--th-danger)] cursor-pointer"
+                                title="删除此条"
+                                aria-label={`删除 ${title}`}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+
+                          {visibleFieldIndices.length > 0 && (
+                            <div className="space-y-3">
+                              {visibleFieldIndices.map((cIdx, fieldPos) => {
+                                const col = activeSheet.columns[cIdx];
+                                const val = (row[cIdx] ?? "").trim();
+                                const fieldKey = `${rowKey}:${cIdx}`;
+                                const isExpanded = Boolean(expandedFields[fieldKey]);
+
+                                if (isMapSheet && cIdx === 2) {
+                                  const exits = val
+                                    .split(/[；;、,，\n]+/)
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  return (
+                                    <section
+                                      key={cIdx}
+                                      className={
+                                        fieldPos > 0
+                                          ? "border-t border-[var(--th-border)] pt-2.5 space-y-1.5"
+                                          : "space-y-1.5"
+                                      }
+                                    >
+                                      <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--th-ink-secondary)]">
+                                        {renderLedgerFieldIcon(col, activeSheet.id)}
+                                        <span>{col}</span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {exits.map((ex, exIdx) => (
+                                          <span
+                                            key={exIdx}
+                                            className="rounded-md border border-[var(--th-border)] bg-[var(--th-bg-subtle)] px-2.5 py-0.5 text-[13px] leading-snug text-[var(--th-ink-primary)] break-words"
+                                          >
+                                            {ex.startsWith("→") ? ex : `→ ${ex}`}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </section>
+                                  );
+                                }
+
+                                const items = parseLedgerFieldDisplayItems(val);
+                                const isSingleUntaggedProse =
+                                  items.length === 1 && !items[0].tag;
+                                const isLongSingleProse =
+                                  isSingleUntaggedProse &&
+                                  items[0].text.length > LONG_FIELD_COLLAPSE_CHARS;
+                                const isCollapsibleList =
+                                  items.length > LONG_FIELD_COLLAPSE_ITEMS;
+                                const visibleItems =
+                                  isCollapsibleList && !isExpanded
+                                    ? items.slice(0, LONG_FIELD_COLLAPSE_ITEMS)
+                                    : items;
+                                const hiddenCount = items.length - visibleItems.length;
+
+                                return (
+                                  <section
+                                    key={cIdx}
+                                    className={
+                                      fieldPos > 0
+                                        ? "border-t border-[var(--th-border)] pt-2.5 space-y-1.5"
+                                        : "space-y-1.5"
+                                    }
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--th-ink-secondary)]">
+                                        {renderLedgerFieldIcon(col, activeSheet.id)}
+                                        <span className="truncate">{col}</span>
+                                      </div>
+                                      {items.length > 1 && (
+                                        <span className="shrink-0 font-mono text-[12px] tabular-nums text-[var(--th-ink-muted)]">
+                                          {items.length} 项
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {isSingleUntaggedProse ? (
+                                      <div className="text-[13.5px] leading-[1.68] text-[var(--th-ink-primary)] break-words select-text">
+                                        <p className="m-0">
+                                          {isLongSingleProse && !isExpanded
+                                            ? `${items[0].text.slice(0, LONG_FIELD_PREVIEW_CHARS).trimEnd()}…`
+                                            : items[0].text}
+                                        </p>
+                                        {isLongSingleProse && (
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleLedgerFieldExpanded(fieldKey)}
+                                            className="mt-1.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-[var(--th-accent)] hover:underline cursor-pointer"
+                                          >
+                                            {isExpanded ? "收起 ▴" : "展开全文 ▾"}
+                                          </button>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-1.5 text-[13.5px] leading-[1.68] text-[var(--th-ink-primary)] select-text">
+                                        {visibleItems.map((item, itemIdx) => {
+                                          const pillTheme = item.tag
+                                            ? getLedgerPillClasses(item.tone)
+                                            : null;
+                                          return (
+                                            <div key={itemIdx} className="flex items-start gap-2">
+                                              {item.tag && pillTheme ? (
+                                                <span
+                                                  className={`mt-[3px] inline-flex shrink-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-[12px] font-medium leading-tight ${pillTheme.pill}`}
+                                                >
+                                                  <span
+                                                    className={`h-1.5 w-1.5 rounded-full ${pillTheme.dot}`}
+                                                    aria-hidden="true"
+                                                  />
+                                                  {item.tag}
+                                                </span>
+                                              ) : (
+                                                <span
+                                                  className="mt-[10px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--th-border-strong)]"
+                                                  aria-hidden="true"
+                                                />
+                                              )}
+                                              <span className="min-w-0 flex-1 break-words">
+                                                {item.text}
+                                              </span>
+                                            </div>
+                                          );
+                                        })}
+                                        {isCollapsibleList && (
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleLedgerFieldExpanded(fieldKey)}
+                                            className="pt-0.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-[var(--th-accent)] hover:underline cursor-pointer"
+                                          >
+                                            {isExpanded
+                                              ? "收起 ▴"
+                                              : `展开其余 ${hiddenCount} 项 ▾`}
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </section>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-elevated)]">
+                  <table className="w-full border-collapse text-left text-[13px]">
+                    <thead>
+                      <tr className="border-b border-[var(--th-border)] bg-[var(--th-bg-subtle)] text-[var(--th-ink-secondary)]">
+                        <th className="w-8 px-2 py-2.5 text-center font-mono text-[12px] text-[var(--th-ink-muted)]">
+                          #
+                        </th>
+                        {activeSheet.columns.map((col, cIdx) => (
+                          <th
+                            key={cIdx}
+                            className="px-2.5 py-2.5 text-[12.5px] font-semibold whitespace-nowrap"
+                          >
+                            {col}
+                          </th>
+                        ))}
+                        <th className="w-9 px-1 py-2.5" />
                       </tr>
-                    ) : (
-                      activeSheet.rows.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-[var(--th-bg-hover)] align-top">
-                          <td className="px-2 py-2 text-center font-mono text-[12px] text-[var(--th-ink-muted)]">
-                            {rIdx}
-                          </td>
-                          {activeSheet.columns.map((_, cIdx) => (
-                            <td key={cIdx} className="px-1.5 py-1.5 min-w-[96px]">
-                              <input
-                                type="text"
-                                value={row[cIdx] ?? ""}
-                                onChange={(e) => handleCellChange(rIdx, cIdx, e.target.value)}
-                                onBlur={handleCellBlur}
-                                placeholder="—"
-                                className="w-full rounded bg-transparent px-1.5 py-1 text-[13px] leading-[1.55] text-[var(--th-ink-primary)] focus:bg-[var(--th-bg-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--th-accent)]"
-                              />
-                            </td>
-                          ))}
-                          <td className="px-1 py-1.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteRow(rIdx)}
-                              title="删除此行"
-                              aria-label={`删除第 ${rIdx + 1} 行`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[13px] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-danger-soft)] hover:text-[var(--th-danger)] cursor-pointer"
-                            >
-                              ×
-                            </button>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--th-border)]">
+                      {activeSheet.rows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={activeSheet.columns.length + 2}
+                            className="px-4 py-6 text-center text-[13px] text-[var(--th-ink-muted)]"
+                          >
+                            暂无记录；点击上方「✦ AI 梳理填表」自动填充，或点「+ 添加一行」手写录入。
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                      ) : (
+                        activeSheet.rows.map((row, rIdx) => (
+                          <tr key={rIdx} className="hover:bg-[var(--th-bg-hover)] align-top">
+                            <td className="px-2 py-2 text-center font-mono text-[12px] text-[var(--th-ink-muted)]">
+                              {rIdx + 1}
+                            </td>
+                            {activeSheet.columns.map((_, cIdx) => (
+                              <td key={cIdx} className="px-1.5 py-1.5 min-w-[168px]">
+                                <textarea
+                                  rows={2}
+                                  value={row[cIdx] ?? ""}
+                                  onChange={(e) => handleCellChange(rIdx, cIdx, e.target.value)}
+                                  onBlur={handleCellBlur}
+                                  placeholder="—"
+                                  className="w-full rounded bg-transparent px-1.5 py-1 text-[13px] leading-[1.55] text-[var(--th-ink-primary)] focus:bg-[var(--th-bg-surface)] focus:outline-none focus:ring-1 focus:ring-[var(--th-accent)] resize-y"
+                                />
+                              </td>
+                            ))}
+                            <td className="px-1 py-1.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRow(rIdx)}
+                                title="删除此行"
+                                aria-label={`删除第 ${rIdx + 1} 行`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[13px] text-[var(--th-ink-muted)] transition-colors hover:bg-[var(--th-danger-soft)] hover:text-[var(--th-danger)] cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
         </>
