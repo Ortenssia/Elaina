@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–16 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–17 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -478,3 +478,24 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.38 MB, SHA-256 `54941BC5DDA1146C4BEED20DA57CAB683A7BA77A1385AF5F0253D4ECDC2B7412`, stopped locked PID 36144, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Problems encountered**: One pre-existing transient Playwright `L3107` Stop-button timing flake on run 1 passed cleanly on idle-CPU retry (zero Track 16 changes to turn cancel path).
 - **Commit**: `fix(theater): fix cross-origin overlay rAF deadlock and promote multi-role inline widgets`
+
+---
+
+### Track 17 Planning Record: Four-Mind Analyzer Prose Clamping, Field-Limit Alignment & Drawer Error/Toast Polish
+
+- **Problem**: `parse_living_mind_analyzer_json` forwarded unclamped LLM prose fields into `validate_and_apply_analyzer_delta`, where descriptive fields such as `claim basis` were rejected at `160` chars (`MAX_MIND_SHORT_TEXT_CHARS`), discarding valid analysis runs and exposing raw English validator messages in the Consciousness drawer; meanwhile, the floating stage notice toast overlapped the top of the right-hand Consciousness drawer header.
+- **Scope & Affected Surfaces**:
+  1. `elaina-rs/crates/core/src/domain/stage/living_mind.rs`: Raise descriptive prose limits (`claim basis`, `claim conditions`, `belief source`, `noOp reason`) from `MAX_MIND_SHORT_TEXT_CHARS` (`160`) to `MAX_MIND_TEXT_CHARS` (`360`, keeping ID fields at `160`); add graceful char/punctuation-boundary clamping (`...`) for LLM prose fields and list/op count caps inside `parse_living_mind_analyzer_json` while keeping `validate_and_apply_analyzer_delta`'s strict invariants intact for direct API/security callers; add unit tests for overlong LLM clamping and strict validator preservation.
+  2. `elaina-rs/Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,TheaterWindow.tsx}`: Map common raw English mind-journal validation errors to concise plain-Chinese explanations and adjust floating notice toast placement so it does not cover the Consciousness drawer header.
+- **Path/OS compatibility check**: Pure Rust domain parsing and React/TypeScript UI styling; zero OS-specific APIs or hard-coded paths; identical on desktop and Android.
+- **Verification & Startup sync**: `cargo test -p elaina-core --lib domain::stage::living_mind`, `npm --prefix elaina-rs/Web run build`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+- **Rollback/follow-up risks**: Preserve 100% of direct-validator security tests in `living_mind.rs` and avoid breaking existing toast z-index/layout contracts in `TheaterWindow.tsx`.
+
+### Track 17 Result Record
+
+- **Changed**: Raised descriptive prose limits (`claim basis`, `claim conditions`, `belief source`, `noOp reason`) to `360` chars and added graceful punctuation/char-boundary clamping plus list/op count caps inside `parse_living_mind_analyzer_json` while keeping `validate_and_apply_analyzer_delta` strict (`crates/core/src/domain/stage/living_mind.rs`, with new regression test); mapped raw English mind-journal validation errors to concise player-facing Chinese explanations (`Web/src/UI/Theater/TheaterPersonaAnalyzerPanel.tsx`); adjusted stage notice toast placement so it never overlaps the right-hand Consciousness drawer header (`Web/src/UI/Theater/TheaterWindow.tsx`).
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 6.52s), Rust `domain::stage::living_mind` (`8/8`) + `runtime::theater::persona_analyzer` (`20/20`), and Debug-only `cargo build -p elaina-tauri` (`23.94s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Rust unit tests (overlong LLM clamping + strict direct-validator preservation), full Web build/gates, and Windows Debug compilation passed; live desktop confirmation of Consciousness drawer errors and toast clearance remains pending user playtest.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `3DD8901D1A880CE9C9F6A3AC39678163BB095885B7B3D8ADFB3470C7AD0554F9`, stopped locked PID 33788, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None.
+- **Commit**: `fix(theater): clamp living-mind analyzer prose, localize drawer errors, and avoid drawer toast overlap`

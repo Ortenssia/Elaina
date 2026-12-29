@@ -1785,11 +1785,11 @@ pub fn validate_and_apply_analyzer_delta(
                 }
                 check_text_len("claimId", claim_id, MAX_MIND_SHORT_TEXT_CHARS)?;
                 check_text_len("claim text", text, MAX_MIND_TEXT_CHARS)?;
-                check_text_len("claim basis", basis, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("claim basis", basis, MAX_MIND_TEXT_CHARS)?;
                 if let Some(cond) = conditions {
-                    check_text_len("claim conditions", cond, MAX_MIND_SHORT_TEXT_CHARS)?;
+                    check_text_len("claim conditions", cond, MAX_MIND_TEXT_CHARS)?;
                 }
-                check_list_caps("resistanceFactors", resistance_factors, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_list_caps("resistanceFactors", resistance_factors, MAX_MIND_TEXT_CHARS)?;
                 validate_evidence_refs(evidence_ids)?;
             }
             TheaterMindDeltaOp::RecordTension {
@@ -1806,7 +1806,7 @@ pub fn validate_and_apply_analyzer_delta(
                 check_text_len("claimId", claim_id, MAX_MIND_SHORT_TEXT_CHARS)?;
                 check_text_len("counterexample", counterexample, MAX_MIND_TEXT_CHARS)?;
                 if let Some(rf) = resistance_factor {
-                    check_text_len("resistanceFactor", rf, MAX_MIND_SHORT_TEXT_CHARS)?;
+                    check_text_len("resistanceFactor", rf, MAX_MIND_TEXT_CHARS)?;
                 }
                 validate_evidence_refs(evidence_ids)?;
             }
@@ -1852,7 +1852,7 @@ pub fn validate_and_apply_analyzer_delta(
                 if let Some(q) = open_question {
                     check_text_len("openQuestion", q, MAX_MIND_TEXT_CHARS)?;
                 }
-                check_text_len("belief source", source, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("belief source", source, MAX_MIND_TEXT_CHARS)?;
                 validate_evidence_refs(evidence_ids)?;
             }
             TheaterMindDeltaOp::SuggestAction {
@@ -1891,7 +1891,7 @@ pub fn validate_and_apply_analyzer_delta(
                     check_text_len("storyDeadline", sd, MAX_MIND_SHORT_TEXT_CHARS)?;
                 }
                 check_list_caps("targetIds", target_ids, MAX_MIND_SHORT_TEXT_CHARS)?;
-                check_list_caps("preconditions", preconditions, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_list_caps("preconditions", preconditions, MAX_MIND_TEXT_CHARS)?;
                 check_list_caps("disclosedTo", disclosed_to, MAX_MIND_SHORT_TEXT_CHARS)?;
                 validate_evidence_refs(evidence_ids)?;
             }
@@ -1945,7 +1945,7 @@ pub fn validate_and_apply_analyzer_delta(
             }
             TheaterMindDeltaOp::NoOp { reason } => {
                 if let Some(r) = reason {
-                    check_text_len("noOp reason", r, MAX_MIND_SHORT_TEXT_CHARS)?;
+                    check_text_len("noOp reason", r, MAX_MIND_TEXT_CHARS)?;
                 }
             }
         }
@@ -2422,6 +2422,191 @@ struct RawAnalyzerActorDelta {
     ops: Vec<TheaterMindDeltaOp>,
 }
 
+fn clamp_mind_prose(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if max_chars == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= max_chars {
+        return trimmed.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let keep = max_chars - 1;
+    let window_floor = keep.saturating_sub(keep / 4).max(1);
+    let mut cut = keep;
+    for idx in (window_floor..keep).rev() {
+        if matches!(
+            chars[idx],
+            '。' | '！' | '？' | '；' | '，' | '、' | '.' | '!' | '?' | ';' | ',' | ' '
+        ) {
+            cut = idx;
+            break;
+        }
+    }
+    while cut > 1
+        && matches!(
+            chars[cut - 1],
+            ' ' | '\t' | '\n' | '\r' | '，' | '、' | '；' | ',' | ';' | ':' | '：'
+        )
+    {
+        cut -= 1;
+    }
+    let mut out: String = chars[..cut].iter().collect();
+    out.push('…');
+    out
+}
+
+fn clamp_mind_prose_list(list: &mut Vec<String>, max_item_chars: usize) {
+    if list.len() > MAX_MIND_LIST_ITEMS {
+        list.truncate(MAX_MIND_LIST_ITEMS);
+    }
+    for item in list.iter_mut() {
+        *item = clamp_mind_prose(item, max_item_chars);
+    }
+}
+
+fn clamp_analyzer_ops_in_place(ops: &mut Vec<TheaterMindDeltaOp>) {
+    if ops.len() > MAX_MIND_OPS_PER_DELTA {
+        ops.truncate(MAX_MIND_OPS_PER_DELTA);
+    }
+    for op in ops.iter_mut() {
+        match op {
+            TheaterMindDeltaOp::RecordObservation {
+                conditions,
+                text,
+                basis,
+                evidence_ids,
+                resistance_factors,
+                ..
+            } => {
+                *text = clamp_mind_prose(text, MAX_MIND_TEXT_CHARS);
+                *basis = clamp_mind_prose(basis, MAX_MIND_TEXT_CHARS);
+                if let Some(cond) = conditions.as_mut() {
+                    *cond = clamp_mind_prose(cond, MAX_MIND_TEXT_CHARS);
+                }
+                clamp_mind_prose_list(resistance_factors, MAX_MIND_TEXT_CHARS);
+                if evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::RecordTension {
+                counterexample,
+                evidence_ids,
+                resistance_factor,
+                ..
+            } => {
+                *counterexample = clamp_mind_prose(counterexample, MAX_MIND_TEXT_CHARS);
+                if let Some(rf) = resistance_factor.as_mut() {
+                    *rf = clamp_mind_prose(rf, MAX_MIND_TEXT_CHARS);
+                }
+                if evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::ProposeInterpretation {
+                hypothesis,
+                alternatives,
+                support_evidence_ids,
+                counter_evidence_ids,
+                ..
+            } => {
+                *hypothesis = clamp_mind_prose(hypothesis, MAX_MIND_TEXT_CHARS);
+                clamp_mind_prose_list(alternatives, MAX_MIND_TEXT_CHARS);
+                if support_evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    support_evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+                if counter_evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    counter_evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::RecordBelief {
+                believed_detail,
+                open_question,
+                source,
+                evidence_ids,
+                ..
+            } => {
+                *believed_detail = clamp_mind_prose(believed_detail, MAX_MIND_TEXT_CHARS);
+                if let Some(q) = open_question.as_mut() {
+                    *q = clamp_mind_prose(q, MAX_MIND_TEXT_CHARS);
+                }
+                *source = clamp_mind_prose(source, MAX_MIND_TEXT_CHARS);
+                if evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::SuggestAction {
+                intent,
+                preconditions,
+                authority,
+                time_window,
+                story_deadline,
+                evidence_ids,
+                disclosed_to,
+                target_ids,
+                ..
+            } => {
+                *intent = clamp_mind_prose(intent, MAX_MIND_TEXT_CHARS);
+                *authority = clamp_mind_prose(authority, MAX_MIND_SHORT_TEXT_CHARS);
+                if let Some(tw) = time_window.as_mut() {
+                    *tw = clamp_mind_prose(tw, MAX_MIND_SHORT_TEXT_CHARS);
+                }
+                if let Some(sd) = story_deadline.as_mut() {
+                    *sd = clamp_mind_prose(sd, MAX_MIND_SHORT_TEXT_CHARS);
+                }
+                clamp_mind_prose_list(preconditions, MAX_MIND_TEXT_CHARS);
+                if target_ids.len() > MAX_MIND_LIST_ITEMS {
+                    target_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+                if disclosed_to.len() > MAX_MIND_LIST_ITEMS {
+                    disclosed_to.truncate(MAX_MIND_LIST_ITEMS);
+                }
+                if evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::ProposeEvent {
+                origin_node_ids,
+                before_claims,
+                after_claims,
+                retained_claims,
+                reinterprets_evidence_ids,
+                failing_assumption,
+                distinguishing_choice,
+                ..
+            } => {
+                *failing_assumption = clamp_mind_prose(failing_assumption, MAX_MIND_TEXT_CHARS);
+                *distinguishing_choice =
+                    clamp_mind_prose(distinguishing_choice, MAX_MIND_TEXT_CHARS);
+                clamp_mind_prose_list(before_claims, MAX_MIND_TEXT_CHARS);
+                clamp_mind_prose_list(after_claims, MAX_MIND_TEXT_CHARS);
+                clamp_mind_prose_list(retained_claims, MAX_MIND_TEXT_CHARS);
+                if origin_node_ids.len() > MAX_MIND_LIST_ITEMS {
+                    origin_node_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+                if reinterprets_evidence_ids.len() > MAX_MIND_LIST_ITEMS {
+                    reinterprets_evidence_ids.truncate(MAX_MIND_LIST_ITEMS);
+                }
+            }
+            TheaterMindDeltaOp::NoOp { reason } => {
+                if let Some(r) = reason.as_mut() {
+                    *r = clamp_mind_prose(r, MAX_MIND_TEXT_CHARS);
+                }
+            }
+            TheaterMindDeltaOp::ManualEditClaim { .. }
+            | TheaterMindDeltaOp::DirectorConfirmEvent { .. }
+            | TheaterMindDeltaOp::DirectorRejectEvent { .. }
+            | TheaterMindDeltaOp::DirectorWithdrawEvent { .. }
+            | TheaterMindDeltaOp::DirectorSetClaimLock { .. }
+            | TheaterMindDeltaOp::SettleAgenda { .. }
+            | TheaterMindDeltaOp::InvalidateEvidence { .. } => {}
+        }
+    }
+}
+
 /// Strictly parse `living_mind_four` analyzer JSON into per-actor `TheaterMindDelta`s.
 ///
 /// On parse or schema failure, returns `Err` and NEVER falls back to overwriting cards
@@ -2457,11 +2642,12 @@ pub fn parse_living_mind_analyzer_json(
     let total_actors = parsed.actors.len();
     let created_at = now_unix_secs();
     let mut deltas = Vec::with_capacity(total_actors);
-    for (idx, item) in parsed.actors.into_iter().enumerate() {
+    for (idx, mut item) in parsed.actors.into_iter().enumerate() {
         let actor_id = item.actor_id.trim().to_string();
         if actor_id.is_empty() {
             return Err(format!("actors[{idx}] has empty actorId"));
         }
+        clamp_analyzer_ops_in_place(&mut item.ops);
         let per_actor_req_id = if total_actors <= 1 {
             request_id.to_string()
         } else {
@@ -3814,5 +4000,220 @@ mod tests {
             },
         );
         assert!(player_res.is_err());
+    }
+
+    #[test]
+    fn analyzer_json_clamps_overlong_llm_prose_and_caps_lists_while_validator_stays_strict() {
+        let mut journal = sample_journal_with_actor("actor_haitang", "顾海棠");
+        let path = vec!["n1".to_string()];
+
+        // 188-char Chinese claim basis (the exact failure case from live testing) must stay untouched (<= 360).
+        let basis_188: String = "她在客厅面对质询时先以平静的语调否认私自藏匿钥匙，随后在视线移向浴室门缝时指尖微不可察地收紧，显露出既想维持体面又担忧秘密曝光的矛盾心理；"
+            .repeat(3)
+            .chars()
+            .take(188)
+            .collect();
+        assert_eq!(basis_188.chars().count(), 188);
+
+        // 500-char Chinese prose (exceeds 360) must be gracefully clamped with `…` to <= 360.
+        let prose_500: String = "在经历深夜对峙后，她表面顺从地答应配合后续安排，内心却仍在反复权衡是否要提前转移重要证物。"
+            .repeat(12)
+            .chars()
+            .take(500)
+            .collect();
+        assert_eq!(prose_500.chars().count(), 500);
+
+        // 200-char short field (`authority` / `timeWindow`, validator cap 160) must clamp to <= 160.
+        let short_200: String = "仅在客厅无人且房门反锁的短暂空档内，她才拥有独自整理随身物件并确认暗格状态的权限，期间仍需留意走廊脚步声。"
+            .repeat(5)
+            .chars()
+            .take(200)
+            .collect();
+        assert_eq!(short_200.chars().count(), 200);
+
+        // Build > 16 ops and > 12 list items to verify both op-count and list-item caps.
+        let mut raw_ops: Vec<Value> = vec![
+            serde_json::json!({
+                "op": "recordObservation",
+                "claimId": "claim_1",
+                "axis": "field",
+                "conditions": prose_500,
+                "text": prose_500,
+                "basis": basis_188,
+                "evidenceIds": vec!["ev_1"; 15],
+                "stability": "tentative",
+                "resistanceFactors": vec![prose_500.clone(); 15],
+            }),
+            serde_json::json!({
+                "op": "suggestAction",
+                "agendaId": "ag_1",
+                "intent": prose_500,
+                "preconditions": vec![prose_500.clone(); 14],
+                "authority": short_200,
+                "timeWindow": short_200,
+                "storyDeadline": short_200,
+                "status": "intent",
+                "evidenceIds": ["ev_1"],
+                "disclosedTo": vec!["actor_haitang"; 15],
+                "targetIds": vec!["actor_haitang"; 15],
+            }),
+        ];
+        for i in 0..18 {
+            raw_ops.push(serde_json::json!({
+                "op": "noOp",
+                "reason": format!("第{i}条补充说明：{}", prose_500),
+            }));
+        }
+        assert!(raw_ops.len() > MAX_MIND_OPS_PER_DELTA);
+
+        let raw_payload = serde_json::json!({
+            "schemaVersion": THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            "actors": [{
+                "actorId": "actor_haitang",
+                "baseRevision": 0,
+                "ops": raw_ops,
+            }]
+        })
+        .to_string();
+
+        let deltas = parse_living_mind_analyzer_json(&raw_payload, "n1", "req_clamp", None)
+            .expect("overlong LLM prose JSON must parse cleanly after clamping");
+        assert_eq!(deltas.len(), 1);
+        let delta = &deltas[0];
+        assert_eq!(delta.ops.len(), MAX_MIND_OPS_PER_DELTA);
+
+        match &delta.ops[0] {
+            TheaterMindDeltaOp::RecordObservation {
+                text,
+                basis,
+                conditions,
+                evidence_ids,
+                resistance_factors,
+                ..
+            } => {
+                assert_eq!(basis, &basis_188, "188-char claim basis must remain untouched");
+                assert!(text.ends_with('…') && text.chars().count() <= MAX_MIND_TEXT_CHARS);
+                let cond = conditions.as_deref().unwrap_or("");
+                assert!(cond.ends_with('…') && cond.chars().count() <= MAX_MIND_TEXT_CHARS);
+                assert_eq!(evidence_ids.len(), MAX_MIND_LIST_ITEMS);
+                assert_eq!(resistance_factors.len(), MAX_MIND_LIST_ITEMS);
+                assert!(resistance_factors
+                    .iter()
+                    .all(|rf| rf.ends_with('…') && rf.chars().count() <= MAX_MIND_TEXT_CHARS));
+            }
+            other => panic!("expected RecordObservation, got {other:?}"),
+        }
+
+        match &delta.ops[1] {
+            TheaterMindDeltaOp::SuggestAction {
+                intent,
+                authority,
+                time_window,
+                story_deadline,
+                preconditions,
+                disclosed_to,
+                target_ids,
+                ..
+            } => {
+                assert!(intent.ends_with('…') && intent.chars().count() <= MAX_MIND_TEXT_CHARS);
+                assert!(
+                    authority.ends_with('…')
+                        && authority.chars().count() <= MAX_MIND_SHORT_TEXT_CHARS
+                );
+                assert!(time_window
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with('…') && s.chars().count() <= MAX_MIND_SHORT_TEXT_CHARS));
+                assert!(story_deadline
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with('…') && s.chars().count() <= MAX_MIND_SHORT_TEXT_CHARS));
+                assert_eq!(preconditions.len(), MAX_MIND_LIST_ITEMS);
+                assert_eq!(disclosed_to.len(), MAX_MIND_LIST_ITEMS);
+                assert_eq!(target_ids.len(), MAX_MIND_LIST_ITEMS);
+            }
+            other => panic!("expected SuggestAction, got {other:?}"),
+        }
+
+        // Clamped delta commits cleanly through strict validator.
+        let applied = validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n1",
+            None,
+            &[],
+            deltas.into_iter().next().unwrap(),
+        )
+        .expect("clamped LLM analyzer delta must pass strict validation and commit");
+        assert!(applied);
+
+        // Direct validator MUST STILL strictly reject unclamped >360-char prose and >160-char IDs.
+        let runaway_prose_err = validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n1",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d_runaway_prose".into(),
+                node_id: "n1".into(),
+                actor_id: "actor_haitang".into(),
+                base_revision: 1,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "claim_2".into(),
+                    axis: TheaterMindAxis::Field,
+                    target_id: None,
+                    conditions: None,
+                    text: "合法摘要".into(),
+                    basis: "超".repeat(MAX_MIND_TEXT_CHARS + 10),
+                    evidence_ids: vec!["ev_1".into()],
+                    stability: TheaterMindStabilityKind::Tentative,
+                    resistance_factors: vec![],
+                }],
+                request_id: "req_runaway_prose".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 2,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            runaway_prose_err.contains("claim basis exceeds maximum length"),
+            "direct validator must reject >360-char claim basis, got: {runaway_prose_err}"
+        );
+
+        let overlong_id_err = validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n1",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d_overlong_id".into(),
+                node_id: "n1".into(),
+                actor_id: "actor_haitang".into(),
+                base_revision: 1,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "c".repeat(MAX_MIND_SHORT_TEXT_CHARS + 5),
+                    axis: TheaterMindAxis::Field,
+                    target_id: None,
+                    conditions: None,
+                    text: "合法摘要".into(),
+                    basis: "合法依据".into(),
+                    evidence_ids: vec!["ev_1".into()],
+                    stability: TheaterMindStabilityKind::Tentative,
+                    resistance_factors: vec![],
+                }],
+                request_id: "req_overlong_id".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 3,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            overlong_id_err.contains("claimId exceeds maximum length"),
+            "direct validator must reject >160-char structural ID, got: {overlong_id_err}"
+        );
     }
 }

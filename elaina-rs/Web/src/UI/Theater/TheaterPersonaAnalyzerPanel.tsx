@@ -174,6 +174,54 @@ function formatShortTime(ts?: number | null): string | null {
   }
 }
 
+export function formatPersonaAnalyzerError(raw: string): {
+  message: string;
+  rawDetail?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { message: "" };
+
+  let actorPrefix = "";
+  let body = trimmed;
+  const actorMatch = trimmed.match(/^(actor_[^\s:：]+)\s*[:：]\s*([\s\S]+)$/);
+  if (actorMatch) {
+    const rawActorId = actorMatch[1].replace(/^actor_/, "").trim();
+    actorPrefix = rawActorId ? `角色「${rawActorId}」：` : "";
+    body = actorMatch[2].trim();
+  }
+
+  let friendly: string | null = null;
+  if (/exceeds maximum length/i.test(body)) {
+    friendly = "模型单条描述超出长度上限，已自动拦截（重试即可恢复）";
+  } else if (/exceeds maximum item count|exceeds cap/i.test(body)) {
+    friendly = "模型单次返回的条目数超出上限，已自动拦截";
+  } else if (/stale or mismatched source_fingerprint/i.test(body)) {
+    friendly = "推演期间剧情已发生变化，本次旧结果已跳过，请重新推演";
+  } else if (/stale base_revision/i.test(body)) {
+    friendly = "心智档案版本已更新，本次旧推演结果已跳过";
+  } else if (/unknown or invalidated evidence_id/i.test(body)) {
+    friendly = "推演引用了已失效或不存在的剧情依据，本次结果未写入";
+  } else if (/empty analyzer response/i.test(body)) {
+    friendly = "模型本次返回了空内容，未更新档案";
+  } else if (
+    /missing required|JSON root must be an object|does not contain a JSON object/i.test(body)
+  ) {
+    friendly = "模型返回格式不符合结构化要求，本次未写入档案";
+  } else if (/player profiling is forbidden/i.test(body)) {
+    friendly = "推演尝试写入玩家侧写，已按规则拦截";
+  } else if (/unresolved sync conflict/i.test(body)) {
+    friendly = "分支同步存在未解决冲突，请先完成同步后再推演";
+  } else if (/unauthorized privileged op|analyzer cannot invalidate evidence/i.test(body)) {
+    friendly = "模型尝试执行受限操作，已自动拦截";
+  }
+
+  if (!friendly) {
+    return { message: trimmed };
+  }
+  const message = `${actorPrefix}${friendly}`;
+  return message !== trimmed ? { message, rawDetail: trimmed } : { message };
+}
+
 export interface TheaterPersonaAnalyzerPanelProps {
   activeSession: TheaterSession;
   availableModelGroups: Array<{ provider: string; models: string[] }>;
@@ -1043,11 +1091,30 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         </div>
 
         {/* Failure fallback notice — preserves last good state instead of blanking */}
-        {latestErrorMsg && (
-          <div className="rounded-lg border border-[var(--th-danger)] bg-[var(--th-danger-soft)] px-3.5 py-2.5 text-[12.5px] leading-[1.6] text-[var(--th-danger)]">
-            最近推演异常（已保留上次可用状态，未清空既有档案）：{latestErrorMsg}
-          </div>
-        )}
+        {latestErrorMsg &&
+          (() => {
+            const formattedError = formatPersonaAnalyzerError(latestErrorMsg);
+            return (
+              <div
+                title={formattedError.rawDetail}
+                className="rounded-lg border border-[var(--th-danger)] bg-[var(--th-danger-soft)] px-3.5 py-2.5 text-[12.5px] leading-[1.6] text-[var(--th-danger)] space-y-1.5"
+              >
+                <div>
+                  最近推演异常（已保留上次可用状态，未清空既有档案）：{formattedError.message}
+                </div>
+                {formattedError.rawDetail && (
+                  <details className="text-[12px] text-[var(--th-ink-secondary)]">
+                    <summary className="cursor-pointer select-none font-medium text-[var(--th-danger)]">
+                      查看原始详情
+                    </summary>
+                    <div className="mt-1 rounded border border-[var(--th-border)] bg-[var(--th-bg-elevated)] px-2.5 py-1.5 font-mono text-[11.5px] leading-[1.5] text-[var(--th-ink-secondary)] break-all select-text">
+                      {formattedError.rawDetail}
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })()}
       </div>
 
       {/* Collapsible Advanced & RUBY Template Controls */}

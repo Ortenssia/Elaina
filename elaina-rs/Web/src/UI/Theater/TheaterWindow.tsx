@@ -6126,18 +6126,26 @@ export default function TheaterWindow() {
         </div>
       )}
 
-      {/* Theme-Adaptive Toast Notice (top-center below TheaterTopBar, multi-line & dismissible) */}
+      {/* Theme-Adaptive Toast Notice (top-center below TheaterTopBar, shifts left when a right drawer is open) */}
       {notice &&
         (() => {
           const isErrorNotice = /失败|错误|异常|无法|超时|未完成|不可达|error|failed/i.test(
             notice,
           );
+          const anchorToastLeftForRightDrawer =
+            (consciousnessOpen || notesOpen || presetTuningOpen) &&
+            !isMobileRuntime &&
+            !isCompactViewport;
           return (
             <div
               role={isErrorNotice ? "alert" : "status"}
               aria-live={isErrorNotice ? "assertive" : "polite"}
               data-testid="theater-stage-toast"
-              className={`pointer-events-auto absolute top-[56px] left-1/2 -translate-x-1/2 z-[var(--th-z-toast,105)] flex items-start gap-2.5 max-w-[min(560px,calc(100vw-32px))] rounded-[12px] border px-3.5 py-2 text-xs font-medium leading-[1.45] shadow-[0_10px_26px_rgba(32,22,12,0.22)] backdrop-blur-md ${
+              className={`pointer-events-auto absolute top-[56px] z-[var(--th-z-toast,105)] flex items-start gap-2.5 rounded-[12px] border px-3.5 py-2 text-xs font-medium leading-[1.45] shadow-[0_10px_26px_rgba(32,22,12,0.22)] backdrop-blur-md ${
+                anchorToastLeftForRightDrawer
+                  ? "left-4 max-w-[min(420px,calc(100vw-32px))]"
+                  : "left-1/2 -translate-x-1/2 max-w-[min(560px,calc(100vw-32px))]"
+              } ${
                 isErrorNotice
                   ? isDarkResolvedSurface
                     ? "bg-[#2A1B1E]/96 border-[#E07A86]/55 text-[#FDE8EA]"
