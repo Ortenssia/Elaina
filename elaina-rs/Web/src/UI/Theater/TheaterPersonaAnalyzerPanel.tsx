@@ -641,7 +641,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
   return (
     <div
       data-testid="persona-analyzer-panel"
-      className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 font-sans text-[12.5px]"
+      className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 font-sans text-[13px]"
     >
       {/* Phase 5.1A: Unified Play Mode & Modern Long-Context Token Budget Card */}
       <div
@@ -650,16 +650,16 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-[12.5px] text-[#2F231D]">
+            <span className="font-semibold text-[14px] text-[#2F231D]">
               游玩模式 · 统一入口
             </span>
             {rubyActive && config && (
-              <span className="rounded-full border border-[#9E3B49]/35 bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
+              <span className="whitespace-nowrap rounded-full border border-[#9E3B49]/35 bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
                 已自动保护本卡 RUBY 任务（{config.tasks.length} 项）
               </span>
             )}
           </div>
-          <span className="text-[12px] text-[#7D6A50]">
+          <span className="text-[13px] leading-[1.5] text-[#7D6A50]">
             同卡新开存档自动继承 · 既有存档保持原配置
           </span>
         </div>
@@ -709,7 +709,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="font-semibold text-[12.5px] whitespace-nowrap">{item.label}</span>
+                  <span className="font-semibold text-[13.5px] whitespace-nowrap">{item.label}</span>
                   {item.badge && (
                     <span
                       className={`rounded-full px-1.5 py-0.5 text-[12px] leading-none whitespace-nowrap ${
@@ -723,7 +723,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   )}
                 </div>
                 <div
-                  className={`mt-1 text-[12px] leading-snug ${
+                  className={`mt-1 text-[13px] leading-[1.5] ${
                     selected ? "text-[#FBF7EE]/85" : "text-[#6E5C48]"
                   }`}
                 >
@@ -737,12 +737,12 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         {/* P0-2: Real-time effective runtime state readout */}
         <div
           data-testid="play-mode-runtime-status"
-          className="rounded-lg border border-[#E4D3B3] bg-[#FFFDF8] px-2.5 py-2 space-y-1 text-[12px]"
+          className="rounded-lg border border-[#E4D3B3] bg-[#FFFDF8] px-2.5 py-2 space-y-1 text-[13px] leading-[1.5]"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-[#4A3826]">当前实际运行态</span>
             {activePlayMode === "original" && hasProtectedNativeRuby && (
-              <span className="text-[12px] text-[#7A2A34]">
+              <span className="text-[13px] text-[#7A2A34]">
                 原卡模式 · 保留原卡 RUBY（仍可能产生分析调用）
               </span>
             )}
@@ -781,10 +781,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D3B3] pt-2">
           <div className="space-y-0.5">
-            <span className="text-[12.5px] font-medium text-[#5D4A35]">
+            <span className="text-[13.5px] font-medium text-[#5D4A35]">
               Token 预算档位（长上下文统一计量）
             </span>
-            <div className="text-[12px] text-[#7D6A50]">
+            <div className="text-[13px] leading-[1.5] text-[#7D6A50]">
               {activeBudgetTier === "light"
                 ? "正文 64K · 输出预留 8K · 世界提炼 32K · 意识分析 16K"
                 : activeBudgetTier === "deep"
@@ -795,7 +795,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           <div
             role="group"
             aria-label="Token 预算档位"
-            className="inline-flex rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5"
+            className="inline-flex gap-1 rounded-md border border-[var(--th-border)] bg-[var(--th-bg-subtle)] p-1"
           >
             {(
               [
@@ -813,10 +813,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   aria-pressed={selected}
                   data-testid={`budget-tier-${tier.key}`}
                   onClick={() => void handleApplyPlayModeOrBudget({ budgetTier: tier.key })}
-                  className={`whitespace-nowrap rounded px-2 py-1 text-[12px] leading-tight transition-colors cursor-pointer disabled:opacity-55 ${
+                  className={`whitespace-nowrap rounded border px-2 py-1 text-[13px] leading-tight transition-colors cursor-pointer disabled:opacity-55 ${
                     selected
-                      ? "bg-[#38487E] text-[#FBF7EE] font-semibold"
-                      : "text-[#5D4A35] hover:bg-[#F5ECD9]"
+                      ? "border-[var(--th-accent)] bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-semibold"
+                      : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-primary)] hover:bg-[var(--th-bg-hover)]"
                   }`}
                 >
                   {tier.label}
@@ -843,7 +843,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 });
               }}
             />
-            <span className="font-semibold text-[13.5px] text-[#2F231D]">
+            <span className="font-semibold text-[14px] text-[#2F231D]">
               启用意识引擎
             </span>
           </label>
@@ -873,7 +873,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 disabled={effectiveCancelling}
                 onClick={() => void handleCancelClick()}
                 title="立即中止当前进行中的动态人设分析与剩余任务"
-                className="inline-flex items-center gap-1 rounded-md border border-[#9E3B49] bg-[#9E3B49] px-2.5 py-1.5 text-[12px] font-medium text-[#FFF9F2] shadow-xs transition-colors hover:bg-[#822B38] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#9E3B49] bg-[#9E3B49] px-2.5 py-1.5 text-[13px] font-medium text-[#FFF9F2] shadow-xs transition-colors hover:bg-[#822B38] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
               >
                 <span>{effectiveCancelling ? "正在中止…" : "中止分析"}</span>
               </button>
@@ -901,7 +901,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             data-testid="consciousness-mode-switcher"
             role="group"
             aria-label="意识推演模式"
-            className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#D4C09B] bg-[#F5ECD9] p-1"
+            className="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--th-border)] bg-[var(--th-bg-subtle)] p-1.5"
           >
             {CONSCIOUSNESS_MODES.map((mode) => {
               const selected = activeMode === mode.key;
@@ -913,10 +913,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   aria-pressed={selected}
                   data-testid={`consciousness-mode-${mode.key}`}
                   onClick={() => handleSelectMode(mode.key)}
-                  className={`flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12.5px] leading-tight transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                  className={`flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[13.5px] leading-tight transition-colors cursor-pointer disabled:cursor-not-allowed ${
                     selected
-                      ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE] font-semibold"
-                      : "border-transparent bg-transparent text-[#5D4A35] hover:bg-[#FFFDF8] hover:text-[#2F231D]"
+                      ? "border-[var(--th-accent)] bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-semibold"
+                      : "border-[var(--th-border-strong)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-primary)] hover:bg-[var(--th-bg-hover)] font-medium"
                   }`}
                 >
                   <span className="whitespace-nowrap">{mode.label}</span>
@@ -924,7 +924,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     <span
                       className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[12px] leading-none ${
                         selected
-                          ? "border border-[#FBF7EE]/40 text-[#FBF7EE]"
+                          ? "border border-[var(--th-accent-ink)] text-[var(--th-accent-ink)] opacity-90"
                           : mode.badgeTone === "trial"
                             ? "bg-[#F8E7E2] text-[#7A2A34]"
                             : "bg-[#EEF1F8] text-[#38487E]"
@@ -943,7 +943,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             })}
           </div>
 
-          <p className="text-[12.5px] leading-relaxed text-[#5D4A35]">
+          <p className="text-[13px] leading-[1.5] text-[#5D4A35]">
             {activeModeMeta.summary}
           </p>
         </div>
@@ -951,10 +951,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         {/* Compact Cadence & Sidecar Model Strip */}
         <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-[#D8C29B] bg-[#FBF6EA] p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,180px)] sm:items-end">
           <div className="space-y-1.5 min-w-0">
-            <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[#5D4A35]">
+            <div className="flex items-center justify-between gap-2 text-[13px] font-medium text-[#5D4A35]">
               <span>更新节奏</span>
               {activeCadence === null && config && (
-                <span className="font-mono text-[12px] text-[#7D6A50]">
+                <span className="font-mono text-[13px] text-[#7D6A50]">
                   每 {config.cycleLength} 轮
                 </span>
               )}
@@ -962,7 +962,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             <div
               role="group"
               aria-label="更新节奏"
-              className="grid grid-cols-4 gap-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5"
+              className="grid grid-cols-4 gap-1 rounded-md border border-[var(--th-border)] bg-[var(--th-bg-subtle)] p-1"
             >
               {CADENCE_OPTIONS.map((opt) => {
                 const isSelected = activeCadence === opt.key;
@@ -973,10 +973,10 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     disabled={!config || saving}
                     aria-pressed={isSelected}
                     onClick={() => handleSelectCadence(opt)}
-                    className={`whitespace-nowrap rounded px-1.5 py-1 text-[12px] leading-tight transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    className={`whitespace-nowrap rounded border px-1.5 py-1 text-[13px] leading-tight transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       isSelected
-                        ? "bg-[#38487E] text-[#FBF7EE] font-semibold"
-                        : "text-[#5D4A35] hover:bg-[#F5ECD9] hover:text-[#2F231D]"
+                        ? "border-[var(--th-accent)] bg-[var(--th-accent)] text-[var(--th-accent-ink)] font-semibold"
+                        : "border-[var(--th-border)] bg-[var(--th-bg-elevated)] text-[var(--th-ink-primary)] hover:bg-[var(--th-bg-hover)]"
                     }`}
                   >
                     {opt.label}
@@ -987,7 +987,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           </div>
 
           <div className="space-y-1.5 min-w-0">
-            <span className="block text-[12px] font-medium text-[#5D4A35]">旁路模型</span>
+            <span className="block text-[13px] font-medium text-[#5D4A35]">旁路模型</span>
             <Select
               tone="auto"
               size="sm"
@@ -1018,18 +1018,18 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         </div>
 
         {/* Concise Status Summary & Spoiler-Gated Director Mode Toggle */}
-        <div className="rounded-lg border border-[#D8C29B] bg-[#F5ECD9] px-3 py-2 text-[12px] text-[#5D4A35] space-y-1.5">
+        <div className="rounded-lg border border-[#D8C29B] bg-[#F5ECD9] px-3 py-2 text-[13px] leading-[1.5] text-[#5D4A35] space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium">
               <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[#7A2A34]" />
               <span>@D2 打包注入 · 关闭即零缓存损耗 · 随分支回溯</span>
             </span>
-            <span className="shrink-0 font-medium text-[#7D6A50]">
+            <span className="shrink-0 whitespace-nowrap text-[12px] font-medium text-[#7D6A50]">
               {enabled ? "已开启" : "未开启"}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[#DECBA8] pt-1.5 text-[12px] text-[#6E5C48]">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[#DECBA8] pt-1.5 text-[13px] leading-[1.5] text-[#6E5C48]">
             <span>{backgroundCallStatus}</span>
             <span>{cardPrefStatus}</span>
             <span className="inline-flex items-center gap-1 font-mono">
@@ -1039,7 +1039,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DECBA8] pt-2">
-            <span className="text-[12px] text-[#6E5C48]">
+            <span className="text-[13px] leading-[1.5] text-[#6E5C48]">
               {directorMode
                 ? "当前处于导演视角（含离场线索、隐性推测与待审阅演进）"
                 : "当前处于玩家视角（已隐藏离场线索、私密推测与未确认提案）"}
@@ -1052,7 +1052,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   theaterFoley.playClick("soft");
                   setDirectorMode(false);
                 }}
-                className="shrink-0 whitespace-nowrap rounded-full border border-[#38487E] bg-[#38487E] px-3 py-1 text-[12px] font-semibold text-[#FBF7EE] transition-colors hover:opacity-90 cursor-pointer"
+                className="shrink-0 whitespace-nowrap rounded-full border border-[#38487E] bg-[#38487E] px-3 py-1 text-[13px] font-semibold text-[#FBF7EE] transition-colors hover:opacity-90 cursor-pointer"
               >
                 退出导演视角
               </button>
@@ -1064,7 +1064,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   theaterFoley.playClick("brass");
                   setDirectorMode(true);
                 }}
-                className="shrink-0 whitespace-nowrap rounded-full border border-[#9E3B49] bg-[#FFFDF8] px-3 py-1 text-[12px] font-semibold text-[#7A2A34] transition-colors hover:bg-[#F8E7E2] cursor-pointer"
+                className="shrink-0 whitespace-nowrap rounded-full border border-[#9E3B49] bg-[#FFFDF8] px-3 py-1 text-[13px] font-semibold text-[#7A2A34] transition-colors hover:bg-[#F8E7E2] cursor-pointer"
               >
                 进入导演视角（含剧透）
               </button>
@@ -1079,13 +1079,13 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             return (
               <div
                 title={formattedError.rawDetail}
-                className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-3 py-2 text-[12.5px] leading-relaxed text-[#7A2A34] space-y-1"
+                className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-3 py-2 text-[13px] leading-[1.5] text-[#7A2A34] space-y-1"
               >
                 <div>
                   最近推演异常（已保留上次可用状态，未清空既有档案）：{formattedError.message}
                 </div>
                 {formattedError.rawDetail && (
-                  <details className="text-[12px] text-[#5D4A35]">
+                  <details className="text-[13px] text-[#5D4A35]">
                     <summary className="cursor-pointer select-none font-medium text-[#7A2A34]">
                       查看原始详情
                     </summary>
@@ -1107,7 +1107,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block space-y-1.5">
-              <span className="text-[12px] font-medium text-[#5D4A35]">自定义周期（轮）</span>
+              <span className="text-[13px] font-medium text-[#5D4A35]">自定义周期（轮）</span>
               <input
                 type="number"
                 min={1}
@@ -1124,12 +1124,12 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     })),
                   });
                 }}
-                className="grimoire-ledger-input w-full !py-1.5 text-[12.5px] tabular-nums"
+                className="grimoire-ledger-input w-full !py-1.5 text-[13px] tabular-nums"
               />
             </label>
 
             <div className="flex flex-col justify-end gap-2">
-              <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px] text-[#3B2E24]">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[13px] text-[#3B2E24]">
                 <GrimoireCheckbox
                   checked={config?.useKvSafeDepth ?? true}
                   disabled={!config || saving}
@@ -1138,7 +1138,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 />
                 <span>@D2 保护 KV 缓存</span>
               </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px] text-[#3B2E24]">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[13px] text-[#3B2E24]">
                 <GrimoireCheckbox
                   checked={config?.sanitizeCliches ?? true}
                   disabled={!config || saving}
@@ -1156,7 +1156,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             className="space-y-1.5 border-t border-[#DECBA8] pt-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px] text-[#2F231D]">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[13.5px] text-[#2F231D]">
                 <GrimoireCheckbox
                   checked={worldInferenceEnabled}
                   disabled={worldInferenceSaving}
@@ -1166,7 +1166,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 <span className="font-semibold">世界细节（本地试验）</span>
               </label>
               <span
-                className={`rounded-full px-2 py-0.5 text-[12px] font-medium ${
+                className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[12px] font-medium ${
                   worldInferenceEnabled
                     ? "border border-[#38487E]/40 bg-[#EEF1F8] text-[#38487E]"
                     : "border border-[#D4C09B] bg-[#FFFDF8] text-[#7D6A50]"
@@ -1179,15 +1179,15 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                     : "默认关闭"}
               </span>
             </div>
-            <p className="pl-6 text-[12px] leading-relaxed text-[#6E5C48]">
+            <p className="pl-6 text-[13px] leading-[1.5] text-[#6E5C48]">
               使用当前剧情中已知的日程与约定，不额外请求模型；启用可能增加少量正文输入（≤120 字）
             </p>
           </div>
 
           {config?.disciplineNote && (
             <div className="space-y-1 border-t border-[#DECBA8] pt-2.5">
-              <div className="text-[12px] font-medium text-[#5D4A35]">当前 @D2 演出纪律</div>
-              <p className="rounded-lg border border-[#DECBA8] bg-[#FFFDF8] px-3 py-2 text-[12px] leading-relaxed text-[#4A3826]">
+              <div className="text-[13px] font-medium text-[#5D4A35]">当前 @D2 演出纪律</div>
+              <p className="rounded-lg border border-[#DECBA8] bg-[#FFFDF8] px-3 py-2 text-[13px] leading-[1.5] text-[#4A3826]">
                 {config.disciplineNote}
               </p>
             </div>
@@ -1195,9 +1195,9 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
 
           {/* RUBY Import / Export Actions */}
           <div className="space-y-2.5 border-t border-[#DECBA8] pt-3">
-            <div className="flex items-center justify-between gap-2 text-[12px] text-[#5D4A35]">
+            <div className="flex items-center justify-between gap-2 text-[13px] text-[#5D4A35]">
               <span className="font-medium">当前模板来源</span>
-              <span className="grimoire-stamp !py-0.5 !px-2 !text-[12px]">
+              <span className="grimoire-stamp whitespace-nowrap !py-0.5 !px-2 !text-[12px]">
                 {rubyActive
                   ? "RUBY 模板"
                   : activeMode === "living_mind_four"
@@ -1268,7 +1268,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   onChange={(e) => setRubyJsonDraft(e.target.value)}
                   aria-label="粘贴 RUBY JSON 模板"
                   placeholder="粘贴 RUBY 扩展预设 JSON 或角色卡 extensions.RubyAnalyzer JSON…"
-                  className="grimoire-ledger-area w-full p-2.5 font-mono text-[12px]"
+                  className="grimoire-ledger-area w-full p-2.5 font-mono text-[13px]"
                 />
                 <div className="flex items-center justify-end gap-2">
                   <GrimoireButton
@@ -1302,14 +1302,14 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           {/* Configured Tasks Summary */}
           {config && config.tasks.length > 0 && (
             <div className="space-y-2 border-t border-[#DECBA8] pt-3">
-              <div className="text-[12.5px] font-semibold text-[#5D4A35]">
+              <div className="text-[13.5px] font-semibold text-[#5D4A35]">
                 推演任务列表 ({config.tasks.length})
               </div>
               <div className="space-y-2">
                 {config.tasks.map((task) => (
                   <div
                     key={task.id}
-                    className="flex items-center justify-between gap-2.5 rounded-lg border border-[#DECBA8] bg-[#FFFDF8] px-3 py-2 text-[12px]"
+                    className="flex items-center justify-between gap-2.5 rounded-lg border border-[#DECBA8] bg-[#FFFDF8] px-3 py-2 text-[13px]"
                   >
                     <div className="min-w-0 flex-1">
                       <label className="inline-flex items-center gap-2 cursor-pointer max-w-full">
@@ -1324,11 +1324,11 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                             handlePatchConfig({ tasks: nextTasks });
                           }}
                         />
-                        <span className="truncate font-medium text-[12.5px] text-[#2F231D]">
+                        <span className="truncate font-medium text-[13.5px] text-[#2F231D]">
                           {task.displayName || task.outputKey || task.id}
                         </span>
                       </label>
-                      <div className="mt-1 pl-6 text-[12px] text-[#7D6A50] truncate">
+                      <div className="mt-1 pl-6 text-[13px] text-[#7D6A50] truncate">
                         {task.manualOnly
                           ? "仅手动触发"
                           : `周期位 ${task.cyclePositions.join("/") || "-"}`}
@@ -1378,11 +1378,11 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           data-testid="four-axis-player-gate"
           className="rounded-xl border border-[#D4C09B] bg-[#FBF6EA] px-4 py-5 text-center space-y-3"
         >
-          <div className="flex items-center justify-center gap-1.5 text-[13.5px] font-semibold text-[#2F231D]">
+          <div className="flex items-center justify-center gap-1.5 text-[14px] font-semibold text-[#2F231D]">
             <SparklesIcon className="h-4 w-4 text-[#7A2A34]" />
             <span>四元意识（试用） · 玩家视角</span>
           </div>
-          <p className="text-[12.5px] leading-relaxed text-[#6E5C48]">
+          <p className="text-[13px] leading-[1.5] text-[#6E5C48]">
             当前处于防剧透的玩家视角，仅保留状态与控制栏。人物的四元主张、离场线索、隐性假设与待审阅演进提案已默认折叠隐藏。
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1427,7 +1427,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                       theaterFoley.playClick("soft");
                       setGroupFilter(item.key);
                     }}
-                    className={`rounded-full border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+                    className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[13px] transition-colors cursor-pointer ${
                       groupFilter === item.key
                         ? "border-[#8E3535] bg-[#F8E7E2] font-semibold text-[#7A2A34]"
                         : "border-[#D4C09B] bg-[#FBF6EA] text-[#5D4A35] hover:border-[#9E3B49]"
@@ -1437,7 +1437,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                   </button>
                 ))}
               </div>
-              <span className="text-[12px] text-[#8A7455]">按分支隔离</span>
+              <span className="text-[13px] text-[#8A7455]">按分支隔离</span>
             </div>
           )}
 
@@ -1445,7 +1445,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
             {filteredEntries.length === 0 ? (
               !isFourAxisMode && (
                 <div className="rounded-xl border border-dashed border-[#D4C09B] bg-[#FBF6EA] px-4 py-6 text-center space-y-3">
-                  <div className="flex items-center justify-center gap-1.5 text-[13.5px] font-semibold text-[#2F231D]">
+                  <div className="flex items-center justify-center gap-1.5 text-[14px] font-semibold text-[#2F231D]">
                     <SparklesIcon className="h-4 w-4 text-[#7A2A34]" />
                     <span>
                       {visibleLegacyEntries.length === 0
@@ -1453,7 +1453,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                         : `「${GROUP_LABELS[groupFilter as TheaterPersonaDossierGroup]}」分组下暂无卡片`}
                     </span>
                   </div>
-                  <p className="text-[12.5px] leading-relaxed text-[#6E5C48]">
+                  <p className="text-[13px] leading-[1.5] text-[#6E5C48]">
                     旁路增量记录角色的知情边界、内心潜台词与独立议程，默认打包注入 @D2 且随剧情分支自动回溯。
                   </p>
                   {visibleLegacyEntries.length === 0 && (
@@ -1521,14 +1521,14 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                           value={editTitle}
                           onChange={(e) => setEditTitle(e.target.value)}
                           aria-label="编辑档案标题"
-                          className="grimoire-ledger-input w-full !py-1.5 text-[13px] font-semibold"
+                          className="grimoire-ledger-input w-full !py-1.5 text-[13.5px] font-semibold"
                         />
                         <textarea
                           rows={5}
                           value={editContent}
                           onChange={(e) => setEditContent(e.target.value)}
                           aria-label="编辑档案内容"
-                          className="grimoire-ledger-area w-full p-2.5 font-serif text-[13px] leading-relaxed"
+                          className="grimoire-ledger-area w-full p-2.5 font-serif text-[13.5px] leading-relaxed"
                         />
                         <input
                           type="text"
@@ -1536,7 +1536,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                           onChange={(e) => setEditKeywords(e.target.value)}
                           aria-label="编辑触发关键词"
                           placeholder="额外触发关键词（逗号分隔）"
-                          className="grimoire-ledger-input w-full !py-1.5 text-[12px]"
+                          className="grimoire-ledger-input w-full !py-1.5 text-[13px]"
                         />
                         <div className="flex items-center justify-end gap-2">
                           <GrimoireButton
@@ -1561,19 +1561,19 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                         <div className="flex items-start justify-between gap-2.5">
                           <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <h4 className="font-semibold text-[13.5px] text-[#2F231D] truncate">
+                              <h4 className="font-semibold text-[14px] text-[#2F231D] truncate">
                                 {entry.ontologyMind?.characterName || entry.title || entry.outputKey}
                               </h4>
                               {entry.ontologyMind && (
-                                <span className="grimoire-stamp !py-0.5 !px-2 !text-[12px]">
+                                <span className="grimoire-stamp whitespace-nowrap !py-0.5 !px-2 !text-[12px]">
                                   {ONTOLOGY_PRESENCE_LABELS[entry.ontologyMind.presence] ?? "在场"}
                                 </span>
                               )}
-                              <span className="grimoire-stamp indigo !py-0.5 !px-2 !text-[12px]">
+                              <span className="grimoire-stamp indigo whitespace-nowrap !py-0.5 !px-2 !text-[12px]">
                                 {GROUP_LABELS[entry.group] ?? entry.group}
                               </span>
                               {entry.sanitizedHits > 0 && (
-                                <span className="grimoire-stamp brass !py-0.5 !px-2 !text-[12px]">
+                                <span className="grimoire-stamp brass whitespace-nowrap !py-0.5 !px-2 !text-[12px]">
                                   去八股 ×{entry.sanitizedHits}
                                 </span>
                               )}
@@ -1623,13 +1623,13 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                                   key={`${entry.id}-${axis.key}`}
                                   className={`rounded-lg border border-[#E4D3B3] border-l-[3px] ${axis.borderClass} bg-[#FBF6EA] px-3 py-2 space-y-1`}
                                 >
-                                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                                  <div className="flex items-center justify-between gap-2 text-[13px]">
                                     <span className={`font-semibold ${axis.labelClass}`}>
                                       {axis.label}
                                     </span>
                                     <span className="text-[#7D6A50]">{axis.tag}</span>
                                   </div>
-                                  <div className="whitespace-pre-wrap break-words font-serif text-[13px] leading-[1.7] text-[#3B2E24]">
+                                  <div className="whitespace-pre-wrap break-words font-serif text-[13.5px] leading-[1.65] text-[#3B2E24]">
                                     {val}
                                   </div>
                                 </div>
@@ -1637,7 +1637,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                             })}
                           </div>
                         ) : (
-                          <div className="whitespace-pre-wrap break-words font-serif text-[13px] leading-[1.75] text-[#3B2E24] select-text">
+                          <div className="whitespace-pre-wrap break-words font-serif text-[13.5px] leading-[1.7] text-[#3B2E24] select-text">
                             {entry.content}
                           </div>
                         )}

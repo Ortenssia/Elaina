@@ -689,10 +689,10 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
               className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
             >
               <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[#38487E]" />
-              <span className="truncate font-semibold text-[12.5px] text-[#2F231D]">
+              <span className="truncate font-semibold text-[14px] text-[#2F231D]">
                 世界基本规律（按卡缓存 · 0 额外回合开销）
               </span>
-              <span className="shrink-0 grimoire-stamp indigo !py-0.5 !px-1.5 !text-[12px]">
+              <span className="shrink-0 whitespace-nowrap grimoire-stamp indigo !py-0.5 !px-1.5 !text-[12px]">
                 {worldLawsLoading
                   ? "读取中"
                   : worldLaws.length > 0
@@ -700,7 +700,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                     : "0 条"}
               </span>
               {worldLawsStale && (
-                <span className="shrink-0 rounded-full border border-[#C5A265] bg-[#FBF3E0] px-2 py-0.5 text-[12px] font-medium text-[#7A541C]">
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-[#C5A265] bg-[#FBF3E0] px-2 py-0.5 text-[12px] font-medium text-[#7A541C]">
                   卡内容已变 · 建议刷新
                 </span>
               )}
@@ -733,7 +733,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           {worldLawsError && (
             <div
               data-testid="card-world-laws-error"
-              className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-2.5 py-1.5 text-[12px] leading-snug text-[#7A2A34]"
+              className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-2.5 py-1.5 text-[13px] leading-[1.5] text-[#7A2A34]"
             >
               {worldLawsError}
             </div>
@@ -742,7 +742,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           {worldLawsPreview && (
             <div
               data-testid="card-world-laws-preview"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-2.5 py-1.5 text-[12px] text-[#5D4A35]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#FBF6EA] px-2.5 py-1.5 text-[13px] leading-[1.5] text-[#5D4A35]"
             >
               <span>
                 {typeof worldLawsPreview.fullEntryCount === "number" ? (
@@ -794,7 +794,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           {worldLawsExpanded && (
             <div className="space-y-2 border-t border-[#E4D3B3] pt-2.5">
               {worldLaws.length === 0 ? (
-                <p className="text-[12px] leading-relaxed text-[#6E5C48]">
+                <p className="text-[13px] leading-[1.5] text-[#6E5C48]">
                   一次性从当前角色卡与绑定世界书中按主题分层取材，提炼{" "}
                   {worldLawsPreview
                     ? `${worldLawsPreview.targetLawsMin}–${worldLawsPreview.targetLawsMax}`
@@ -821,21 +821,21 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                           />
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-[12.5px] text-[#2F231D]">
+                              <span className="font-semibold text-[13.5px] text-[#2F231D]">
                                 {law.title}
                               </span>
                               {law.audience === "restricted" && (
-                                <span className="rounded bg-[#F8E7E2] px-1.5 py-0.5 text-[12px] font-medium text-[#7A2A34]">
+                                <span className="whitespace-nowrap rounded bg-[#F8E7E2] px-1.5 py-0.5 text-[12px] font-medium text-[#7A2A34]">
                                   受限
                                 </span>
                               )}
                               {law.userEdited && (
-                                <span className="rounded bg-[#EEF1F8] px-1.5 py-0.5 text-[12px] text-[#38487E]">
+                                <span className="whitespace-nowrap rounded bg-[#EEF1F8] px-1.5 py-0.5 text-[12px] text-[#38487E]">
                                   保留编辑
                                 </span>
                               )}
                             </div>
-                            <p className="text-[12.5px] leading-relaxed text-[#4A3826] break-words">
+                            <p className="text-[13px] leading-[1.5] text-[#4A3826] break-words">
                               <span>{law.premise}</span>
                               <span className="mx-1.5 font-mono text-[#7D6A50]">→</span>
                               <span className="font-medium text-[#2F231D]">
@@ -883,14 +883,14 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span className="font-semibold text-[12.5px] text-[#2F231D]">
+              <span className="font-semibold text-[14px] text-[#2F231D]">
                 契约与未决事项（确定性核销）
               </span>
-              <span className="grimoire-stamp brass !py-0.5 !px-1.5 !text-[12px]">
+              <span className="grimoire-stamp brass whitespace-nowrap !py-0.5 !px-1.5 !text-[12px]">
                 {ledgerLoading ? "读取中" : `未决 ${openObligations.length}`}
               </span>
               {closedObligations.length > 0 && (
-                <span className="grimoire-stamp indigo !py-0.5 !px-1.5 !text-[12px]">
+                <span className="grimoire-stamp indigo whitespace-nowrap !py-0.5 !px-1.5 !text-[12px]">
                   已结 {closedObligations.length}
                 </span>
               )}
@@ -935,14 +935,14 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
           {ledgerError && (
             <div
               data-testid="resource-ledger-error"
-              className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-2.5 py-1.5 text-[12px] leading-snug text-[#7A2A34]"
+              className="rounded-lg border border-[#9E3B49]/45 bg-[#F8E7E2] px-2.5 py-1.5 text-[13px] leading-[1.5] text-[#7A2A34]"
             >
               {ledgerError}
             </div>
           )}
 
           {ledgerResources.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
               {ledgerResources.map((res) => (
                 <span
                   key={res.id}
@@ -963,7 +963,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
               data-testid="new-resource-account-form"
               className="rounded-lg border border-[#4F6D52]/45 bg-[#FBF6EA] p-2.5 space-y-2"
             >
-              <div className="text-[12px] font-medium text-[#3B5940]">
+              <div className="text-[13px] font-medium text-[#3B5940]">
                 新建资源账户（剧场托管 · 可在核销契约时同步扣款）
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_120px_96px]">
@@ -973,7 +973,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewAccLabel(e.target.value)}
                   placeholder="账户名称（如：旅费钱包、宗门贡献）"
                   aria-label="资源账户名称"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
                 <input
                   type="text"
@@ -981,7 +981,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewAccBalance(e.target.value)}
                   placeholder="初始余额（留空=未知）"
                   aria-label="初始余额"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px] tabular-nums"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px] tabular-nums"
                 />
                 <input
                   type="text"
@@ -989,7 +989,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewAccUnit(e.target.value)}
                   placeholder="单位（如 G）"
                   aria-label="账户单位"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
               </div>
               <div className="flex items-center justify-end gap-1.5">
@@ -1029,7 +1029,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObTitle(e.target.value)}
                   placeholder="契约/事项标题（如：修缮费欠款、月租）"
                   aria-label="契约标题"
-                  className="grimoire-ledger-input w-full !py-1.5 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1.5 text-[13px]"
                 />
                 <Select
                   tone="auto"
@@ -1054,7 +1054,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObCreditor(e.target.value)}
                   placeholder="债权方（收方）"
                   aria-label="债权方"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
                 <input
                   type="text"
@@ -1062,7 +1062,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObDebtor(e.target.value)}
                   placeholder="债务方（付方）"
                   aria-label="债务方"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
               </div>
 
@@ -1073,7 +1073,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObAmount(e.target.value)}
                   placeholder="剩余数量（留空=未知）"
                   aria-label="剩余数量"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px] tabular-nums"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px] tabular-nums"
                 />
                 <input
                   type="text"
@@ -1081,7 +1081,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObUnit(e.target.value)}
                   placeholder="单位（如 G / 灵石）"
                   aria-label="单位"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
                 <input
                   type="text"
@@ -1089,7 +1089,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObDueHint(e.target.value)}
                   placeholder="期限提示（可选）"
                   aria-label="期限提示"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
               </div>
 
@@ -1099,7 +1099,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   data-testid="new-obligation-world-law-links"
                   className="space-y-1 border-t border-[#E4D3B3] pt-2"
                 >
-                  <div className="text-[12px] font-medium text-[#5D4A35]">
+                  <div className="text-[13px] font-medium text-[#5D4A35]">
                     结清后自动终止的世界规律（可多选）：
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -1136,7 +1136,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                 data-testid="new-obligation-agenda-links"
                 className="space-y-1 border-t border-[#E4D3B3] pt-2"
               >
-                <div className="text-[12px] font-medium text-[#5D4A35]">
+                <div className="text-[13px] font-medium text-[#5D4A35]">
                   结清后终止的关联议程标签（可选）：
                 </div>
                 {linkableAgendaTagOptions.length > 0 && (
@@ -1174,7 +1174,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   onChange={(e) => setNewObAgendaTagsCustom(e.target.value)}
                   placeholder="自定义关联议程标签，逗号分隔（如：催收房租, 索要债款）"
                   aria-label="关联议程标签"
-                  className="grimoire-ledger-input w-full !py-1 text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1 text-[13px]"
                 />
               </div>
 
@@ -1204,7 +1204,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
 
           {/* Open obligations list */}
           {openObligations.length === 0 ? (
-            <p className="text-[12px] leading-relaxed text-[#6E5C48]">
+            <p className="text-[13px] leading-[1.5] text-[#6E5C48]">
               当前分支暂无未决契约或欠款。点击「+ 记录新契约」登记后，可一键核销并即时终止关联催收规则与离场议程。
             </p>
           ) : (
@@ -1226,17 +1226,17 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-[12.5px] text-[#2F231D]">
+                          <span className="font-semibold text-[13.5px] text-[#2F231D]">
                             {ob.title}
                           </span>
-                          <span className="rounded bg-[#FFFDF8] border border-[#D4C09B] px-1.5 py-0.5 text-[12px] text-[#5D4A35]">
+                          <span className="whitespace-nowrap rounded bg-[#FFFDF8] border border-[#D4C09B] px-1.5 py-0.5 text-[12px] text-[#5D4A35]">
                             {OBLIGATION_KIND_LABELS[ob.kind] ?? ob.kind}
                           </span>
-                          <span className="grimoire-stamp brass !py-0.5 !px-1.5 !text-[12px]">
+                          <span className="grimoire-stamp brass whitespace-nowrap !py-0.5 !px-1.5 !text-[12px]">
                             {OBLIGATION_STATUS_LABELS[ob.status] ?? ob.status}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#6E5C48]">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px] leading-[1.5] text-[#6E5C48]">
                           <span>
                             {ob.creditor} → {ob.debtor}
                           </span>
@@ -1271,8 +1271,8 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                       </div>
 
                       <div className="shrink-0 text-right">
-                        <div className="text-[12px] text-[#7D6A50]">剩余</div>
-                        <div className="font-mono text-[12.5px] font-semibold text-[#7A2A34]">
+                        <div className="text-[13px] text-[#7D6A50]">剩余</div>
+                        <div className="font-mono text-[13.5px] font-semibold text-[#7A2A34]">
                           {formatTheaterLedgerQuantity(ob.remaining, ob.unit, ob.scale)}
                         </div>
                       </div>
@@ -1293,7 +1293,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                             setActiveLedgerAction({ obligationId: ob.id, mode: "settle" });
                           }
                         }}
-                        className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                        className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
                           isSettling
                             ? "border-[#38487E] bg-[#EEF1F8] text-[#38487E]"
                             : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#38487E] hover:text-[#38487E]"
@@ -1306,7 +1306,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleMarkObligationFulfilled(ob)}
-                        className="inline-flex items-center gap-1 rounded-full border border-[#4F6D52]/55 bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] font-medium text-[#3B5940] transition-colors hover:border-[#4F6D52] hover:bg-[#EAF4EC] disabled:opacity-45 cursor-pointer"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[#4F6D52]/55 bg-[#FFFDF8] px-2.5 py-0.5 text-[13px] font-medium text-[#3B5940] transition-colors hover:border-[#4F6D52] hover:bg-[#EAF4EC] disabled:opacity-45 cursor-pointer"
                       >
                         <CheckIcon className="h-3 w-3 shrink-0" />
                         <span>{isBusy ? "处理中…" : "标记结清"}</span>
@@ -1325,7 +1325,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                             setActiveLedgerAction({ obligationId: ob.id, mode: "extend" });
                           }
                         }}
-                        className={`rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                        className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
                           isExtending
                             ? "border-[#38487E] bg-[#EEF1F8] text-[#38487E]"
                             : "border-[#D4C09B] bg-[#FFFDF8] text-[#5D4A35] hover:border-[#7A541C] hover:text-[#7A541C]"
@@ -1348,7 +1348,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                           }}
                           placeholder={`本次履约数量${ob.unit ? `（${ob.unit}）` : ""}`}
                           aria-label="本次履约数量"
-                          className="grimoire-ledger-input min-w-[120px] flex-1 !py-1 text-[12px] tabular-nums"
+                          className="grimoire-ledger-input min-w-[120px] flex-1 !py-1 text-[13px] tabular-nums"
                         />
                         {ledgerSummary &&
                           ledgerSummary.resources.some(
@@ -1412,7 +1412,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                           }}
                           placeholder="新期限提示（如：下月初 / 宽限七日）"
                           aria-label="新期限提示"
-                          className="grimoire-ledger-input min-w-[140px] flex-1 !py-1 text-[12px]"
+                          className="grimoire-ledger-input min-w-[140px] flex-1 !py-1 text-[13px]"
                         />
                         <GrimoireButton
                           variant="seal"
@@ -1448,7 +1448,7 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                   theaterFoley.playClick("soft");
                   setClosedObligationsExpanded((v) => !v);
                 }}
-                className="flex w-full items-center justify-between text-[12px] font-medium text-[#6E5C48] hover:text-[#2F231D] cursor-pointer"
+                className="flex w-full items-center justify-between text-[13px] font-medium text-[#6E5C48] hover:text-[#2F231D] cursor-pointer"
               >
                 <span>已结清 / 已取消（{closedObligations.length}）</span>
                 <span>{closedObligationsExpanded ? "收起 ▲" : "展开 ▼"}</span>
@@ -1460,24 +1460,24 @@ export const WorldLawsAndObligationsSection: React.FC<WorldLawsAndObligationsSec
                     <div
                       key={ob.id}
                       data-testid="ledger-closed-obligation-card"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#F5ECD9]/60 px-2.5 py-1.5 text-[12px] text-[#6E5C48]"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4D3B3] bg-[#F5ECD9]/60 px-2.5 py-1.5 text-[13px] leading-[1.5] text-[#6E5C48]"
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-[#4A3826] line-through">
                             {ob.title}
                           </span>
-                          <span className="rounded bg-[#FFFDF8] px-1.5 py-0.5 text-[12px] text-[#3B5940]">
+                          <span className="whitespace-nowrap rounded bg-[#FFFDF8] px-1.5 py-0.5 text-[12px] text-[#3B5940]">
                             {OBLIGATION_STATUS_LABELS[ob.status] ?? ob.status}
                           </span>
                         </div>
-                        <div className="text-[12px] text-[#7D6A50]">
+                        <div className="text-[13px] text-[#7D6A50]">
                           {ob.creditor} → {ob.debtor}
                           {ob.dueHint ? ` · 原期限：${ob.dueHint}` : ""}
                         </div>
                       </div>
                       {ob.settledTotal > 0 && (
-                        <span className="shrink-0 font-mono text-[12px] text-[#5D4A35]">
+                        <span className="shrink-0 font-mono text-[13px] text-[#5D4A35]">
                           累计履约 {formatTheaterLedgerAmount(ob.settledTotal, ob.unit, ob.scale)}
                         </span>
                       )}

@@ -94,25 +94,25 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
               <SparklesIcon className="h-4 w-4 shrink-0 text-[#7A2A34]" />
               <h2
                 style={{ fontFamily: "var(--font-display)" }}
-                className="text-[15px] font-semibold tracking-[0.04em] text-[#332418]"
+                className="text-[16px] font-semibold tracking-[0.04em] text-[#332418]"
               >
                 意识
               </h2>
               {directorMode && (
                 <span
                   data-testid="director-mode-header-badge"
-                  className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]"
+                  className="whitespace-nowrap rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]"
                 >
                   导演视角 · 含剧透
                 </span>
               )}
               {running && (
-                <span className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
+                <span className="whitespace-nowrap rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
                   推演中
                 </span>
               )}
             </div>
-            <div className="mt-0.5 text-[12px] leading-snug text-[#7D6A50]">
+            <div className="mt-0.5 text-[13px] leading-[1.5] text-[#7D6A50]">
               {isFourAxis
                 ? "四元意识（试用） · 场域 / 本体 / 认识 / 目的 · 分支履历与导演审阅"
                 : "是论心智 · 存在底色 · 诠释与生成"}

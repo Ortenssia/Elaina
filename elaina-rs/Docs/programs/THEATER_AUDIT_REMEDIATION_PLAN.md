@@ -1,6 +1,6 @@
 # Theater Audit Remediation Plan (Waves 1–3)
 
-**Status**: Tracks 1–21 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
+**Status**: Tracks 1–22 Completed & Verified (2026-12-30); Debug deployed to `Startup/elaina-tauri-debug.exe`. Follow-up dual-track UI/rendering convergence is tracked in [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md).
 
 ## Scope
 
@@ -579,3 +579,20 @@ Execute a coordinated 4-track remediation across documentation, Rust core/runtim
 - **Real-run result**: Automated Web build, Playwright compat suite, and Windows Debug compilation passed; live desktop visual check of drawer width, zero-truncation 4-mode pills, and lifted typography remains pending user confirmation.
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `3FAA50A2325579793E0E956623278C1E82F39249A5C480CB068A23BDD49864F3`, stopped locked PID 38500, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
 - **Commit**: `polish(theater): widen consciousness drawer, remove 4-mode truncation, and lift micro-fonts`
+
+---
+
+### Track 22 Planning Record: Consciousness Drawer 2x2 Tile Boundaries & `13px–14px` Font Lift
+
+- **Problem**: Unselected buttons in the 2x2 consciousness mode selector used `border-transparent bg-transparent`, leaving them floating without clear tile boundaries, and `12px` drawer text still appeared small next to main reading prose.
+- **Scope & Affected Surfaces**: Update `elaina-rs/Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,persona/WorldLawsAndObligationsSection.tsx,overlays/TheaterConsciousnessDrawer.tsx}` to give all 4 mode buttons crisp individual tile borders/surfaces (plus subtle dividers/borders on cadence and budget controls) and lift typography to `13.5px–14px` for mode/section titles & buttons and `13px` for descriptions/status lines (`12px` for compact badges) while preserving compact spacing.
+- **Path/OS compatibility check**: Pure React/TypeScript/Tailwind CSS refinement; zero OS-specific APIs or hard-coded paths; responsive on desktop and mobile.
+- **Verification & Startup sync**: `npm --prefix elaina-rs/Web run build`, `check:theater-compat`, `ELAINA_SKIP_WEB_BUILD=1 cargo build -p elaina-tauri` (Debug ONLY), and atomic deploy to `Startup/elaina-tauri-debug.exe` (NEVER `--release`; Release untouched).
+
+### Track 22 Result Record
+
+- **Changed**: Added crisp tile borders/surfaces to all 4 mode buttons (plus dividers/borders on cadence and budget controls) and lifted Consciousness Drawer typography to `13.5px–14px` for titles/buttons and `13px` for descriptions/status lines (`12px` for compact badges) across `TheaterPersonaAnalyzerPanel.tsx`, `persona/WorldLawsAndObligationsSection.tsx`, and `overlays/TheaterConsciousnessDrawer.tsx`.
+- **Verified**: Web `npm run build` (`tsc`, all 14 gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries` [12/12 PASS, 0 debt], `check:protocol`, `check:release-gate` [v1.0.0], `check:theater-unit`, `vite build` 6.13s, `TheaterConsciousnessDrawer` `117.91 kB`), `check:theater-compat` (PASS on idle-CPU retry after 1 pre-existing `L3107` timing flake; vendor gzip `142.7 KB / 700 KB`; Playwright Scenarios A–N, M2, P, Q), and Debug-only `cargo build -p elaina-tauri` (`9.18s`, 0 new warnings) — **PASS**.
+- **Real-run result**: Automated Web build, Playwright compat suite, and Windows Debug compilation passed; live desktop visual check of 2x2 tile boundaries and `13px–14px` legibility remains pending user confirmation.
+- **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.39 MB, SHA-256 `33992F4844F210C2F4188B5F8DBEA51839F2B52DDF7F9ECB2B5D96A5D4F0F25A`, stopped locked PID 39424, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` untouched).
+- **Commit**: `polish(theater): add 2x2 consciousness tile borders and lift drawer typography to 13-14px`
