@@ -640,6 +640,20 @@ export interface TheaterEpisodicContinuityTrace {
   blockedPerspectiveDossiers: TheaterBlockedPerspectiveDossierItem[];
 }
 
+export interface TheaterMemoryAuditTrace {
+  totalBranchFloors: number;
+  retainedRawFloors: number[];
+  evictedRawFloors: number[];
+  compressedFloors: number[];
+  chronicleCoveredFloors: number[];
+  ragRecalledFloors: number[];
+  ragInjectedChars: number;
+  episodicSourceFloors: number[];
+  activeDossierCount: number;
+  historyBudgetTokens: number;
+  historyUsedTokens: number;
+}
+
 export interface TheaterPromptAssemblyTrace {
   presetId: string;
   presetName: string;
@@ -661,6 +675,7 @@ export interface TheaterPromptAssemblyTrace {
   runtimeStatus?: TheaterRuntimeStatusSummary;
   episodicContinuity?: TheaterEpisodicContinuityTrace;
   episodicContinuityTrace?: TheaterEpisodicContinuityTrace;
+  memoryAudit?: TheaterMemoryAuditTrace;
 }
 
 export type PromptAssemblyTrace = TheaterPromptAssemblyTrace;

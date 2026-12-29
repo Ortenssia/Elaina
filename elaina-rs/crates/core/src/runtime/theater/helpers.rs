@@ -3881,10 +3881,13 @@ pub(super) async fn build_turn_assembly_with_world_context(
                 .unwrap_or(&beat_prose);
             let summary_text = crate::domain::stage::extract_inline_summary_tag(raw_text)
                 .filter(|s| !text_leaks_restricted_secret(s));
-            let assistant_prose = if summary_text.is_some() || text_leaks_restricted_secret(&beat_prose) {
+            // P0-1: Always retain bounded clean prose (with `<details>...</details>` stripped)
+            // alongside `summary_text` so genuine prose events are never lost to short summaries.
+            let clean_prose = crate::domain::stage::strip_details_blocks(&beat_prose);
+            let assistant_prose = if text_leaks_restricted_secret(&clean_prose) {
                 String::new()
             } else {
-                beat_prose.chars().take(1200).collect()
+                clean_prose.chars().take(1200).collect()
             };
             let filtered_user_input = node
                 .user_input
@@ -4116,8 +4119,9 @@ pub(super) async fn build_turn_assembly_with_world_context(
                 local_e5.clone(),
                 history_embedding_cache.clone(),
             );
+            let rag_budget = HistoryRagBudget::for_budget_tier(session.budget_tier);
             history_retriever
-                .recall(&rag_candidates, &rag_query, HistoryRagBudget::default())
+                .recall(&rag_candidates, &rag_query, rag_budget)
                 .await
         };
         (recalled, rag_query, active_window_candidates)
@@ -4261,6 +4265,8 @@ pub(super) async fn build_turn_assembly_with_world_context(
     let local_e5_for_evicted = local_e5;
     let history_embedding_cache_for_evicted = history_embedding_cache.clone();
     let session_budget_tier = session.budget_tier;
+    let history_pair_node_ids: Vec<Option<String>> =
+        history_pairs.iter().map(|p| p.node_id.clone()).collect();
 
     let (mut assembled, next_local_vars, next_global_vars) = tokio::task::spawn_blocking(move || {
         let cbs_ctx = CbsContext {
@@ -4295,6 +4301,7 @@ pub(super) async fn build_turn_assembly_with_world_context(
                 &rt_handle,
                 local_e5_for_evicted.clone(),
                 history_embedding_cache_for_evicted.clone(),
+                session_budget_tier,
             )
         };
         let prompt_extras = crate::service::performance::PromptAssemblyExtras {
@@ -4444,6 +4451,71 @@ pub(super) async fn build_turn_assembly_with_world_context(
         output_reserve_tokens: assembled.trace.output_reserve_tokens.unwrap_or(0),
         extra_model_calls: 0,
     });
+
+    // Phase 5.2B (P1-2): Refine `memory_audit` with exact 1-based branch floor numbers
+    // (accounting for chronicle-hidden turns and branch-path node ordering).
+    if let Some(ref mut audit) = assembled.trace.memory_audit {
+        let mut branch_floor_by_node: HashMap<&str, usize> =
+            HashMap::with_capacity(ordered_stage_ids.len());
+        for (idx, nid) in ordered_stage_ids.iter().enumerate() {
+            branch_floor_by_node.insert(*nid, idx + 1);
+        }
+        let total_branch_floors = ordered_stage_ids.len();
+        let map_pair_idx_to_branch_floor = |pair_idx_1based: usize| -> Option<usize> {
+            history_pair_node_ids
+                .get(pair_idx_1based.saturating_sub(1))
+                .and_then(|opt| opt.as_deref())
+                .and_then(|nid| branch_floor_by_node.get(nid).copied())
+                .or_else(|| (pair_idx_1based > 0 && pair_idx_1based <= total_branch_floors).then_some(pair_idx_1based))
+        };
+
+        let mut retained_branch_floors: Vec<usize> = audit
+            .retained_raw_floors
+            .iter()
+            .filter_map(|&idx| map_pair_idx_to_branch_floor(idx))
+            .collect();
+        retained_branch_floors.sort_unstable();
+        retained_branch_floors.dedup();
+
+        let retained_set: std::collections::HashSet<usize> =
+            retained_branch_floors.iter().copied().collect();
+        let evicted_branch_floors: Vec<usize> = (1..=total_branch_floors)
+            .filter(|f| !retained_set.contains(f))
+            .collect();
+
+        let mut compressed_branch_floors: Vec<usize> = audit
+            .compressed_floors
+            .iter()
+            .filter_map(|&idx| map_pair_idx_to_branch_floor(idx))
+            .collect();
+        compressed_branch_floors.sort_unstable();
+        compressed_branch_floors.dedup();
+
+        let mut chronicle_covered_floors: Vec<usize> = Vec::new();
+        for chr in &session.chronicles {
+            if !chr.enabled {
+                continue;
+            }
+            for cid in &chr.covered_node_ids {
+                if let Some(&f) = branch_floor_by_node.get(cid.as_str()) {
+                    chronicle_covered_floors.push(f);
+                }
+            }
+        }
+        for &hid in &hidden_node_ids {
+            if let Some(&f) = branch_floor_by_node.get(hid) {
+                chronicle_covered_floors.push(f);
+            }
+        }
+        chronicle_covered_floors.sort_unstable();
+        chronicle_covered_floors.dedup();
+
+        audit.total_branch_floors = total_branch_floors;
+        audit.retained_raw_floors = retained_branch_floors;
+        audit.evicted_raw_floors = evicted_branch_floors;
+        audit.compressed_floors = compressed_branch_floors;
+        audit.chronicle_covered_floors = chronicle_covered_floors;
+    }
 
     assembled
 }
@@ -4657,6 +4729,7 @@ fn resolve_evicted_history_rag_excerpts(
     rt_handle: &tokio::runtime::Handle,
     local_e5: LocalE5Embedder,
     history_embedding_cache: HistoryEmbeddingCache,
+    budget_tier: crate::domain::stage::TheaterBudgetTier,
 ) -> Vec<crate::service::performance::history_rag::RecalledHistoryExcerpt> {
     let mut evicted_candidates: Vec<HistoryRagCandidate> = evicted_ids
         .iter()
@@ -4666,7 +4739,7 @@ fn resolve_evicted_history_rag_excerpts(
         return Vec::new();
     }
     evicted_candidates.sort_by_key(|c| c.chapter_index);
-    let budget = HistoryRagBudget::default();
+    let budget = HistoryRagBudget::for_budget_tier(budget_tier);
     let mut recalled = if !rag_query.trim().is_empty() {
         let retriever =
             HybridHistoryRetriever::with_local_e5_cached(local_e5, history_embedding_cache);
@@ -6926,6 +6999,7 @@ use super::*;
                 &rt,
                 LocalE5Embedder::new(),
                 HistoryEmbeddingCache::new(),
+                crate::domain::stage::TheaterBudgetTier::Standard,
             )
         })
         .await

@@ -21,6 +21,32 @@ export interface InspectorTabProps extends CodexSharedTabProps {
   activeSession: TheaterSession;
 }
 
+export function formatFloorRanges(floors: number[] | null | undefined): string {
+  if (!Array.isArray(floors) || floors.length === 0) return "无";
+  const sorted = Array.from(
+    new Set(
+      floors.filter((n): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0),
+    ),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return "无";
+
+  const ranges: string[] = [];
+  let start = sorted[0];
+  let end = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === end + 1) {
+      end = cur;
+    } else {
+      ranges.push(start === end ? `${start}` : `${start}–${end}`);
+      start = cur;
+      end = cur;
+    }
+  }
+  ranges.push(start === end ? `${start}` : `${start}–${end}`);
+  return `第 ${ranges.join("、")} 幕`;
+}
+
 const PREFIX_DIFF_KIND_LABELS: Record<PromptPrefixDiffComparisonKind, string> = {
   append: "顺序追加",
   continue: "续写",
@@ -1132,6 +1158,181 @@ export default function InspectorTab({
                       </ul>
                     </div>
                   )}
+                </div>
+              );
+            })()}
+
+            {/* Phase 5.2B Per-Turn Memory Audit Panel */}
+            {(() => {
+              const audit = activeTrace?.memoryAudit ?? null;
+              if (!audit) return null;
+              const hasUnbackedEviction =
+                audit.evictedRawFloors.length > 0 &&
+                audit.chronicleCoveredFloors.length === 0 &&
+                audit.ragRecalledFloors.length === 0;
+              const budgetPct =
+                audit.historyBudgetTokens > 0
+                  ? Math.min(
+                      100,
+                      Math.round((audit.historyUsedTokens / audit.historyBudgetTokens) * 100),
+                    )
+                  : null;
+              const rows: Array<{
+                key: string;
+                label: string;
+                value: string;
+                tone: "neutral" | "good" | "warn" | "accent";
+                hint?: string;
+              }> = [
+                {
+                  key: "retained",
+                  label: "保留原文",
+                  value: `${formatFloorRanges(audit.retainedRawFloors)}（共 ${audit.retainedRawFloors.length} 幕）`,
+                  tone: audit.retainedRawFloors.length > 0 ? "good" : "neutral",
+                },
+                {
+                  key: "evicted",
+                  label: "已淘汰原文",
+                  value: `${formatFloorRanges(audit.evictedRawFloors)}（共 ${audit.evictedRawFloors.length} 幕）`,
+                  tone: hasUnbackedEviction ? "warn" : "neutral",
+                  hint: hasUnbackedEviction ? "无编年史/RAG支撑" : undefined,
+                },
+                {
+                  key: "compressed",
+                  label: "深层压缩（正则）",
+                  value: `${formatFloorRanges(audit.compressedFloors)}（共 ${audit.compressedFloors.length} 幕）`,
+                  tone: audit.compressedFloors.length > 0 ? "accent" : "neutral",
+                },
+                {
+                  key: "chronicle",
+                  label: "编年史归档覆盖",
+                  value: formatFloorRanges(audit.chronicleCoveredFloors),
+                  tone: audit.chronicleCoveredFloors.length > 0 ? "good" : "neutral",
+                },
+                {
+                  key: "rag",
+                  label: "RAG 淘汰召回",
+                  value: `${formatFloorRanges(audit.ragRecalledFloors)}（${audit.ragInjectedChars.toLocaleString()} 字）`,
+                  tone: audit.ragRecalledFloors.length > 0 ? "accent" : "neutral",
+                },
+                {
+                  key: "episodic",
+                  label: "情节线索溯源",
+                  value: formatFloorRanges(audit.episodicSourceFloors),
+                  tone: audit.episodicSourceFloors.length > 0 ? "good" : "neutral",
+                },
+              ];
+              return (
+                <div
+                  data-testid="inspector-memory-audit"
+                  className={`rounded-[8px] border p-2.5 text-[12px] space-y-2 ${
+                    isDarkCodex
+                      ? "border-slate-700/80 bg-[#1B1E26] text-slate-200"
+                      : "border-[#DECBA8] bg-[#FAF4E7] text-[#3E2F20]"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={
+                        isDarkCodex
+                          ? "font-semibold text-slate-100"
+                          : "font-semibold text-[#2E2317]"
+                      }
+                    >
+                      逐轮记忆审计 (Memory Audit)
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        hasUnbackedEviction
+                          ? isDarkCodex
+                            ? "border border-amber-400/45 bg-amber-500/20 text-amber-200"
+                            : "border border-[#D9B675] bg-[#FDF3E0] text-[#7A541C]"
+                          : isDarkCodex
+                            ? "border border-emerald-400/40 bg-emerald-500/18 text-emerald-200"
+                            : "border border-[#8FB89D] bg-[#E9F3EC] text-[#26593C]"
+                      }`}
+                    >
+                      {hasUnbackedEviction ? "淘汰待归档 · 失忆风险" : "记忆链路完整"}
+                    </span>
+                  </div>
+
+                  {/* Summary Metrics Bar */}
+                  <div
+                    className={`flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-2.5 py-1.5 text-[11.5px] ${
+                      isDarkCodex
+                        ? "border-slate-700/70 bg-[#14171E] text-slate-300"
+                        : "border-[#E5D7BC] bg-[#FFFDF8] text-[#5B4834]"
+                    }`}
+                  >
+                    <span>
+                      总幕数：<strong className="font-mono">{audit.totalBranchFloors}</strong>
+                    </span>
+                    <span>
+                      历史占用：
+                      <strong className="font-mono">
+                        {audit.historyUsedTokens.toLocaleString()} /{" "}
+                        {audit.historyBudgetTokens.toLocaleString()} tok
+                      </strong>
+                      {budgetPct !== null ? ` (${budgetPct}%)` : ""}
+                    </span>
+                    <span>
+                      生效人物档案数：
+                      <strong className="font-mono">{audit.activeDossierCount}</strong>
+                    </span>
+                  </div>
+
+                  {/* 6-Row Semantic Breakdown */}
+                  <div className="space-y-1 text-[11.5px] leading-relaxed">
+                    {rows.map((row) => {
+                      const rowCls =
+                        row.tone === "warn"
+                          ? isDarkCodex
+                            ? "rounded border border-amber-400/40 bg-amber-500/12 px-2 py-1 text-amber-200"
+                            : "rounded border border-[#DFC087] bg-[#FDF3E0] px-2 py-1 text-[#7A541C]"
+                          : "flex items-baseline justify-between gap-2 px-0.5";
+                      const valCls =
+                        row.tone === "warn"
+                          ? "font-mono font-medium"
+                          : row.tone === "good"
+                            ? isDarkCodex
+                              ? "font-mono text-emerald-200"
+                              : "font-mono text-[#26593C]"
+                            : row.tone === "accent"
+                              ? isDarkCodex
+                                ? "font-mono text-sky-200"
+                                : "font-mono text-[#32547A]"
+                              : isDarkCodex
+                                ? "font-mono text-slate-300"
+                                : "font-mono text-[#5B4834]";
+                      return (
+                        <div
+                          key={row.key}
+                          data-testid={`inspector-memory-audit-${row.key}`}
+                          className={
+                            row.tone === "warn"
+                              ? `flex flex-wrap items-baseline justify-between gap-2 ${rowCls}`
+                              : rowCls
+                          }
+                        >
+                          <span
+                            className={
+                              row.tone === "warn"
+                                ? "font-medium"
+                                : isDarkCodex
+                                  ? "shrink-0 text-slate-400"
+                                  : "shrink-0 text-[#7A6548]"
+                            }
+                          >
+                            {row.label}
+                          </span>
+                          <span className={`text-right break-words ${valCls}`}>
+                            {row.value}
+                            {row.hint ? ` · ${row.hint}` : ""}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               );
             })()}

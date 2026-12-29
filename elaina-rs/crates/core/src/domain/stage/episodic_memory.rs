@@ -142,30 +142,129 @@ pub struct EpisodicExtractionResult {
     pub resolved_events: Vec<EpisodicEvent>,
 }
 
-/// Extract the trimmed content of `<summary>...</summary>` (or `<Summary>...</Summary>`) blocks
-/// from raw turn text, if any.
+/// Strip all balanced `<details ...>...</details>` foldout blocks (supporting nesting) so HTML
+/// status panels and collapsible UI headers are never misread as story summaries or prose cues.
+pub fn strip_details_blocks(raw: &str) -> String {
+    if raw.is_empty() || !raw.as_bytes().contains(&b'<') {
+        return raw.to_string();
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("<details") {
+        return raw.to_string();
+    }
+    let bytes = lower.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(raw.len());
+    let mut pos = 0usize;
+    let mut depth = 0usize;
+    let mut top_open_start: Option<usize> = None;
+
+    while pos < len {
+        if bytes[pos] == b'<' {
+            // Match `<details` followed by whitespace, `>`, or `/`.
+            if lower[pos..].starts_with("<details") {
+                let after = pos + "<details".len();
+                let boundary_ok = after < len
+                    && (bytes[after].is_ascii_whitespace()
+                        || bytes[after] == b'>'
+                        || bytes[after] == b'/');
+                if boundary_ok {
+                    if let Some(rel_gt) = lower[after..].find('>') {
+                        if depth == 0 {
+                            top_open_start = Some(pos);
+                        }
+                        depth += 1;
+                        pos = after + rel_gt + 1;
+                        continue;
+                    }
+                }
+            } else if lower[pos..].starts_with("</details") {
+                let after = pos + "</details".len();
+                let boundary_ok =
+                    after < len && (bytes[after].is_ascii_whitespace() || bytes[after] == b'>');
+                if boundary_ok {
+                    if let Some(rel_gt) = lower[after..].find('>') {
+                        if depth > 0 {
+                            depth -= 1;
+                            if depth == 0 {
+                                top_open_start = None;
+                                out.push('\n');
+                            }
+                            pos = after + rel_gt + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if depth == 0 {
+            let ch = raw[pos..].chars().next().unwrap();
+            out.push(ch);
+            pos += ch.len_utf8();
+        } else {
+            let ch = raw[pos..].chars().next().unwrap();
+            pos += ch.len_utf8();
+        }
+    }
+
+    // If an unclosed `<details>` reached EOF, preserve the tail so malformed HTML never silently
+    // erases an entire turn.
+    if depth > 0 {
+        if let Some(start) = top_open_start {
+            out.push_str(&raw[start..]);
+        }
+    }
+    out
+}
+
+/// Extract genuine top-level story summary tags (`<summary>`, `<summary_nya>`, `<summary_nya~>`,
+/// `<recap>`) after stripping all paired `<details>...</details>` HTML foldout blocks so UI
+/// foldout labels like `<details><summary>点击展开角色状态</summary>...</details>` are NEVER
+/// misread as story recaps.
 pub fn extract_inline_summary_tag(raw: &str) -> Option<String> {
     if raw.trim().is_empty() {
         return None;
     }
-    let lower = raw.to_ascii_lowercase();
+    let cleaned = strip_details_blocks(raw);
+    let lower = cleaned.to_ascii_lowercase();
     let mut parts: Vec<String> = Vec::new();
+    const TAG_NAMES: &[&str] = &["summary_nya~", "summary_nya", "summary", "recap"];
+
     let mut cursor = 0usize;
-    while let Some(rel_start) = lower[cursor..].find("<summary") {
-        let open_start = cursor + rel_start;
+    while cursor < cleaned.len() {
+        let Some(rel_lt) = lower[cursor..].find('<') else {
+            break;
+        };
+        let open_start = cursor + rel_lt;
+        let rest = &lower[open_start + 1..];
+        let matched_tag = TAG_NAMES.iter().copied().find(|tag| {
+            if !rest.starts_with(tag) {
+                return false;
+            }
+            let after_len = tag.len();
+            rest.as_bytes()
+                .get(after_len)
+                .is_some_and(|&b| b == b'>' || b.is_ascii_whitespace())
+        });
+        let Some(tag) = matched_tag else {
+            cursor = open_start + 1;
+            continue;
+        };
         let Some(rel_gt) = lower[open_start..].find('>') else {
             break;
         };
         let body_start = open_start + rel_gt + 1;
-        let Some(rel_close) = lower[body_start..].find("</summary>") else {
-            break;
+        let close_needle = format!("</{tag}>");
+        let Some(rel_close) = lower[body_start..].find(&close_needle) else {
+            cursor = body_start;
+            continue;
         };
         let body_end = body_start + rel_close;
-        let body = raw[body_start..body_end].trim();
+        let body = cleaned[body_start..body_end].trim();
         if !body.is_empty() {
             parts.push(body.to_string());
         }
-        cursor = body_end + "</summary>".len();
+        cursor = body_end + close_needle.len();
     }
     if parts.is_empty() {
         None
@@ -361,6 +460,9 @@ fn extract_time_hint(clause: &str, fallback_scene_time: Option<&str>) -> Option<
     const TIME_MARKERS: &[&str] = &[
         "今晚八点", "今晚九点", "今晚七点", "明晚八点", "明晚", "今晚", "今夜", "明夜", "明早",
         "明晨", "明天下午", "明天晚上", "明天上午", "明天", "次日", "后天", "周末", "下周",
+        "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日", "星期天",
+        "礼拜一", "礼拜二", "礼拜三", "礼拜四", "礼拜五", "礼拜六", "礼拜日", "礼拜天",
+        "周一", "周二", "周三", "周四", "周五", "周六", "周日",
         "三日后", "三天后", "两日后", "两天后", "傍晚", "午后", "下午", "深夜", "午夜", "拂晓",
         "清晨", "正午", "黄昏", "月底", "年底", "到期前", "期限前",
     ];
@@ -470,7 +572,74 @@ fn split_clauses(text: &str) -> Vec<String> {
     out
 }
 
-fn clause_relates_to_event(clause: &str, ev: &EpisodicEvent) -> bool {
+fn locations_compatible(a: &str, b: &str) -> bool {
+    a.contains(b) || b.contains(a)
+}
+
+fn schedules_compatible(a: &str, b: &str) -> bool {
+    a.contains(b) || b.contains(a)
+}
+
+fn has_substantive_title_overlap(clause: &str, ev: &EpisodicEvent) -> bool {
+    let clause_norm = normalize_key(clause);
+    let title_norm = normalize_key(&ev.title);
+    if title_norm.chars().count() >= 4 && clause_norm.contains(&title_norm) {
+        return true;
+    }
+    if let Some(ref loc) = ev.location {
+        let lk = normalize_key(loc);
+        if lk.chars().count() >= 2 && clause_norm.contains(&lk) {
+            return true;
+        }
+    }
+    false
+}
+
+fn clause_relates_to_event(clause: &str, ev: &EpisodicEvent, clause_actors: &[(usize, String)]) -> bool {
+    // Hard conflict guard: if the clause explicitly states a different location or a different
+    // schedule than `ev`, it refers to a distinct event rather than updating `ev`.
+    if let (Some(ref ev_loc), Some(clause_loc)) =
+        (&ev.location, extract_location_hint(clause, None))
+    {
+        let ek = normalize_key(ev_loc);
+        let ck = normalize_key(&clause_loc);
+        if !ek.is_empty() && !ck.is_empty() && !locations_compatible(&ek, &ck) {
+            return false;
+        }
+    }
+    if let (Some(ref ev_time), Some(clause_time)) = (&ev.scheduled_time, extract_time_hint(clause, None))
+    {
+        let ek = normalize_key(ev_time);
+        let ck = normalize_key(&clause_time);
+        if !ek.is_empty() && !ck.is_empty() && !schedules_compatible(&ek, &ck) {
+            return false;
+        }
+    }
+    // If the clause introduces a brand-new invitation/event with a disjoint non-initiator target,
+    // do not fold it into `ev` during Pass 1.
+    let init_key = ev.initiator.as_deref().map(normalize_key).unwrap_or_default();
+    let ev_non_init_targets: BTreeSet<String> = ev
+        .targets
+        .iter()
+        .map(|t| normalize_key(t))
+        .filter(|k| !k.is_empty() && *k != init_key)
+        .collect();
+    if !ev_non_init_targets.is_empty() && !clause_actors.is_empty() {
+        let clause_non_init: BTreeSet<String> = clause_actors
+            .iter()
+            .map(|(_, a)| normalize_key(a))
+            .filter(|k| !k.is_empty() && *k != init_key)
+            .collect();
+        if !clause_non_init.is_empty()
+            && !clause_non_init.iter().any(|a| ev_non_init_targets.contains(a))
+            && ["邀请", "邀约", "约好", "约了", "相约"]
+                .iter()
+                .any(|k| clause.contains(k))
+        {
+            return false;
+        }
+    }
+
     if let Some(ref init) = ev.initiator {
         if !init.is_empty() && clause.contains(init.as_str()) {
             return true;
@@ -504,6 +673,7 @@ fn clause_relates_to_event(clause: &str, ev: &EpisodicEvent) -> bool {
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_matching_active_event_idx(
     events: &[EpisodicEvent],
     kind: EpisodicEventKind,
@@ -511,18 +681,26 @@ fn find_matching_active_event_idx(
     targets: &[String],
     companions: &[String],
     location: Option<&str>,
+    scheduled_time: Option<&str>,
+    clause: &str,
+    turn_floor: usize,
 ) -> Option<usize> {
     let init_key = initiator.map(normalize_key).unwrap_or_default();
     let loc_key = location.map(normalize_key).unwrap_or_default();
-    let mut clause_participants: BTreeSet<String> = targets
+    let time_key = scheduled_time.map(normalize_key).unwrap_or_default();
+
+    // Target set (excluding initiator) and non-initiator participant set (targets ∪ companions \ {initiator}).
+    let clause_target_keys: BTreeSet<String> = targets
+        .iter()
+        .map(|t| normalize_key(t))
+        .filter(|k| !k.is_empty() && *k != init_key)
+        .collect();
+    let clause_non_init: BTreeSet<String> = targets
         .iter()
         .chain(companions.iter())
         .map(|t| normalize_key(t))
-        .filter(|s| !s.is_empty())
+        .filter(|k| !k.is_empty() && *k != init_key)
         .collect();
-    if !init_key.is_empty() {
-        clause_participants.insert(init_key.clone());
-    }
 
     events.iter().position(|ev| {
         if ev.status == EpisodicEventStatus::Resolved {
@@ -539,25 +717,68 @@ fn find_matching_active_event_idx(
         if !kind_compatible {
             return false;
         }
+
         let ev_init = ev.initiator.as_deref().map(normalize_key).unwrap_or_default();
         let ev_loc = ev.location.as_deref().map(normalize_key).unwrap_or_default();
-        let mut ev_participants: BTreeSet<String> = ev
+        let ev_time = ev
+            .scheduled_time
+            .as_deref()
+            .map(normalize_key)
+            .unwrap_or_default();
+        let ev_target_keys: BTreeSet<String> = ev
+            .targets
+            .iter()
+            .map(|t| normalize_key(t))
+            .filter(|k| !k.is_empty() && *k != ev_init)
+            .collect();
+        let ev_non_init: BTreeSet<String> = ev
             .targets
             .iter()
             .chain(ev.companions.iter())
             .map(|t| normalize_key(t))
-            .filter(|s| !s.is_empty())
+            .filter(|k| !k.is_empty() && *k != ev_init)
             .collect();
-        if !ev_init.is_empty() {
-            ev_participants.insert(ev_init.clone());
+
+        // Hard non-merge guard (a): both have non-empty targets with zero overlap.
+        if !clause_target_keys.is_empty()
+            && !ev_target_keys.is_empty()
+            && !clause_target_keys.iter().any(|t| ev_target_keys.contains(t))
+        {
+            return false;
         }
+        // Hard non-merge guard (b): both have non-empty locations that do not match/contain.
+        if !loc_key.is_empty() && !ev_loc.is_empty() && !locations_compatible(&loc_key, &ev_loc) {
+            return false;
+        }
+        // Hard non-merge guard (c): both have non-empty scheduled times that conflict/differ.
+        if !time_key.is_empty()
+            && !ev_time.is_empty()
+            && !schedules_compatible(&time_key, &ev_time)
+        {
+            return false;
+        }
+
         let same_init = !init_key.is_empty() && init_key == ev_init;
-        let same_loc = !loc_key.is_empty() && loc_key == ev_loc;
-        let participant_overlap = ev_participants
-            .iter()
-            .any(|p| clause_participants.contains(p));
-        (same_init && (participant_overlap || same_loc || clause_participants.is_empty()))
-            || (same_loc && participant_overlap)
+        let locations_match =
+            !loc_key.is_empty() && !ev_loc.is_empty() && locations_compatible(&loc_key, &ev_loc);
+        // Participant overlap strictly EXCLUDES initiator!
+        let non_init_overlap = ev_non_init.iter().any(|p| clause_non_init.contains(p));
+
+        if !clause_target_keys.is_empty() && !ev_target_keys.is_empty() {
+            (same_init && (non_init_overlap || locations_match))
+                || (locations_match && non_init_overlap)
+        } else {
+            // Targets missing on at least one side: NEVER merge solely because initiator matches.
+            // Require matching location, non-initiator participant overlap with matching location,
+            // or close floors with substantive title/entity overlap.
+            if locations_match && (same_init || non_init_overlap) {
+                true
+            } else {
+                same_init
+                    && turn_floor.saturating_sub(ev.last_updated_floor) <= 2
+                    && has_substantive_title_overlap(clause, ev)
+            }
+        }
     })
 }
 
@@ -715,12 +936,26 @@ pub fn extract_branch_episodic_events(
                 combined_clauses.push((c, true));
             }
         }
-        // Only scan prose fallback sentences when summary_text is absent or brief,
-        // bounding scan length per turn for guaranteed sub-millisecond performance.
-        if turn.summary_text.as_deref().map(str::trim).unwrap_or("").is_empty() {
-            let bounded_prose: String = turn.assistant_prose.chars().take(1200).collect();
+        // Keep bounded clean prose signals even when a short summary exists so genuine events
+        // in prose are never silently dropped by a brief summary or foldout label.
+        if !turn.assistant_prose.trim().is_empty() {
+            let cleaned_prose = strip_details_blocks(&turn.assistant_prose);
+            let cap = if turn
+                .summary_text
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                1200
+            } else {
+                600
+            };
+            let bounded_prose: String = cleaned_prose.chars().take(cap).collect();
             for c in split_clauses(&bounded_prose) {
-                combined_clauses.push((c, false));
+                if !combined_clauses.iter().any(|(existing, _)| existing == &c) {
+                    combined_clauses.push((c, false));
+                }
             }
         }
 
@@ -736,7 +971,7 @@ pub fn extract_branch_episodic_events(
                 if ev.status == EpisodicEventStatus::Resolved {
                     continue;
                 }
-                if !clause_relates_to_event(clause, ev) {
+                if !clause_relates_to_event(clause, ev, &actor_hits) {
                     continue;
                 }
 
@@ -876,6 +1111,9 @@ pub fn extract_branch_episodic_events(
                 &targets,
                 &companions,
                 location.as_deref(),
+                scheduled_time.as_deref(),
+                clause,
+                turn.floor,
             ) {
                 let ev = &mut events[existing_idx];
                 push_unique_floor(&mut ev.evidence_floors, turn.floor);
@@ -1076,7 +1314,7 @@ pub fn render_episodic_memory_cue(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    const HEADER: &str = "[近期情节连续性锚点（已确立因果事实；角色可有意装糊涂、试探或推诿，但不得混淆谁是发起者或遗忘已发生的赴约进程）]";
+    const HEADER: &str = "[近期情节线索参考（自动提取自剧情摘要与未决约定，仅供连贯性参考；若与最新正文原文存在出入，一律以最新正文为准）]";
     let mut lines: Vec<String> = vec![HEADER.to_string()];
     let mut included: Vec<EpisodicEvent> = Vec::new();
 
@@ -1230,5 +1468,85 @@ mod tests {
         assert!(cue.is_empty());
         assert_eq!(tokens, 0);
         assert!(included.is_empty());
+    }
+
+    #[test]
+    fn p0_1_extract_inline_summary_tag_ignores_details_foldouts_and_keeps_top_level_summary() {
+        let only_details = "正文段落。\n<details><summary>点击展开角色状态</summary><div>好感：60</div></details>";
+        assert_eq!(
+            extract_inline_summary_tag(only_details),
+            None,
+            "<details><summary> UI foldout must NEVER be extracted as a story summary"
+        );
+
+        let nested_and_real = "正文。\n<details open><summary>折叠状态栏</summary><details><summary>子面板</summary>内容</details></details>\n<summary>实际剧情总结：林晚在港口交出密信。</summary>";
+        assert_eq!(
+            extract_inline_summary_tag(nested_and_real).as_deref(),
+            Some("实际剧情总结：林晚在港口交出密信。"),
+            "top-level story <summary> must be extracted cleanly without mixing in foldout labels"
+        );
+
+        let nya_recap = "<details><summary>角色卡片</summary>x</details>\n<summary_nya~>第12幕：确认线索。</summary_nya~>";
+        assert_eq!(
+            extract_inline_summary_tag(nya_recap).as_deref(),
+            Some("第12幕：确认线索。")
+        );
+    }
+
+    #[test]
+    fn p0_2_same_initiator_distinct_targets_locations_and_schedules_never_false_merge() {
+        let known = vec!["林晚".into(), "沈舟".into(), "苏禾".into()];
+        let turns = vec![
+            EpisodicTurnSignal {
+                node_id: "n5".into(),
+                floor: 5,
+                user_input: None,
+                summary_text: Some("林晚邀请沈舟周一去餐厅共进晚餐。".into()),
+                assistant_prose: String::new(),
+                scene_location: None,
+                scene_time: None,
+                present_actors: vec!["林晚".into(), "沈舟".into()],
+            },
+            EpisodicTurnSignal {
+                node_id: "n8".into(),
+                floor: 8,
+                user_input: None,
+                summary_text: Some("林晚邀请苏禾周五去图书馆查资料。".into()),
+                assistant_prose: String::new(),
+                scene_location: None,
+                scene_time: None,
+                present_actors: vec!["林晚".into(), "苏禾".into()],
+            },
+        ];
+
+        let res = extract_branch_episodic_events(&EpisodicExtractionInput {
+            player_name: "沈舟",
+            known_actors: &known,
+            commitments: &[],
+            obligations: &[],
+            turns: &turns,
+            node_floor_map: &BTreeMap::new(),
+        });
+
+        assert_eq!(
+            res.active_events.len(),
+            2,
+            "same initiator with distinct targets/locations/schedules MUST stay 2 separate events, got: {:?}",
+            res.active_events
+        );
+        let has_restaurant = res.active_events.iter().any(|e| {
+            e.initiator.as_deref() == Some("林晚")
+                && e.targets.contains(&"沈舟".to_string())
+                && e.location.as_deref() == Some("餐厅")
+                && e.scheduled_time.as_deref() == Some("周一")
+        });
+        let has_library = res.active_events.iter().any(|e| {
+            e.initiator.as_deref() == Some("林晚")
+                && e.targets.contains(&"苏禾".to_string())
+                && e.location.as_deref() == Some("图书馆")
+                && e.scheduled_time.as_deref() == Some("周五")
+        });
+        assert!(has_restaurant, "missing Monday restaurant invitation: {:?}", res.active_events);
+        assert!(has_library, "missing Friday library invitation: {:?}", res.active_events);
     }
 }

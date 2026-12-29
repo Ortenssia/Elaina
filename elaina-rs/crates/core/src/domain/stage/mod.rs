@@ -32,7 +32,7 @@ pub use codex::{
     apply_model_profile_to_preset, build_theater_turn_metrics, compute_prompt_prefix_diff,
     default_direct_narrative_preset, default_director_ndjson_preset, default_user_persona,
     extract_tavern_helper_scripts, InjectionPosition, LorebookHitTrace, LorebookPosition,
-    OutputProtocolMode, PrefillMode, PromptAssemblyTrace, PromptBlock, PromptDispatchedMeta,
+    MemoryAuditTrace, OutputProtocolMode, PrefillMode, PromptAssemblyTrace, PromptBlock, PromptDispatchedMeta,
     PromptPrefixDiff, PromptRole, PromptTraceMessage, RegexPlacement, RegexScript,
     RoleMergeStrategy, SamplingParams, SPresetChatSquash, SPresetForcedPostProcessing,
     SPresetOutputPreprocessing, SPresetScriptHook, SPresetToolBinding, TavernHelperButton,
@@ -42,9 +42,9 @@ pub use codex::{
 };
 pub use episodic_memory::{
     extract_branch_episodic_events, extract_inline_summary_tag, render_episodic_memory_cue,
-    BlockedPerspectiveDossierTrace, EpisodicContinuityTrace, EpisodicEvent, EpisodicEventKind,
-    EpisodicEventStatus, EpisodicExtractionInput, EpisodicExtractionResult, EpisodicTurnSignal,
-    EPISODIC_CUE_DEFAULT_MAX_TOKENS, EPISODIC_CUE_HARD_MAX_TOKENS,
+    strip_details_blocks, BlockedPerspectiveDossierTrace, EpisodicContinuityTrace, EpisodicEvent,
+    EpisodicEventKind, EpisodicEventStatus, EpisodicExtractionInput, EpisodicExtractionResult,
+    EpisodicTurnSignal, EPISODIC_CUE_DEFAULT_MAX_TOKENS, EPISODIC_CUE_HARD_MAX_TOKENS,
 };
 pub use living_mind::{
     apply_director_review_action, build_mind_history_page, build_mind_journal_summary,

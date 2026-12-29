@@ -12,7 +12,7 @@ use crate::domain::memory::semantic::cosine_similarity;
 use crate::infra::embedding::local_e5::LocalE5Embedder;
 
 const MAX_CACHED_HISTORY_EMBEDDINGS: usize = 4_096;
-const MAX_EXCERPT_CHARS: usize = 420;
+const MAX_EXCERPT_CHARS: usize = 780;
 
 #[derive(Debug, Clone)]
 pub struct HistoryRagCandidate {
@@ -50,18 +50,60 @@ pub struct RecalledHistoryExcerpt {
 pub struct HistoryRagBudget {
     pub max_excerpts: usize,
     pub max_total_chars: usize,
+    pub encode_max_chars: usize,
     pub semantic_threshold: f32,
     pub lexical_threshold: f32,
 }
 
+/// Alias matching Phase 5.2B planning terminology (`HistoryRagConfig::for_budget_tier`).
+pub type HistoryRagConfig = HistoryRagBudget;
+
+impl HistoryRagBudget {
+    /// Tier-aware evicted-history RAG budget aligned with `TheaterBudgetTier`:
+    /// - `Light`:    3 snippets / 1,800 chars / 1,200-char head+tail encode window
+    /// - `Standard`: 5 snippets / 3,600 chars / 1,800-char head+tail encode window
+    /// - `Deep`:     7 snippets / 5,400 chars / 2,400-char head+tail encode window
+    pub fn for_budget_tier(tier: crate::domain::stage::TheaterBudgetTier) -> Self {
+        match tier {
+            crate::domain::stage::TheaterBudgetTier::Light => Self {
+                max_excerpts: 3,
+                max_total_chars: 1_800,
+                encode_max_chars: 1_200,
+                semantic_threshold: 0.45,
+                lexical_threshold: 0.25,
+            },
+            crate::domain::stage::TheaterBudgetTier::Standard => Self {
+                max_excerpts: 5,
+                max_total_chars: 3_600,
+                encode_max_chars: 1_800,
+                semantic_threshold: 0.45,
+                lexical_threshold: 0.25,
+            },
+            crate::domain::stage::TheaterBudgetTier::Deep => Self {
+                max_excerpts: 7,
+                max_total_chars: 5_400,
+                encode_max_chars: 2_400,
+                semantic_threshold: 0.45,
+                lexical_threshold: 0.25,
+            },
+        }
+    }
+
+    /// Prepare a candidate passage for semantic encoding under this budget's `encode_max_chars`
+    /// cap, preserving head (~45%) and tail (~55%) when truncation is required.
+    pub fn encode_passage(&self, text: &str) -> String {
+        truncate_head_tail_chars(text, self.encode_max_chars.max(256))
+    }
+
+    fn per_excerpt_max_chars(&self) -> usize {
+        (self.max_total_chars / self.max_excerpts.max(1))
+            .clamp(self.max_total_chars.min(240), MAX_EXCERPT_CHARS)
+    }
+}
+
 impl Default for HistoryRagBudget {
     fn default() -> Self {
-        Self {
-            max_excerpts: 3,
-            max_total_chars: 1_200,
-            semantic_threshold: 0.45,
-            lexical_threshold: 0.25,
-        }
+        Self::for_budget_tier(crate::domain::stage::TheaterBudgetTier::Standard)
     }
 }
 
@@ -169,20 +211,21 @@ impl HybridHistoryRetriever {
         if let Some(embedder) = &self.local_e5 {
             if embedder.is_ready() {
                 let mut cached_vecs: HashMap<&str, Vec<f32>> = HashMap::new();
-                let mut missing: Vec<(&str, u64, &str)> = Vec::new();
+                let mut missing: Vec<(&str, u64, String)> = Vec::new();
                 for (cand, text) in &docs {
-                    let hash = content_hash(text);
+                    let encoded_passage = budget.encode_passage(text);
+                    let hash = content_hash(&encoded_passage);
                     if let Some(vec) = self.cache.as_ref().and_then(|c| c.get(&cand.node_id, hash))
                     {
                         cached_vecs.insert(cand.node_id.as_str(), vec);
                     } else {
-                        missing.push((cand.node_id.as_str(), hash, text.as_str()));
+                        missing.push((cand.node_id.as_str(), hash, encoded_passage));
                     }
                 }
                 let mut texts = Vec::with_capacity(missing.len() + 1);
                 texts.push(format!("query: {}", truncate_chars(query_trimmed, 512)));
-                for (_, _, text) in &missing {
-                    texts.push(format!("passage: {}", truncate_chars(text, 900)));
+                for (_, _, encoded_passage) in &missing {
+                    texts.push(format!("passage: {encoded_passage}"));
                 }
                 if let Ok(vectors) = embedder.embed_batch(&texts).await {
                     if vectors.len() == texts.len() {
@@ -216,6 +259,7 @@ impl HybridHistoryRetriever {
             }
         }
 
+        let per_excerpt_cap = budget.per_excerpt_max_chars();
         let mut scored: Vec<RecalledHistoryExcerpt> = Vec::new();
         let total_docs = docs.len() as f32;
         for ((cand, text), lower_doc) in docs.iter().zip(doc_lowers.iter()) {
@@ -237,7 +281,7 @@ impl HybridHistoryRetriever {
             } else {
                 lex_score
             };
-            let excerpt = build_focused_excerpt(text, matched_term, MAX_EXCERPT_CHARS);
+            let excerpt = build_focused_excerpt(text, matched_term, per_excerpt_cap);
             scored.push(RecalledHistoryExcerpt {
                 node_id: cand.node_id.clone(),
                 chapter_index: cand.chapter_index,
@@ -455,14 +499,21 @@ fn build_focused_excerpt(text: &str, matched_term: Option<&str>, max_chars: usiz
     if chars.len() <= max_chars {
         return text.to_string();
     }
+    if max_chars <= 2 {
+        return truncate_head_tail_chars(text, max_chars);
+    }
     if let Some(term) = matched_term {
         let lower_text = text.to_lowercase();
         if let Some(byte_idx) = lower_text.find(term) {
-            let match_char_idx = lower_text[..byte_idx].chars().count();
-            let half = max_chars / 2;
+            let match_char_idx = lower_text[..byte_idx]
+                .chars()
+                .count()
+                .min(chars.len().saturating_sub(1));
+            let inner_budget = max_chars.saturating_sub(2).max(1);
+            let half = inner_budget / 2;
             let start = match_char_idx.saturating_sub(half);
-            let end = (start + max_chars).min(chars.len());
-            let adjusted_start = end.saturating_sub(max_chars);
+            let end = (start + inner_budget).min(chars.len());
+            let adjusted_start = end.saturating_sub(inner_budget);
             let mut out = String::new();
             if adjusted_start > 0 {
                 out.push('…');
@@ -474,7 +525,7 @@ fn build_focused_excerpt(text: &str, matched_term: Option<&str>, max_chars: usiz
             return out;
         }
     }
-    truncate_chars(text, max_chars)
+    truncate_head_tail_chars(text, max_chars)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -486,6 +537,32 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
         }
         out.push(ch);
     }
+    out
+}
+
+/// Preserve both opening setup (~45%) and ending cliffhanger/dialogue (~55%) when a passage
+/// exceeds `max_chars` during semantic encoding or fallback excerption.
+pub fn truncate_head_tail_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 8 {
+        let mut out: String = chars.iter().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        return out;
+    }
+    let sep = "\n…\n";
+    let usable = max_chars.saturating_sub(sep.chars().count());
+    let head_len = (usable * 45) / 100;
+    let tail_len = usable.saturating_sub(head_len);
+    let mut out = String::with_capacity(max_chars + 4);
+    out.extend(&chars[..head_len]);
+    out.push_str(sep);
+    out.extend(&chars[chars.len().saturating_sub(tail_len)..]);
     out
 }
 
@@ -547,5 +624,137 @@ mod tests {
         assert_eq!(cache.get("node_1", h1), Some(vec![0.1, 0.9]));
         assert_eq!(cache.get("node_1", h2), None);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn tier_rag_budgets_scale_and_head_tail_preserves_opening_and_cliffhanger() {
+        use crate::domain::stage::TheaterBudgetTier;
+
+        let light = HistoryRagConfig::for_budget_tier(TheaterBudgetTier::Light);
+        let std = HistoryRagConfig::for_budget_tier(TheaterBudgetTier::Standard);
+        let deep = HistoryRagConfig::for_budget_tier(TheaterBudgetTier::Deep);
+
+        assert_eq!(
+            (light.max_excerpts, light.max_total_chars, light.encode_max_chars),
+            (3, 1_800, 1_200)
+        );
+        assert_eq!(
+            (std.max_excerpts, std.max_total_chars, std.encode_max_chars),
+            (5, 3_600, 1_800)
+        );
+        assert_eq!(
+            (deep.max_excerpts, deep.max_total_chars, deep.encode_max_chars),
+            (7, 5_400, 2_400)
+        );
+        assert_eq!(HistoryRagBudget::default(), std);
+
+        let long_turn = format!(
+            "开篇约定：林晚把铜钥匙交给沈舟。{}尾声悬念：窗外传来急促马蹄声，密信失窃！",
+            "日常细节描写。".repeat(400)
+        );
+        assert!(long_turn.chars().count() > 2_500);
+
+        let encoded = std.encode_passage(&long_turn);
+        assert!(encoded.chars().count() <= 1_800);
+        assert!(encoded.contains("\n…\n"));
+        assert!(encoded.contains("开篇约定：林晚把铜钥匙交给沈舟"));
+        assert!(encoded.contains("尾声悬念：窗外传来急促马蹄声，密信失窃！"));
+
+        // Tail slice (~55%) should be larger than head slice (~45%) to favor ending dialogue/cliffhangers.
+        let (head, tail) = encoded
+            .split_once("\n…\n")
+            .expect("head/tail separator must be present");
+        assert!(tail.chars().count() > head.chars().count());
+
+        // Short text passes through untouched.
+        let short_turn = "短对话无需截断。";
+        assert_eq!(truncate_head_tail_chars(short_turn, 1_800), short_turn);
+    }
+
+    #[test]
+    fn build_focused_excerpt_preserves_head_tail_without_lexical_anchor_and_respects_cap() {
+        let long_turn = format!(
+            "开篇场景：雨夜钟楼下两人立下盟约。{}尾声转折：钟楼暗门开启，藏着银色徽章！",
+            "长段环境铺垫与人物内心独白。".repeat(220)
+        );
+        assert!(long_turn.chars().count() > 2_500);
+
+        // Semantic-only recall (matched_term = None) preserves head + tail instead of head-only truncation.
+        let semantic_excerpt = build_focused_excerpt(&long_turn, None, 720);
+        assert!(semantic_excerpt.chars().count() <= 720);
+        assert!(semantic_excerpt.contains("\n…\n"));
+        assert!(semantic_excerpt.contains("开篇场景：雨夜钟楼下两人立下盟约"));
+        assert!(semantic_excerpt.contains("尾声转折：钟楼暗门开启，藏着银色徽章！"));
+
+        // Lexical match at the tail centers around the ending clue while strictly honoring max_chars.
+        let lexical_excerpt = build_focused_excerpt(&long_turn, Some("银色徽章"), 720);
+        assert!(lexical_excerpt.chars().count() <= 720);
+        assert!(lexical_excerpt.contains("银色徽章"));
+    }
+
+    #[tokio::test]
+    async fn recall_scales_excerpts_and_preserves_ending_clues_across_budget_tiers() {
+        use crate::domain::stage::TheaterBudgetTier;
+
+        let retriever = HybridHistoryRetriever::lexical_only();
+        let filler = "港口雾气沉沉，海浪拍打着石阶与灯塔底座。".repeat(130); // > 2,600 chars
+        let candidates: Vec<HistoryRagCandidate> = (1..=8)
+            .map(|idx| HistoryRagCandidate {
+                node_id: format!("n{idx}"),
+                chapter_index: idx,
+                time_label: Some(format!("第{idx}幕")),
+                user_text: format!("开篇询问第{idx}号港口档案。"),
+                assistant_text: format!(
+                    "开篇铺垫第{idx}幕。{filler}尾声线索：琥珀灯塔密室第{idx}把密钥埋在礁石下！"
+                ),
+            })
+            .collect();
+
+        for cand in &candidates {
+            assert!(cand.combined_text().chars().count() > 2_500);
+        }
+
+        let query = "请回忆琥珀灯塔密室的密钥埋在哪里？";
+
+        let light_hits = retriever
+            .recall(
+                &candidates,
+                query,
+                HistoryRagConfig::for_budget_tier(TheaterBudgetTier::Light),
+            )
+            .await;
+        let std_hits = retriever
+            .recall(
+                &candidates,
+                query,
+                HistoryRagConfig::for_budget_tier(TheaterBudgetTier::Standard),
+            )
+            .await;
+        let deep_hits = retriever
+            .recall(
+                &candidates,
+                query,
+                HistoryRagConfig::for_budget_tier(TheaterBudgetTier::Deep),
+            )
+            .await;
+
+        assert_eq!(light_hits.len(), 3);
+        assert_eq!(std_hits.len(), 5);
+        assert_eq!(deep_hits.len(), 7);
+
+        let total_chars = |hits: &[RecalledHistoryExcerpt]| -> usize {
+            hits.iter().map(|h| h.excerpt.chars().count()).sum()
+        };
+        assert!(total_chars(&light_hits) <= 1_800);
+        assert!(total_chars(&std_hits) <= 3_600);
+        assert!(total_chars(&deep_hits) <= 5_400);
+
+        for hit in light_hits.iter().chain(std_hits.iter()).chain(deep_hits.iter()) {
+            assert!(
+                hit.excerpt.contains("琥珀灯塔密室"),
+                "ending clue must survive recall on >2,500-char turn: {}",
+                hit.excerpt
+            );
+        }
     }
 }

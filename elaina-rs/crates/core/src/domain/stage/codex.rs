@@ -1195,6 +1195,29 @@ pub struct PromptPrefixDiff {
     pub curr_snippet: Option<String>,
 }
 
+/// Phase 5.2B (P1-2): Per-turn Memory Audit telemetry attached to `PromptAssemblyTrace`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryAuditTrace {
+    pub total_branch_floors: usize,
+    #[serde(default)]
+    pub retained_raw_floors: Vec<usize>,
+    #[serde(default)]
+    pub evicted_raw_floors: Vec<usize>,
+    #[serde(default)]
+    pub compressed_floors: Vec<usize>,
+    #[serde(default)]
+    pub chronicle_covered_floors: Vec<usize>,
+    #[serde(default)]
+    pub rag_recalled_floors: Vec<usize>,
+    pub rag_injected_chars: usize,
+    #[serde(default)]
+    pub episodic_source_floors: Vec<usize>,
+    pub active_dossier_count: usize,
+    pub history_budget_tokens: usize,
+    pub history_used_tokens: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptAssemblyTrace {
@@ -1235,6 +1258,12 @@ pub struct PromptAssemblyTrace {
         skip_serializing_if = "Option::is_none"
     )]
     pub episodic_continuity: Option<super::episodic_memory::EpisodicContinuityTrace>,
+    #[serde(
+        default,
+        rename = "memoryAudit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub memory_audit: Option<MemoryAuditTrace>,
 }
 
 const PREFIX_DIFF_SNIPPET_MAX_CHARS: usize = 160;
@@ -2178,6 +2207,7 @@ mod tests {
             world_inference_trace: None,
             runtime_status: None,
             episodic_continuity: None,
+            memory_audit: None,
         };
 
         let turn1 = mk_trace(vec![

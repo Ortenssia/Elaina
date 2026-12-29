@@ -146,6 +146,8 @@ struct DraftMessage {
     /// True ONLY for chat-history turns and the current user message (which already ran
     /// `UserInput`/`AiOutput` regexes and participate in SillyTavern chat depth numbering).
     from_chat_history: bool,
+    /// Optional 1-based index into `input.history` for per-turn memory-audit compression tracking.
+    history_turn_index: Option<usize>,
     /// When true, structurally exempt from `PromptOnly` regex scripts (e.g. fenced `@D2` world cues).
     skip_prompt_only_regex: bool,
 }
@@ -159,6 +161,7 @@ impl DraftMessage {
             attachments: Vec::new(),
             cached_tokens: None,
             from_chat_history: false,
+            history_turn_index: None,
             skip_prompt_only_regex: false,
         }
     }
@@ -176,6 +179,7 @@ impl DraftMessage {
             attachments,
             cached_tokens: None,
             from_chat_history: false,
+            history_turn_index: None,
             skip_prompt_only_regex: false,
         }
     }
@@ -188,6 +192,7 @@ impl DraftMessage {
             attachments: Vec::new(),
             cached_tokens: None,
             from_chat_history: true,
+            history_turn_index: None,
             skip_prompt_only_regex: false,
         }
     }
@@ -205,8 +210,14 @@ impl DraftMessage {
             attachments,
             cached_tokens: None,
             from_chat_history: true,
+            history_turn_index: None,
             skip_prompt_only_regex: false,
         }
+    }
+
+    fn with_history_turn_index(mut self, turn_idx_1based: usize) -> Self {
+        self.history_turn_index = Some(turn_idx_1based);
+        self
     }
 
     fn token_count_with_overhead(&mut self) -> usize {
@@ -1906,14 +1917,21 @@ pub fn assemble_theater_prompt_with_extras(
             }
         }
     }
+    let mut rag_recalled_floors: Vec<usize> = Vec::new();
+    let mut rag_injected_chars: usize = 0;
     if !input.recalled_memories.is_empty() {
         let mut lines = Vec::with_capacity(input.recalled_memories.len());
         for item in input.recalled_memories {
+            if item.chapter_index > 0 {
+                rag_recalled_floors.push(item.chapter_index);
+            }
             lines.push(format_recalled_history_excerpt(item));
         }
         let active_stat = input.stat_data.or(cbs_state.stat_data);
         let current_time_label = active_stat.and_then(extract_story_time_label_from_stat_data);
         let rag_heading = format_recalled_memories_heading(current_time_label.as_deref());
+        let rag_body = format!("{rag_heading}\n{}", lines.join("\n\n"));
+        rag_injected_chars = rag_body.chars().count();
         // Sink per-turn history RAG excerpts to `@D1` (order 86, between stage state 84 and
         // Memory Ledger 88) so dynamic RAG hits never invalidate pre-history or history KV cache.
         depth_injections.push(
@@ -1925,7 +1943,7 @@ pub fn assemble_theater_prompt_with_extras(
                     "历史RAG · 远古剧情精准召回 ({} 段 @D1)",
                     input.recalled_memories.len()
                 ),
-                format!("{rag_heading}\n{}", lines.join("\n\n")),
+                rag_body,
             )
             .with_shed_tier(ShedPriority::RecalledMemories)
             .with_coalesce_native_d1(),
@@ -2812,10 +2830,12 @@ pub fn assemble_theater_prompt_with_extras(
     //    oldest turns so the remaining history sits at `<= 82%` of `history_token_budget` (keeping
     //    at least the most recent 2 turns unless 2 turns exceed 100% budget; always keeping >= 1).
     struct RenderedHistoryTurn {
+        turn_index_1based: usize,
         node_id: Option<String>,
         msgs: Vec<DraftMessage>,
         tokens: usize,
         pruned_status: bool,
+        depth_compressed: bool,
         applied_regex_names: Vec<String>,
         warnings: Vec<String>,
     }
@@ -2930,17 +2950,30 @@ pub fn assemble_theater_prompt_with_extras(
             * STATUS_PRUNE_STRIDE
     };
 
+    let has_depth_compression_script_hit = |applied: &[String]| -> bool {
+        if applied.is_empty() {
+            return false;
+        }
+        input.regex_scripts.iter().any(|s| {
+            s.enabled
+                && s.min_depth.is_some()
+                && applied.iter().any(|name| name == &s.name || name == &s.id)
+        })
+    };
+
     let mut rendered_turns: Vec<RenderedHistoryTurn> =
         Vec::with_capacity(candidate_slice.len());
     let mut abs_stage_idx = abs_stage_offset;
     for (offset, pair) in candidate_slice.iter().enumerate() {
         let orig_idx = candidate_start + offset;
+        let turn_index_1based = orig_idx + 1;
         let rev_idx = total_history_len.saturating_sub(1 + orig_idx);
         let (user_st_depth, ai_st_depth) = msg_depths[offset];
         let mut turn_msgs = Vec::new();
         let mut turn_regex_names = Vec::new();
         let mut turn_warnings = Vec::new();
         let mut pruned_status = false;
+        let mut depth_compressed = false;
 
         let u_trimmed = pair.user_text.as_deref().map(str::trim).unwrap_or("");
         let pair_attachments: Vec<String> = pair
@@ -2950,6 +2983,7 @@ pub fn assemble_theater_prompt_with_extras(
             .filter(|s| !s.is_empty())
             .collect();
         if !u_trimmed.is_empty() || !pair_attachments.is_empty() {
+            let before_chars = u_trimmed.chars().count();
             let rx = apply_regex_scripts_with_context(
                 u_trimmed,
                 input.regex_scripts,
@@ -2958,14 +2992,22 @@ pub fn assemble_theater_prompt_with_extras(
                 user_st_depth,
                 Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
             );
+            if rx.output.chars().count() < before_chars
+                && has_depth_compression_script_hit(&rx.applied_names)
+            {
+                depth_compressed = true;
+            }
             turn_regex_names.extend(rx.applied_names);
             turn_warnings.extend(rx.warnings);
-            turn_msgs.push(DraftMessage::new_chat_with_attachments(
-                PromptRole::User,
-                format!("历史玩家 #{rev_idx}"),
-                rx.output,
-                pair_attachments,
-            ));
+            turn_msgs.push(
+                DraftMessage::new_chat_with_attachments(
+                    PromptRole::User,
+                    format!("历史玩家 #{rev_idx}"),
+                    rx.output,
+                    pair_attachments,
+                )
+                .with_history_turn_index(turn_index_1based),
+            );
         }
         let assistant_trimmed = pair.assistant_text.trim();
         if !assistant_trimmed.is_empty() {
@@ -2982,6 +3024,7 @@ pub fn assemble_theater_prompt_with_extras(
             } else {
                 assistant_trimmed.to_string()
             };
+            let before_chars = candidate_text.chars().count();
             let rx = apply_regex_scripts_with_context(
                 &candidate_text,
                 input.regex_scripts,
@@ -2990,23 +3033,33 @@ pub fn assemble_theater_prompt_with_extras(
                 ai_st_depth,
                 Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
             );
+            if rx.output.chars().count() < before_chars
+                && has_depth_compression_script_hit(&rx.applied_names)
+            {
+                depth_compressed = true;
+            }
             turn_regex_names.extend(rx.applied_names);
             turn_warnings.extend(rx.warnings);
-            turn_msgs.push(DraftMessage::new_chat(
-                PromptRole::Assistant,
-                format!("历史角色 #{rev_idx}"),
-                rx.output,
-            ));
+            turn_msgs.push(
+                DraftMessage::new_chat(
+                    PromptRole::Assistant,
+                    format!("历史角色 #{rev_idx}"),
+                    rx.output,
+                )
+                .with_history_turn_index(turn_index_1based),
+            );
         }
         let turn_tokens: usize = turn_msgs
             .iter_mut()
             .map(DraftMessage::token_count_with_overhead)
             .sum();
         rendered_turns.push(RenderedHistoryTurn {
+            turn_index_1based,
             node_id: pair.node_id.clone(),
             msgs: turn_msgs,
             tokens: turn_tokens,
             pruned_status,
+            depth_compressed,
             applied_regex_names: turn_regex_names,
             warnings: turn_warnings,
         });
@@ -3161,6 +3214,11 @@ pub fn assemble_theater_prompt_with_extras(
                     }
                     if !accepted.is_empty() {
                         accepted.sort_by_key(|(chapter_idx, _)| *chapter_idx);
+                        for (chapter_idx, _) in &accepted {
+                            if *chapter_idx > 0 {
+                                rag_recalled_floors.push(*chapter_idx);
+                            }
+                        }
                         let added_count = accepted.len();
                         let joined_new = accepted
                             .into_iter()
@@ -3173,6 +3231,7 @@ pub fn assemble_theater_prompt_with_extras(
                                 existing.content.push_str("\n\n");
                             }
                             existing.content.push_str(&joined_new);
+                            rag_injected_chars = existing.content.chars().count();
                             existing.cached_tokens = None;
                             let next_total =
                                 input.recalled_memories.len().saturating_add(added_count);
@@ -3180,13 +3239,15 @@ pub fn assemble_theater_prompt_with_extras(
                                 format!("历史RAG · 远古剧情精准召回 ({next_total} 段 @D1)");
                             next_total
                         } else {
+                            let rag_body = format!("{rag_heading}\n{joined_new}");
+                            rag_injected_chars = rag_body.chars().count();
                             depth_injections.push(
                                 DepthInjection::new(
                                     1,
                                     86,
                                     PromptRole::System,
                                     format!("历史RAG · 远古剧情精准召回 ({added_count} 段 @D1)"),
-                                    format!("{rag_heading}\n{joined_new}"),
+                                    rag_body,
                                 )
                                 .with_shed_tier(ShedPriority::RecalledMemories)
                                 .with_coalesce_native_d1(),
@@ -3206,14 +3267,27 @@ pub fn assemble_theater_prompt_with_extras(
     let mut history_turns_included = 0usize;
     let mut pruned_status_turns = 0usize;
     let mut first_retained_node_id: Option<String> = None;
+    let mut retained_raw_floors: Vec<usize> = Vec::new();
+    let mut evicted_raw_floors: Vec<usize> = (1..=candidate_start).collect();
+    let mut compressed_floors: Vec<usize> = Vec::new();
+    let mut history_used_tokens: usize = 0;
 
-    for turn in rendered_turns.into_iter().skip(drop_count) {
+    for (idx, turn) in rendered_turns.into_iter().enumerate() {
+        if idx < drop_count {
+            evicted_raw_floors.push(turn.turn_index_1based);
+            continue;
+        }
         if history_turns_included == 0 {
             first_retained_node_id = turn.node_id.clone();
         }
         if turn.pruned_status {
             pruned_status_turns += 1;
         }
+        if turn.depth_compressed {
+            compressed_floors.push(turn.turn_index_1based);
+        }
+        retained_raw_floors.push(turn.turn_index_1based);
+        history_used_tokens = history_used_tokens.saturating_add(turn.tokens);
         applied_regex_names.extend(turn.applied_regex_names);
         warnings.extend(turn.warnings);
         selected_history.extend(turn.msgs);
@@ -3247,6 +3321,7 @@ pub fn assemble_theater_prompt_with_extras(
             attachments: current_attachments,
             cached_tokens: Some(effective_user_tokens),
             from_chat_history: true,
+            history_turn_index: None,
             skip_prompt_only_regex: false,
         });
     }
@@ -3333,6 +3408,7 @@ pub fn assemble_theater_prompt_with_extras(
                 attachments: Vec::new(),
                 cached_tokens: inj.cached_tokens,
                 from_chat_history: false,
+                history_turn_index: None,
                 skip_prompt_only_regex: inj.skip_prompt_only_regex,
             },
             can_coalesce,
@@ -3480,6 +3556,7 @@ pub fn assemble_theater_prompt_with_extras(
                     continue;
                 }
             }
+            let before_chars = msg.content.chars().count();
             let rx = apply_regex_scripts_with_context(
                 &msg.content,
                 scripts_for_msg,
@@ -3489,6 +3566,13 @@ pub fn assemble_theater_prompt_with_extras(
                 Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
             );
             if rx.output != msg.content {
+                if let Some(turn_idx_1based) = msg.history_turn_index {
+                    if rx.output.chars().count() < before_chars
+                        && has_depth_compression_script_hit(&rx.applied_names)
+                    {
+                        compressed_floors.push(turn_idx_1based);
+                    }
+                }
                 msg.content = rx.output;
                 msg.cached_tokens = None;
             }
@@ -3560,6 +3644,57 @@ pub fn assemble_theater_prompt_with_extras(
     applied_regex_names.sort();
     applied_regex_names.dedup();
 
+    retained_raw_floors.sort_unstable();
+    retained_raw_floors.dedup();
+    evicted_raw_floors.sort_unstable();
+    evicted_raw_floors.dedup();
+    compressed_floors.sort_unstable();
+    compressed_floors.dedup();
+    let rag_still_present = !applied_regex_names.is_empty()
+        && applied_regex_names
+            .iter()
+            .any(|name| name.starts_with("历史精准召回 (RAG · "));
+    if !rag_still_present {
+        rag_recalled_floors.clear();
+        rag_injected_chars = 0;
+    } else {
+        rag_recalled_floors.sort_unstable();
+        rag_recalled_floors.dedup();
+    }
+    let mut episodic_source_floors: Vec<usize> = extras
+        .episodic_continuity_trace
+        .filter(|t| t.injected)
+        .map(|t| {
+            t.events
+                .iter()
+                .flat_map(|ev| ev.evidence_floors.iter().copied())
+                .filter(|&f| f > 0)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    episodic_source_floors.sort_unstable();
+    episodic_source_floors.dedup();
+    let active_dossier_count = lore_traces
+        .iter()
+        .filter(|h| {
+            h.entry_id.starts_with("__elaina_persona_dossier_")
+                || h.entry_id.starts_with("__elaina_living_mind_cue_")
+        })
+        .count();
+    let memory_audit = crate::domain::stage::MemoryAuditTrace {
+        total_branch_floors: total_history_len.saturating_add(input.hidden_archived_turns),
+        retained_raw_floors,
+        evicted_raw_floors,
+        compressed_floors,
+        chronicle_covered_floors: Vec::new(),
+        rag_recalled_floors,
+        rag_injected_chars,
+        episodic_source_floors,
+        active_dossier_count,
+        history_budget_tokens: history_token_budget,
+        history_used_tokens,
+    };
+
     let trace = PromptAssemblyTrace {
         preset_id: preset.id.clone(),
         preset_name: preset.name.clone(),
@@ -3580,6 +3715,7 @@ pub fn assemble_theater_prompt_with_extras(
         world_inference_trace: effective_world_diagnostic,
         runtime_status: None,
         episodic_continuity: extras.episodic_continuity_trace.cloned(),
+        memory_audit: Some(memory_audit),
     };
 
     AssembledPrompt {

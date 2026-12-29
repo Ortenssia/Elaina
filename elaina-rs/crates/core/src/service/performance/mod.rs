@@ -49,8 +49,8 @@ pub use chatu8_preset::{
 };
 pub use ejs_template::{evaluate_ejs_template, EjsEvalContext, EjsEvalResult};
 pub use history_rag::{
-    HistoryEmbeddingCache, HistoryRagBudget, HistoryRagCandidate, HybridHistoryRetriever,
-    RecalledHistoryExcerpt,
+    HistoryEmbeddingCache, HistoryRagBudget, HistoryRagCandidate, HistoryRagConfig,
+    HybridHistoryRetriever, RecalledHistoryExcerpt,
 };
 pub use lorebook_retriever::{HybridLorebookRetriever, LorebookEmbeddingCache};
 pub use memory_table::{

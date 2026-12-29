@@ -588,7 +588,7 @@ async fn p0_2_p0_3_multi_floor_invitation_arc_injects_compact_d1_cue_with_zero_l
     if let Some(user_pos) = cue_msg.content.find("我迈步进入二楼茶室落座。") {
         let cue_pos = cue_msg
             .content
-            .find("近期情节连续性锚点")
+            .find("近期情节线索参考")
             .expect("cue header inside merged trailing message");
         assert!(
             cue_pos < user_pos,

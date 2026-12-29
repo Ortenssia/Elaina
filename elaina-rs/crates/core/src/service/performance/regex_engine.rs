@@ -454,7 +454,7 @@ pub fn apply_regex_scripts_with_context(
             if matches!(script.substitute_regex, 1 | 2) && spec.pattern.contains("{{") {
                 if let Some((ctx, ref mut state, ref mut roll_seq)) = cbs.as_mut() {
                     Some(expand_find_regex_macros(
-                        spec.pattern,
+                        spec.pattern.as_ref(),
                         script.substitute_regex == 2,
                         ctx,
                         state,
@@ -474,7 +474,7 @@ pub fn apply_regex_scripts_with_context(
             && !script.markdown_only
             && script.replace_string.trim().is_empty()
         {
-            let active_pattern = pattern_owned.as_deref().unwrap_or(spec.pattern);
+            let active_pattern = pattern_owned.as_deref().unwrap_or(spec.pattern.as_ref());
             if active_pattern.contains(r"\[") {
                 if let Some(neutralized) =
                     neutralize_prompt_only_shell_strip(active_pattern, &declared_display_tags)
@@ -506,7 +506,7 @@ pub fn apply_regex_scripts_with_context(
             }
         }
 
-        let pattern = pattern_owned.as_deref().unwrap_or(spec.pattern);
+        let pattern = pattern_owned.as_deref().unwrap_or(spec.pattern.as_ref());
 
         let re = match CompiledScriptRegex::compile_cached(
             pattern,
@@ -959,7 +959,7 @@ fn collect_declared_display_bracket_tags(scripts: &[RegexScript]) -> HashSet<Str
         if !spec.pattern.contains(r"\[") {
             continue;
         }
-        let (_, body) = peel_inline_flag_prefix(spec.pattern);
+        let (_, body) = peel_inline_flag_prefix(spec.pattern.as_ref());
         let (unwrapped, _) = unwrap_outer_non_capturing_group(body);
         for branch in split_top_level_alternations(unwrapped) {
             extract_paired_bracket_tags_in_branch(branch, &mut declared);
@@ -1266,8 +1266,143 @@ fn expand_match_macro_for_js(raw: &str) -> String {
     MATCH_MACRO_RE.replace_all(raw, "$$&").into_owned()
 }
 
+fn is_double_escaped_shorthand_trigger(byte: u8) -> bool {
+    matches!(byte, b's' | b'S' | b'd' | b'D' | b'w' | b'W' | b'/')
+}
+
+fn is_standard_regex_escape_meta(byte: u8) -> bool {
+    matches!(
+        byte,
+        b's' | b'S'
+            | b'd'
+            | b'D'
+            | b'w'
+            | b'W'
+            | b'b'
+            | b'B'
+            | b't'
+            | b'r'
+            | b'n'
+            | b'v'
+            | b'/'
+            | b'('
+            | b')'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'?'
+            | b'*'
+            | b'+'
+            | b'.'
+            | b'^'
+            | b'$'
+            | b'|'
+    )
+}
+
+fn build_repaired_double_escaped_js_regex_candidate(pattern: &str) -> Option<String> {
+    if !pattern.contains(r"\\") {
+        return None;
+    }
+
+    let bytes = pattern.as_bytes();
+    let mut has_double_escaped_shorthand = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < bytes.len() && bytes[i] == b'\\' {
+            i += 1;
+        }
+        let slash_count = i - run_start;
+        if let Some(&next) = bytes.get(i) {
+            if slash_count % 2 == 1 && is_standard_regex_escape_meta(next) {
+                // Legitimate single-escaped regex token (including odd runs like `\\\w` =
+                // literal `\` followed by `\w`) proves the pattern was not uniformly double-escaped.
+                return None;
+            }
+            if slash_count == 2 && is_double_escaped_shorthand_trigger(next) {
+                has_double_escaped_shorthand = true;
+            }
+        }
+    }
+
+    if !has_double_escaped_shorthand {
+        return None;
+    }
+
+    let mut out = String::with_capacity(pattern.len());
+    let mut cursor = 0usize;
+    i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < bytes.len() && bytes[i] == b'\\' {
+            i += 1;
+        }
+        let slash_count = i - run_start;
+        if slash_count == 2 && bytes.get(i).copied().is_some_and(is_standard_regex_escape_meta) {
+            out.push_str(&pattern[cursor..run_start]);
+            out.push('\\');
+            cursor = i;
+        }
+    }
+    out.push_str(&pattern[cursor..]);
+    (out != pattern).then_some(out)
+}
+
+/// Conservatively repairs a JS `/.../` regex pattern that was uniformly double-escaped
+/// (for example via copy-pasting raw JSON into a SillyTavern regex field, turning `[\s\S]`
+/// into `[\\s\\S]` and `<\/summary>` into `<\\/summary>`).
+///
+/// Triggers ONLY when:
+/// 1. The pattern contains at least one double-escaped shorthand/slash token (`\\s`, `\\S`,
+///    `\\d`, `\\D`, `\\w`, `\\W`, `\\/`);
+/// 2. The pattern contains NO legitimate single-escaped standard regex metacharacter tokens
+///    (odd backslash runs like `\s`, `\/`, `\\\w`), avoiding false positives on literal-backslash
+///    regexes;
+/// 3. Unescaping one layer of `\\` before standard regex metacharacters
+///    (`sSdDwWbBtrnv/()[]{}?*+.^$|`) compiles cleanly under `CompiledScriptRegex` (including
+///    the `BoaJs` variable-length lookbehind tier).
+pub fn repair_double_escaped_js_regex_pattern(pattern: &str) -> Option<String> {
+    let candidate = build_repaired_double_escaped_js_regex_candidate(pattern)?;
+    let compiles =
+        CompiledScriptRegex::compile_cached(&candidate, false, false, false, true, false).is_ok()
+            || CompiledScriptRegex::compile_cached(&candidate, false, false, false, true, true)
+                .is_ok();
+    compiles.then_some(candidate)
+}
+
+fn repair_double_escaped_js_regex_pattern_with_flags(
+    pattern: &str,
+    case_insensitive: bool,
+    multi_line: bool,
+    dot_matches_new_line: bool,
+    global: bool,
+    unicode: bool,
+) -> Option<String> {
+    let candidate = build_repaired_double_escaped_js_regex_candidate(pattern)?;
+    let compiles = CompiledScriptRegex::compile_cached(
+        &candidate,
+        case_insensitive,
+        multi_line,
+        dot_matches_new_line,
+        global,
+        unicode,
+    )
+    .is_ok();
+    compiles.then_some(candidate)
+}
+
 struct ParsedRegexSpec<'a> {
-    pattern: &'a str,
+    pattern: std::borrow::Cow<'a, str>,
     case_insensitive: bool,
     multi_line: bool,
     dot_matches_new_line: bool,
@@ -1285,21 +1420,36 @@ fn parse_js_or_plain_regex(raw: &str) -> ParsedRegexSpec<'_> {
                     .bytes()
                     .all(|b| matches!(b, b'i' | b'g' | b'm' | b'u' | b's' | b'y' | b'd' | b'v'))
                 {
+                    let case_insensitive = flags.contains('i');
+                    let multi_line = flags.contains('m');
+                    let dot_matches_new_line = flags.contains('s');
+                    // Match JS non-global semantics when `/pat/` omits `g`.
+                    let global = flags.contains('g');
+                    let unicode = flags.contains('u') || flags.contains('v');
+                    let pattern = repair_double_escaped_js_regex_pattern_with_flags(
+                        pat,
+                        case_insensitive,
+                        multi_line,
+                        dot_matches_new_line,
+                        global,
+                        unicode,
+                    )
+                    .map(std::borrow::Cow::Owned)
+                    .unwrap_or(std::borrow::Cow::Borrowed(pat));
                     return ParsedRegexSpec {
-                        pattern: pat,
-                        case_insensitive: flags.contains('i'),
-                        multi_line: flags.contains('m'),
-                        dot_matches_new_line: flags.contains('s'),
-                        // Match JS non-global semantics when `/pat/` omits `g`.
-                        global: flags.contains('g'),
-                        unicode: flags.contains('u') || flags.contains('v'),
+                        pattern,
+                        case_insensitive,
+                        multi_line,
+                        dot_matches_new_line,
+                        global,
+                        unicode,
                     };
                 }
             }
         }
     }
     ParsedRegexSpec {
-        pattern: raw,
+        pattern: std::borrow::Cow::Borrowed(raw),
         case_insensitive: false,
         multi_line: false,
         dot_matches_new_line: false,
@@ -2247,6 +2397,210 @@ mod tests {
             report.warnings[0].contains("[SYS]") && report.warnings[0].contains("分离式剥壳规则"),
             "warning: {:?}",
             report.warnings
+        );
+    }
+
+    #[test]
+    fn repairs_double_escaped_summary_pruner_with_min_depth_and_skips_details_foldouts() {
+        let double_escaped_find =
+            "/[\\\\s\\\\S]*?(?<!<details>\\\\s*)<summary>([\\\\s\\\\S]*?)<\\\\/summary>[\\\\s\\\\S]*/g";
+        let expected_repaired =
+            r"[\s\S]*?(?<!<details>\s*)<summary>([\s\S]*?)<\/summary>[\s\S]*";
+
+        assert_eq!(
+            repair_double_escaped_js_regex_pattern(
+                r"[\\s\\S]*?(?<!<details>\\s*)<summary>([\\s\\S]*?)<\\/summary>[\\s\\S]*"
+            )
+            .as_deref(),
+            Some(expected_repaired)
+        );
+        // Already single-escaped pattern must return None (no redundant rewrite).
+        assert_eq!(
+            repair_double_escaped_js_regex_pattern(expected_repaired),
+            None
+        );
+
+        let scripts = vec![RegexScript {
+            id: "prune_summary_double_escaped".into(),
+            name: "修剪小总结".into(),
+            enabled: true,
+            find_regex: double_escaped_find.into(),
+            replace_string: "<summary>$1</summary>".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: false,
+            prompt_only: true,
+            run_on_edit: false,
+            min_depth: Some(24),
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        }];
+
+        let story_turn = "长篇剧情正文第一段。\n第二段对话。\n<summary>角色在图书馆交换了线索</summary>\n<status>HP 100</status>";
+
+        // Below min_depth=24: untouched.
+        let recent = apply_regex_scripts_with_depth(
+            story_turn,
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(23),
+        );
+        assert!(recent.warnings.is_empty(), "warnings: {:?}", recent.warnings);
+        assert_eq!(recent.output, story_turn);
+        assert!(recent.applied_names.is_empty());
+
+        // At min_depth=24: repaired pattern compiles via BoaJs and compresses to <summary>.
+        let deep = apply_regex_scripts_with_depth(
+            story_turn,
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(24),
+        );
+        assert!(deep.warnings.is_empty(), "warnings: {:?}", deep.warnings);
+        assert_eq!(deep.output, "<summary>角色在图书馆交换了线索</summary>");
+        assert_eq!(deep.applied_names, vec!["修剪小总结"]);
+
+        // UI foldout `<details><summary>...</summary>...</details>` alone must NOT be matched.
+        let foldout_only = "正文描述。\n<details>\n  <summary>点击展开角色状态</summary>\n  <div>好感度 80</div>\n</details>";
+        let foldout_rep = apply_regex_scripts_with_depth(
+            foldout_only,
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(25),
+        );
+        assert!(
+            foldout_rep.warnings.is_empty(),
+            "warnings: {:?}",
+            foldout_rep.warnings
+        );
+        assert_eq!(foldout_rep.output, foldout_only);
+        assert!(foldout_rep.applied_names.is_empty());
+
+        // Mixed turn: skips `<details><summary>` foldout and compresses to the standalone `<summary>`.
+        let mixed_turn = concat!(
+            "<details>\n  <summary>点击展开状态栏</summary>\n  <div>状态</div>\n</details>\n",
+            "主线剧情推进。\n",
+            "<summary>真正的小总结内容</summary>\n",
+            "尾注"
+        );
+        let mixed_rep = apply_regex_scripts_with_depth(
+            mixed_turn,
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(24),
+        );
+        assert!(
+            mixed_rep.warnings.is_empty(),
+            "warnings: {:?}",
+            mixed_rep.warnings
+        );
+        assert_eq!(mixed_rep.output, "<summary>真正的小总结内容</summary>");
+    }
+
+    #[test]
+    fn double_escaped_repair_preserves_literal_backslash_plain_and_invalid_regexes() {
+        // 1. Legitimate literal-backslash + shorthand (`C:\\Users\\\w+`) must NOT be repaired.
+        assert_eq!(
+            repair_double_escaped_js_regex_pattern(r"C:\\Users\\\w+"),
+            None
+        );
+        // 2. Legitimate literal backslashes (`/\\\\/` and `/\\/`) must NOT be repaired.
+        assert_eq!(repair_double_escaped_js_regex_pattern(r"\\\\"), None);
+        assert_eq!(repair_double_escaped_js_regex_pattern(r"\\"), None);
+        // 3. Mixed single-escaped + double-escaped tokens must NOT be repaired.
+        assert_eq!(
+            repair_double_escaped_js_regex_pattern(r"C:\\src\/\w+"),
+            None
+        );
+        assert_eq!(
+            repair_double_escaped_js_regex_pattern(r"C:\\Users\\docs\\file\.txt"),
+            None
+        );
+        // 4. Invalid syntax after unescaping must return None.
+        assert_eq!(
+            repair_double_escaped_js_regex_pattern(r"[\\s\\S]*?((unclosed"),
+            None
+        );
+
+        let scripts = vec![
+            RegexScript {
+                id: "win_path".into(),
+                name: "Windows Path".into(),
+                enabled: true,
+                find_regex: r"/C:\\Users\\\w+/g".into(),
+                replace_string: "<PATH>".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "double_bs".into(),
+                name: "Literal Double Backslash".into(),
+                enabled: true,
+                find_regex: r"/\\\\/g".into(),
+                replace_string: "/".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            // Plain (non-`/…/`) regex must NOT trigger JS double-escape repair.
+            RegexScript {
+                id: "plain_non_js".into(),
+                name: "Plain Non-JS Regex".into(),
+                enabled: true,
+                find_regex: r"<tag>[\\s\\S]*?<\\/tag>".into(),
+                replace_string: "REPLACED".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            // Double-escaped JS regex with multiple standard metacharacters repairs cleanly.
+            RegexScript {
+                id: "double_escaped_meta".into(),
+                name: "Double Escaped Meta".into(),
+                enabled: true,
+                find_regex: r"/\\[TURN\\s+\\d+\\]\\b(\\w+)/g".into(),
+                replace_string: "T:$1".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        let rep = apply_regex_scripts(
+            r"Path C:\Users\alice keeps \single and turns \\ into slash; <tag>中文不动</tag> [TURN 12]hero",
+            &scripts,
+            RegexPlacement::PromptOnly,
+            false,
+        );
+        assert!(rep.warnings.is_empty(), "warnings: {:?}", rep.warnings);
+        assert_eq!(
+            rep.output,
+            r"Path <PATH> keeps \single and turns / into slash; <tag>中文不动</tag> T:hero"
         );
     }
 }
