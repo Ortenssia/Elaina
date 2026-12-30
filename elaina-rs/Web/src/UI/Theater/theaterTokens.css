@@ -38,6 +38,8 @@
   --th-accent-soft: rgba(158, 59, 73, 0.1);
   --th-danger: #9e3b49;
   --th-danger-soft: rgba(158, 59, 73, 0.12);
+  --th-fork-accent: #b45309;
+  --th-fork-soft: rgba(180, 83, 9, 0.12);
 
   /* Shape & Elevation */
   --th-radius-control: 7px;
@@ -112,6 +114,8 @@
   --th-accent-soft: rgba(216, 185, 134, 0.16);
   --th-danger: #f87171;
   --th-danger-soft: rgba(248, 113, 113, 0.16);
+  --th-fork-accent: #fbbf24;
+  --th-fork-soft: rgba(251, 191, 36, 0.16);
 
   --th-radius-control: 8px;
   --th-radius-card: 12px;
@@ -140,6 +144,8 @@
   --th-accent-soft: var(--card-tint, rgba(75, 85, 99, 0.08));
   --th-danger: #dc2626;
   --th-danger-soft: rgba(220, 38, 38, 0.1);
+  --th-fork-accent: #b45309;
+  --th-fork-soft: rgba(180, 83, 9, 0.11);
 
   --th-radius-control: 8px;
   --th-radius-card: 12px;
@@ -168,6 +174,8 @@
   --th-accent-soft: var(--card-tint, rgba(107, 114, 128, 0.08));
   --th-danger: #dc2626;
   --th-danger-soft: rgba(220, 38, 38, 0.1);
+  --th-fork-accent: #b45309;
+  --th-fork-soft: rgba(180, 83, 9, 0.11);
 
   --th-radius-control: 8px;
   --th-radius-card: 12px;
@@ -196,6 +204,8 @@
   --th-accent-soft: var(--card-tint, rgba(96, 165, 250, 0.16));
   --th-danger: #f87171;
   --th-danger-soft: rgba(248, 113, 113, 0.16);
+  --th-fork-accent: #fbbf24;
+  --th-fork-soft: rgba(251, 191, 36, 0.16);
 
   --th-radius-control: 8px;
   --th-radius-card: 12px;

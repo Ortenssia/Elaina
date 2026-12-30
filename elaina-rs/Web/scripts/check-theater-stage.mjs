@@ -6185,7 +6185,7 @@ try {
     );
   }
 
-  // 67. Branch Tree Fork-vs-Reroll Classification, Lane Recycling, and Double-Tap `D` Quick Delete
+  // 67. Explicit-Only Branch Tree Fork Tracking, Edited-Reroll Exclusion & Double-Tap `D` Delete
   {
     const branchLayoutSrcPath = join(
       webRoot,
@@ -6200,115 +6200,94 @@ try {
       `${pathToFileURL(outBranchLayoutPath).href}?t=${Date.now()}`
     );
 
-    const mkNode = (id, parentId, userInput) => ({
+    const mkNode = (id, parentId, userInput, branchOrigin = undefined) => ({
       id,
       parentId,
       userInput,
+      ...(branchOrigin ? { extra: { elaina_branch_origin: branchOrigin } } : {}),
       stageTurn: { id, role: "stage", beats: [{ displayText: `正文 ${id}` }] },
       createdAt: "2026-12-30T00:00:00Z",
     });
 
-    // 67a. Dead reroll swipes (same parentId + same userInput + leaf + off-active) fold by default
-    //      and MUST NOT inflate forkPointCount or create phantom parallel lanes.
-    const nodesWithRerollsAndOneFork = [
+    // 67a. Edited-prompt regenerate (`润色 + 再演`, stamped `"reroll"` or legacy off-active dead leaf)
+    //      MUST NEVER create a fork point; only explicit `"fork"` (or multi-chapter split) counts.
+    const nodesWithEditedRerollsAndOneExplicitFork = [
       mkNode("n1", null, undefined),
-      // 3 dead rerolls + 1 active continued draft at Chapter 2 (all same prompt)
-      mkNode("n2_d1", "n1", "继续向前走"),
-      mkNode("n2_d2", "n1", "继续向前走"),
-      mkNode("n2_d3", "n1", "继续向前走"),
-      mkNode("n2_d4", "n1", "继续向前走"),
-      // Real fork at n2_d4: two different player prompts!
-      mkNode("n3_branchA", "n2_d4", "推开书房门"),
+      // Legacy dead leaves with DIFFERENT userInput (from 润色 + 再演) under n1: MUST NOT be a fork!
+      mkNode("n2_edit_old1", "n1", "初版输入"),
+      mkNode("n2_edit_old2", "n1", "润色后第二版输入"),
+      // Explicit `"reroll"` stamped node under n1: MUST NOT be a fork even with different input!
+      mkNode("n2_regen_stamped", "n1", "润色再演版输入", "reroll"),
+      mkNode("n2_main", "n1", "定稿输入"),
+      mkNode("n3_branchA", "n2_main", "推开书房门"),
       mkNode("n4_branchA", "n3_branchA", "询问钥匙的事"),
-      mkNode("n3_branchB", "n2_d4", "转身离开公寓"),
-      // Another dead reroll on branchA's leaf
-      mkNode("n4_branchA_d2", "n3_branchA", "询问钥匙的事"),
+      // Explicit user fork (`从此分岔`): 1-turn leaf stamped `"fork"` MUST still count as a true fork!
+      mkNode("n3_branchB_explicit", "n2_main", "转身离开公寓", "fork"),
     ];
 
     const defaultLayout = branchLayout.buildTheaterBranchTreeLayout(
-      nodesWithRerollsAndOneFork,
-      "n4_branchA_d2",
-      "n4_branchA_d2",
+      nodesWithEditedRerollsAndOneExplicitFork,
+      "n4_branchA",
+      "n4_branchA",
       { showRerollDrafts: false },
     );
 
     assert.equal(
       defaultLayout.forkPointCount,
       1,
-      "Only n2_d4 (2 distinct prompts) should count as a true fork point, NOT reroll swipes",
+      "Only n2_main (explicit fork) should be a fork point; 润色+再演 drafts under n1 must NOT fork",
     );
     assert.equal(
       defaultLayout.totalRerollDraftCount,
-      4,
-      "3 dead rerolls on Ch 2 + 1 dead reroll on Ch 4 must be counted as 4 reroll drafts",
+      3,
+      "All 3 dead reroll/edited-reroll drafts under n1 must fold as drafts",
     );
     assert.equal(
       defaultLayout.foldedRerollDraftCount,
-      4,
-      "All 4 dead reroll drafts must be folded by default",
+      3,
+      "All 3 drafts must be folded by default",
     );
     assert.equal(
       defaultLayout.maxLane,
       1,
-      "Default view with 1 real fork must use at most lane 1 (no 6-lane spaghetti)",
+      "Single explicit fork must use only lane 1",
     );
 
     const rowN1 = defaultLayout.rows.find((r) => r.node.id === "n1");
-    const rowN2 = defaultLayout.rows.find((r) => r.node.id === "n2_d4");
-    const rowBranchA = defaultLayout.rows.find((r) => r.node.id === "n3_branchA");
-    const rowBranchB = defaultLayout.rows.find((r) => r.node.id === "n3_branchB");
-    assert.equal(rowN1?.isForkPoint, false, "n1 only had reroll drafts of the same prompt, not a real fork");
-    assert.equal(rowN2?.foldedDraftCount, 3, "n2_d4 must advertise 3 folded reroll drafts");
-    assert.equal(rowN2?.isForkPoint, true, "n2_d4 must be flagged as a true fork point");
-    assert.equal(rowN2?.forkBranchCount, 2, "n2_d4 must report 2 real branches");
-    assert.equal(rowBranchA?.isBranchStart, true, "n3_branchA must be flagged as branch start");
-    assert.equal(rowBranchB?.isBranchStart, true, "n3_branchB must be flagged as branch start");
-    assert.equal(rowBranchB?.forkedFromNodeId, "n2_d4", "n3_branchB must point back to fork parent n2_d4");
+    const rowN2 = defaultLayout.rows.find((r) => r.node.id === "n2_main");
+    const rowBranchB = defaultLayout.rows.find((r) => r.node.id === "n3_branchB_explicit");
+    assert.equal(rowN1?.isForkPoint, false, "n1 must NOT be marked as a fork point due to 润色+再演 drafts");
+    assert.equal(rowN2?.foldedDraftCount, 3, "n2_main must show 3 folded drafts");
+    assert.equal(rowN2?.isForkPoint, true, "n2_main must be marked as an explicit fork point");
+    assert.equal(rowN2?.forkBranchCount, 2, "n2_main must report 2 real branches");
+    assert.equal(rowN2?.forkBranches.length, 2, "n2_main must carry 2 inline forkBranches summaries");
+    assert.equal(rowN2?.forkBranches[0]?.onActivePath, true, "First forkBranch summary must be active path");
+    assert.equal(rowN2?.forkBranches[0]?.chapterCount, 2, "Active branch chapterCount must be 2");
+    assert.equal(rowN2?.forkBranches[1]?.chapterCount, 1, "Explicit 1-turn fork branch chapterCount must be 1");
+    assert.equal(rowN2?.forkBranches[1]?.isExplicitFork, true, "Explicit fork branch must flag isExplicitFork");
+    assert.equal(rowBranchB?.forkedFromNodeId, "n2_main", "Explicit fork branch must point back to n2_main");
 
-    // 67b. Expanding reroll drafts reveals all 4 dead drafts with `isRerollDraft: true`, still 1 fork point.
-    const expandedLayout = branchLayout.buildTheaterBranchTreeLayout(
-      nodesWithRerollsAndOneFork,
-      "n4_branchA_d2",
-      "n4_branchA_d2",
-      { showRerollDrafts: true },
-    );
-    assert.equal(
-      expandedLayout.rows.length,
-      nodesWithRerollsAndOneFork.length,
-      "showRerollDrafts: true must reveal all story nodes including dead rerolls",
-    );
-    assert.equal(
-      expandedLayout.forkPointCount,
-      1,
-      "Expanding dead rerolls must NOT turn reroll parents into fake fork points",
-    );
-
-    // 67c. Two same-prompt rerolls that BOTH continued into distinct subtrees ARE a true fork!
-    const continuedRerollFork = [
+    // 67b. Even an ACTIVE stamped `"reroll"` alongside a continued original branch MUST NOT create a fork point.
+    const activeRerollOnly = [
       mkNode("r1", null, undefined),
-      mkNode("r2_a", "r1", "敲门"),
-      mkNode("r3_a", "r2_a", "走进去"),
-      mkNode("r2_b", "r1", "敲门"),
-      mkNode("r3_b", "r2_b", "退后一步"),
+      mkNode("r2_orig", "r1", "原本台词"),
+      mkNode("r3_orig", "r2_orig", "后续"),
+      mkNode("r2_reroll_active", "r1", "润色后重演台词", "reroll"),
     ];
-    const continuedLayout = branchLayout.buildTheaterBranchTreeLayout(
-      continuedRerollFork,
-      "r3_a",
-      "r3_a",
+    const activeRerollLayout = branchLayout.buildTheaterBranchTreeLayout(
+      activeRerollOnly,
+      "r2_reroll_active",
+      "r2_reroll_active",
       { showRerollDrafts: false },
     );
     assert.equal(
-      continuedLayout.forkPointCount,
-      1,
-      "Same-prompt rerolls that each have descendants must be recognized as a true fork",
-    );
-    assert.equal(
-      continuedLayout.foldedRerollDraftCount,
+      activeRerollLayout.forkPointCount,
       0,
-      "Rerolls with descendants must NOT be folded away as dead drafts",
+      "Active stamped reroll (润色再演) must NEVER turn its parent into a fork point",
     );
 
-    // 67d. Source invariants: double-tap `D` quick single-page delete with repeat guard & fork UI controls
+    // 67c. Source invariants: double-tap `D` quick single-page delete, Rust origin stamping,
+    //      token-safe fork colors (zero broken Tailwind `dark:` classes in TheaterBranchTree).
     const shortcutsSrc67 = readFileSync(
       join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterKeyboardShortcuts.ts"),
       "utf8",
@@ -6322,15 +6301,13 @@ try {
       /doubleTapDeleteRef[\s\S]*?!e\.shiftKey && \(e\.key === "d" \|\| e\.key === "D"\)[\s\S]*?if \(e\.repeat\) return;[\s\S]*?handleQuickDeleteCurrentPage\(nodeId, "single"\)/,
       "useTheaterKeyboardShortcuts must support double-tap D single-page delete guarded against e.repeat",
     );
-    assert.match(
+    assert.match(branchTreeSrc67, /仅看分叉点/, "TheaterBranchTree must provide 仅看分叉点 view");
+    assert.match(branchTreeSrc67, /定位分叉点/, "TheaterBranchTree must provide 定位分叉点 jump button");
+    assert.match(branchTreeSrc67, /--th-fork-accent/, "TheaterBranchTree must use semantic --th-fork-accent token");
+    assert.doesNotMatch(
       branchTreeSrc67,
-      /仅看分叉点/,
-      "TheaterBranchTree must provide 仅看分叉点 filter",
-    );
-    assert.match(
-      branchTreeSrc67,
-      /定位分叉点/,
-      "TheaterBranchTree must provide 定位分叉点 jump button",
+      /\bdark:/,
+      "TheaterBranchTree must NOT use Tailwind dark: classes (use --th-* semantic tokens instead)",
     );
   }
 

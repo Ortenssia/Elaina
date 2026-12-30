@@ -1,5 +1,22 @@
 import type { TheaterStoryNode } from "../../Service/theaterApi";
 
+export type BranchNodeOrigin = "fork" | "reroll" | null;
+
+export interface BranchForkOption {
+  /** 1-based display index among real branches descending from this fork point. */
+  branchIndex: number;
+  /** First chapter node of this branch. */
+  firstNode: TheaterStoryNode;
+  /** Deepest leaf (or active leaf when onActivePath) along this branch. */
+  leafNodeId: string;
+  /** Number of non-draft chapters along the deepest spine of this branch (starting from firstNode). */
+  chapterCount: number;
+  /** True when the currently active storyline follows this branch. */
+  onActivePath: boolean;
+  /** True when stamped `elaina_branch_origin = "fork"` by an explicit branch action. */
+  isExplicitFork: boolean;
+}
+
 export interface BranchTreeLayoutRow {
   node: TheaterStoryNode;
   row: number;
@@ -11,20 +28,22 @@ export interface BranchTreeLayoutRow {
   siblingIndex: number;
   /** Count of all raw siblings sharing the same parentId. */
   siblingCount: number;
-  /** Index among siblings sharing the same (parentId, normalized userInput) swipe group (0-based). */
+  /** Index among folded/reroll draft siblings attached to this chapter (0-based). */
   draftIndex: number;
-  /** Total nodes in the same (parentId, normalized userInput) swipe group. */
+  /** Total sibling drafts in this chapter's draft group. */
   draftCount: number;
-  /** Number of dead leaf reroll drafts currently folded under this representative node. */
+  /** Number of reroll/edited-reroll drafts folded under this representative node. */
   foldedDraftCount: number;
-  /** Stable key identifying this node's swipe/draft group (`${parentId ?? '__root__'}::${promptKey}`). */
+  /** Stable key identifying this parent slot's draft group (`${parentId ?? '__root__'}`). */
   draftGroupKey: string;
-  /** True when this node itself is a dead leaf reroll draft (only shown when drafts are expanded). */
+  /** True when this node is a reroll / edited-reroll draft (never counted as a fork branch). */
   isRerollDraft: boolean;
-  /** True when this node has >= 2 distinct real story branches (excluding dead reroll drafts). */
+  /** True when this node has >= 2 distinct real story branches (explicit forks / multi-chapter splits). */
   isForkPoint: boolean;
-  /** Number of distinct real story branches descending from this fork point (0 when !isForkPoint). */
+  /** Number of real story branches descending from this fork point (0 when !isForkPoint). */
   forkBranchCount: number;
+  /** Precomputed summary of each branch descending from this fork point (empty when !isForkPoint). */
+  forkBranches: BranchForkOption[];
   /** True when this node is the first chapter of one branch descending from a true fork point. */
   isBranchStart: boolean;
   /** 1-based index among real branches at its fork point (0 when !isBranchStart). */
@@ -52,10 +71,13 @@ export interface BranchTreeLayoutResult {
   foldedRerollDraftCount: number;
   totalRerollDraftCount: number;
   hasRootFork: boolean;
+  rootForkBranches: BranchForkOption[];
 }
 
-function normalizePromptKey(userInput?: string | null): string {
-  return (userInput ?? "").trim();
+export function getBranchNodeOrigin(node: TheaterStoryNode): BranchNodeOrigin {
+  const raw = node.extra?.elaina_branch_origin;
+  if (raw === "fork" || raw === "reroll") return raw;
+  return null;
 }
 
 export function buildTheaterBranchTreeLayout(
@@ -72,6 +94,7 @@ export function buildTheaterBranchTreeLayout(
       foldedRerollDraftCount: 0,
       totalRerollDraftCount: 0,
       hasRootFork: false,
+      rootForkBranches: [],
     };
   }
 
@@ -96,8 +119,16 @@ export function buildTheaterBranchTreeLayout(
     cursor = byId.get(cursor)?.parentId ?? null;
   }
 
-  // Classify same-(parentId, userInput) reroll swipes vs real story branches.
-  const deadDraftIds = new Set<string>();
+  // Classify reroll / edited-reroll drafts vs genuine story branches:
+  // 1. Any node stamped `elaina_branch_origin === "reroll"` (from `重演` / `润色 + 再演` / greeting reroll)
+  //    is ALWAYS a draft when it has siblings and NEVER creates a fork point.
+  // 2. Any node stamped `elaina_branch_origin === "fork"` (from explicit `从此分岔` / `从此续写` /
+  //    branching from history) is ALWAYS a real branch, even as a 1-turn off-active leaf.
+  // 3. For legacy pre-stamp archives (`origin === null`), any off-active dead leaf sibling
+  //    (`!hasChildren && !onActivePath && !isCurrentPage`) is folded as a draft regardless of
+  //    whether its userInput was edited (`润色`) before re-rolling.
+  const draftNodeIds = new Set<string>();
+  const foldableDraftIds = new Set<string>();
   const draftGroupMeta = new Map<
     string,
     {
@@ -107,7 +138,7 @@ export function buildTheaterBranchTreeLayout(
       foldedDraftIds: string[];
     }
   >();
-  const forkBranchCountByParent = new Map<string | null, number>();
+  const forkBranchesByParent = new Map<string | null, BranchForkOption[]>();
   const branchStartMeta = new Map<
     string,
     {
@@ -119,85 +150,151 @@ export function buildTheaterBranchTreeLayout(
 
   let totalRerollDraftCount = 0;
 
-  for (const [parentId, rawChildren] of childrenMap.entries()) {
-    const groups = new Map<string, TheaterStoryNode[]>();
-    for (const child of rawChildren) {
-      const key = normalizePromptKey(child.userInput);
-      const list = groups.get(key) ?? [];
-      list.push(child);
-      groups.set(key, list);
+  // Helper to compute deepest non-draft chapter count + target leaf along a branch.
+  const measureBranch = (
+    startNode: TheaterStoryNode,
+  ): { chapterCount: number; leafNodeId: string } => {
+    let bestDepth = 1;
+    let bestLeaf = startNode.id;
+    const stack: Array<{ node: TheaterStoryNode; depth: number }> = [{ node: startNode, depth: 1 }];
+    const seen = new Set<string>();
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (seen.has(cur.node.id)) continue;
+      seen.add(cur.node.id);
+      if (cur.depth > bestDepth || (activePathSet.has(cur.node.id) && cur.node.id === activeLeafId)) {
+        bestDepth = cur.depth;
+        bestLeaf = cur.node.id;
+      }
+      const kids = (childrenMap.get(cur.node.id) ?? []).filter((k) => {
+        const ko = getBranchNodeOrigin(k);
+        if (ko === "reroll" && !activePathSet.has(k.id)) return false;
+        return true;
+      });
+      for (const k of kids) {
+        stack.push({ node: k, depth: cur.depth + 1 });
+      }
     }
+    if (activePathSet.has(startNode.id) && activeLeafId) {
+      bestLeaf = activeLeafId;
+    }
+    return { chapterCount: bestDepth, leafNodeId: bestLeaf };
+  };
 
-    for (const [promptKey, group] of groups.entries()) {
-      const groupKey = `${parentId ?? "__root__"}::${promptKey}`;
-      if (group.length <= 1) {
-        draftGroupMeta.set(group[0].id, {
+  for (const [parentId, rawChildren] of childrenMap.entries()) {
+    const groupKey = `${parentId ?? "__root__"}`;
+    if (rawChildren.length <= 1) {
+      if (rawChildren.length === 1) {
+        draftGroupMeta.set(rawChildren[0].id, {
           draftIndex: 0,
           draftCount: 1,
           draftGroupKey: groupKey,
           foldedDraftIds: [],
         });
-        continue;
       }
+      continue;
+    }
 
-      const retained = group.filter(
-        (c) =>
-          activePathSet.has(c.id) ||
-          c.id === currentPageNodeId ||
-          (childrenMap.get(c.id)?.length ?? 0) > 0,
-      );
-      const retainedSet = new Set(
-        retained.length > 0 ? retained.map((c) => c.id) : [group[group.length - 1].id],
-      );
-      const rep =
-        group.find((c) => retainedSet.has(c.id) && (activePathSet.has(c.id) || c.id === currentPageNodeId)) ??
-        group.find((c) => retainedSet.has(c.id)) ??
-        group[group.length - 1];
+    const realBranches: TheaterStoryNode[] = [];
+    const slotDrafts: TheaterStoryNode[] = [];
 
-      const deadIds: string[] = [];
-      group.forEach((c, idx) => {
-        const isDead = !retainedSet.has(c.id);
-        if (isDead) {
-          deadDraftIds.add(c.id);
-          deadIds.push(c.id);
+    for (const child of rawChildren) {
+      const origin = getBranchNodeOrigin(child);
+      const childHasKids = (childrenMap.get(child.id)?.length ?? 0) > 0;
+      const isActiveOrCurrent = activePathSet.has(child.id) || child.id === currentPageNodeId;
+
+      if (origin === "reroll") {
+        // Explicit regenerate / reroll (even after 润色): NEVER a fork branch.
+        draftNodeIds.add(child.id);
+        slotDrafts.push(child);
+        if (!isActiveOrCurrent && !childHasKids) {
+          foldableDraftIds.add(child.id);
           totalRerollDraftCount += 1;
         }
-        draftGroupMeta.set(c.id, {
-          draftIndex: idx,
-          draftCount: group.length,
-          draftGroupKey: groupKey,
-          foldedDraftIds: [],
-        });
-      });
-
-      const repMeta = draftGroupMeta.get(rep.id);
-      if (repMeta) {
-        repMeta.foldedDraftIds = deadIds;
+      } else if (origin === "fork") {
+        // Explicit user fork: ALWAYS a real branch.
+        realBranches.push(child);
+      } else {
+        // Legacy untagged node: off-active dead leaf siblings fold as drafts (even if prompt was edited).
+        if (!isActiveOrCurrent && !childHasKids) {
+          draftNodeIds.add(child.id);
+          foldableDraftIds.add(child.id);
+          slotDrafts.push(child);
+          totalRerollDraftCount += 1;
+        } else {
+          realBranches.push(child);
+        }
       }
     }
 
-    const realBranches = rawChildren.filter((c) => !deadDraftIds.has(c.id));
+    // Safety fallback: if every sibling was classified as foldable draft (e.g. an off-branch
+    // leaf that was only rerolled), promote the last one as the single visible representative.
+    if (realBranches.length === 0 && slotDrafts.length > 0) {
+      const rep =
+        slotDrafts.find((c) => activePathSet.has(c.id) || c.id === currentPageNodeId) ??
+        slotDrafts[slotDrafts.length - 1];
+      realBranches.push(rep);
+      draftNodeIds.delete(rep.id);
+      if (foldableDraftIds.delete(rep.id)) {
+        totalRerollDraftCount = Math.max(0, totalRerollDraftCount - 1);
+      }
+      const idxInDrafts = slotDrafts.indexOf(rep);
+      if (idxInDrafts >= 0) slotDrafts.splice(idxInDrafts, 1);
+    }
+
+    // Attach foldable drafts onto the primary representative sibling in this slot.
+    const primaryRep =
+      realBranches.find((c) => activePathSet.has(c.id) || c.id === currentPageNodeId) ??
+      realBranches[0] ??
+      rawChildren[0];
+    const foldableIdsForSlot = slotDrafts
+      .filter((d) => foldableDraftIds.has(d.id))
+      .map((d) => d.id);
+
+    rawChildren.forEach((c, idx) => {
+      draftGroupMeta.set(c.id, {
+        draftIndex: idx,
+        draftCount: rawChildren.length,
+        draftGroupKey: groupKey,
+        foldedDraftIds: c.id === primaryRep.id ? foldableIdsForSlot : [],
+      });
+    });
+
+    // Only >= 2 non-reroll real branches form a genuine fork point.
     if (realBranches.length >= 2) {
-      forkBranchCountByParent.set(parentId, realBranches.length);
-      realBranches.forEach((branchChild, idx) => {
+      const sortedBranches = [...realBranches].sort((a, b) => {
+        const aAct = activePathSet.has(a.id) ? 0 : 1;
+        const bAct = activePathSet.has(b.id) ? 0 : 1;
+        return aAct - bAct;
+      });
+      const optionsList: BranchForkOption[] = sortedBranches.map((branchChild, idx) => {
+        const measured = measureBranch(branchChild);
         branchStartMeta.set(branchChild.id, {
           branchIndex: idx + 1,
-          branchCount: realBranches.length,
+          branchCount: sortedBranches.length,
           forkedFromNodeId: parentId,
         });
+        return {
+          branchIndex: idx + 1,
+          firstNode: branchChild,
+          leafNodeId: measured.leafNodeId,
+          chapterCount: measured.chapterCount,
+          onActivePath: activePathSet.has(branchChild.id),
+          isExplicitFork: getBranchNodeOrigin(branchChild) === "fork",
+        };
       });
+      forkBranchesByParent.set(parentId, optionsList);
     }
   }
 
   // DFS pre-order prioritizing the active path first so the main trunk stays straight on lane 0.
   const ordered: BranchTreeLayoutRow[] = [];
   const visited = new Set<string>();
-  const rowIndexById = new Map<string, number>();
   const subtreeEndRowById = new Map<string, number>();
   let foldedRerollDraftCount = 0;
 
-  const isDraftVisible = (nodeId: string): boolean => {
-    if (!deadDraftIds.has(nodeId)) return true;
+  const isNodeVisible = (nodeId: string): boolean => {
+    if (!foldableDraftIds.has(nodeId)) return true;
     if (showRerollDrafts) return true;
     const meta = draftGroupMeta.get(nodeId);
     return Boolean(meta && expandedDraftGroupKeys?.has(meta.draftGroupKey));
@@ -214,7 +311,7 @@ export function buildTheaterBranchTreeLayout(
     visited.add(node.id);
 
     const rawChildren = childrenMap.get(node.id) ?? [];
-    const visibleChildren = rawChildren.filter((c) => isDraftVisible(c.id));
+    const visibleChildren = rawChildren.filter((c) => isNodeVisible(c.id));
     const dMeta = draftGroupMeta.get(node.id);
     const hiddenDraftCountForNode =
       dMeta && !showRerollDrafts && !expandedDraftGroupKeys?.has(dMeta.draftGroupKey)
@@ -222,10 +319,9 @@ export function buildTheaterBranchTreeLayout(
         : 0;
     foldedRerollDraftCount += hiddenDraftCountForNode;
 
-    const forkBranchCount = forkBranchCountByParent.get(node.id) ?? 0;
+    const forkBranches = forkBranchesByParent.get(node.id) ?? [];
     const bMeta = branchStartMeta.get(node.id);
     const myRow = ordered.length;
-    rowIndexById.set(node.id, myRow);
 
     ordered.push({
       node,
@@ -239,10 +335,11 @@ export function buildTheaterBranchTreeLayout(
       draftIndex: dMeta?.draftIndex ?? siblingIndex,
       draftCount: dMeta?.draftCount ?? 1,
       foldedDraftCount: dMeta?.foldedDraftIds.length ?? 0,
-      draftGroupKey: dMeta?.draftGroupKey ?? `${node.parentId ?? "__root__"}::${normalizePromptKey(node.userInput)}`,
-      isRerollDraft: deadDraftIds.has(node.id),
-      isForkPoint: forkBranchCount >= 2,
-      forkBranchCount,
+      draftGroupKey: dMeta?.draftGroupKey ?? `${node.parentId ?? "__root__"}`,
+      isRerollDraft: draftNodeIds.has(node.id),
+      isForkPoint: forkBranches.length >= 2,
+      forkBranchCount: forkBranches.length,
+      forkBranches,
       isBranchStart: Boolean(bMeta),
       branchIndex: bMeta?.branchIndex ?? 0,
       branchCount: bMeta?.branchCount ?? 0,
@@ -257,8 +354,8 @@ export function buildTheaterBranchTreeLayout(
       const aAct = activePathSet.has(a.id) ? 0 : 1;
       const bAct = activePathSet.has(b.id) ? 0 : 1;
       if (aAct !== bAct) return aAct - bAct;
-      const aDraft = deadDraftIds.has(a.id) ? 1 : 0;
-      const bDraft = deadDraftIds.has(b.id) ? 1 : 0;
+      const aDraft = draftNodeIds.has(a.id) ? 1 : 0;
+      const bDraft = draftNodeIds.has(b.id) ? 1 : 0;
       return aDraft - bDraft;
     });
 
@@ -271,13 +368,13 @@ export function buildTheaterBranchTreeLayout(
   };
 
   const roots = childrenMap.get(null) ?? [];
-  const visibleRoots = roots.filter((r) => isDraftVisible(r.id));
+  const visibleRoots = roots.filter((r) => isNodeVisible(r.id));
   const sortedRoots = [...visibleRoots].sort((a, b) => {
     const aAct = activePathSet.has(a.id) ? 0 : 1;
     const bAct = activePathSet.has(b.id) ? 0 : 1;
     if (aAct !== bAct) return aAct - bAct;
-    const aDraft = deadDraftIds.has(a.id) ? 1 : 0;
-    const bDraft = deadDraftIds.has(b.id) ? 1 : 0;
+    const aDraft = draftNodeIds.has(a.id) ? 1 : 0;
+    const bDraft = draftNodeIds.has(b.id) ? 1 : 0;
     return aDraft - bDraft;
   });
 
@@ -286,16 +383,13 @@ export function buildTheaterBranchTreeLayout(
     visit(root, 0, null, origIdx, roots.length);
   }
 
-  // Include any non-draft orphaned nodes safely.
   for (const n of nodes) {
-    if (!visited.has(n.id) && isDraftVisible(n.id)) {
+    if (!visited.has(n.id) && isNodeVisible(n.id)) {
       visit(n, 0, null, 0, 1);
     }
   }
 
-  // Compact lane assignment with interval-based lane recycling:
-  // Active path stays on lane 0; side branches claim the lowest non-overlapping lane >= 1
-  // so finished branches free their lane for later forks instead of growing unboundedly.
+  // Compact interval-based lane allocator with lane recycling.
   const laneSpans = new Map<number, Array<[number, number]>>();
   const reserveLane = (lane: number, start: number, end: number) => {
     const spans = laneSpans.get(lane) ?? [];
@@ -332,7 +426,6 @@ export function buildTheaterBranchTreeLayout(
     item.parentLane = parent ? parent.lane : null;
 
     if (parent && !parent.onActivePath && !firstChildAssignedForParent.has(parent.row)) {
-      // Continue straight along the parent's side-branch spine.
       firstChildAssignedForParent.add(parent.row);
       item.lane = parent.lane;
     } else {
@@ -351,12 +444,15 @@ export function buildTheaterBranchTreeLayout(
     if (item.isForkPoint) forkPointCount += 1;
   }
 
+  const rootForkBranches = forkBranchesByParent.get(null) ?? [];
+
   return {
     rows: ordered,
     maxLane: maxUsedLane,
     forkPointCount,
     foldedRerollDraftCount,
     totalRerollDraftCount,
-    hasRootFork: (forkBranchCountByParent.get(null) ?? 0) >= 2,
+    hasRootFork: rootForkBranches.length >= 2,
+    rootForkBranches,
   };
 }

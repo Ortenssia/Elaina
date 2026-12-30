@@ -1785,6 +1785,11 @@ impl TheaterManager {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             target.ensure_story_tree();
+            let mut regen_root_extra = serde_json::Map::new();
+            regen_root_extra.insert(
+                "elaina_branch_origin".into(),
+                serde_json::Value::String("reroll".into()),
+            );
             target.story_nodes.push(TheaterStoryNode {
                 id: new_turn_id.clone(),
                 parent_id: None,
@@ -1796,7 +1801,7 @@ impl TheaterManager {
                 variables: Some(init_local_vars),
                 lorebook_state: None,
                 chat_metadata: None,
-                extra: serde_json::Map::new(),
+                extra: regen_root_extra,
                 content_revision: 0,
                 created_at: now.clone(),
             });
@@ -3345,6 +3350,27 @@ impl TheaterManager {
                     comparison_kind,
                 ));
                 target.last_prompt_trace = Some(state.final_trace.clone());
+            }
+            if state.generation_type == "regenerate" {
+                story_node.extra.insert(
+                    "elaina_branch_origin".into(),
+                    serde_json::Value::String("reroll".into()),
+                );
+            } else {
+                let parent_already_had_non_reroll_child = target.story_nodes.iter().any(|existing| {
+                    existing.parent_id == story_node_parent_id
+                        && existing
+                            .extra
+                            .get("elaina_branch_origin")
+                            .and_then(|v| v.as_str())
+                            != Some("reroll")
+                });
+                if parent_already_had_non_reroll_child {
+                    story_node.extra.insert(
+                        "elaina_branch_origin".into(),
+                        serde_json::Value::String("fork".into()),
+                    );
+                }
             }
             target.story_nodes.push(story_node);
             target.active_leaf_id = Some(state.turn_id.clone());

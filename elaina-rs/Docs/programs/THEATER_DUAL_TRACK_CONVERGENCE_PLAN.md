@@ -104,3 +104,21 @@ Converge the shared frontend infrastructure beneath TavernCompat (`tavern_compat
   - Problems encountered: None.
   - Remaining risks/follow-up: Dead reroll drafts are folded by default and recoverable via `重演稿已折叠` or per-chapter `+N 重演稿`; live multi-theme visual check remains for user confirmation.
   - Commit: `feat(theater): separate true story forks from reroll drafts and add double-tap D page delete`
+
+### Update: Explicit-Only Fork Tracking & Clean Fork-Point Visual Redesign (Completed)
+
+- **Scope**:
+  1. **Explicit-only fork origin stamping in Rust (`turn_engine.rs`)**: Stamp `story_node.extra["elaina_branch_origin"] = "reroll"` on all `regenerate_node_with_override` paths (including edited-prompt regenerate and alternate-greeting switch) so `润色 + 再演` NEVER creates a fork point; stamp `"fork"` only when a normal non-regenerate turn is created under a parent that already has a non-reroll child (explicit `从此分岔` / `从此续写` or branching from history).
+  2. **Zero-false-positive layout & clean fork-point UI (`theaterTokens.css`, `theaterBranchTreeLayout.ts`, `TheaterBranchTree.tsx`)**:
+     - Add theme-aware `--th-fork-accent` / `--th-fork-soft` tokens to `theaterTokens.css` (eliminating broken Tailwind `dark:` classes inside Theater).
+     - Classify `"reroll"` nodes and legacy off-active dead leaves (even with edited `userInput`) as drafts rather than fork branches; compute per-fork `forkBranches` summaries (`branchIndex`, `firstNode`, `chapterCount`, `onActivePath`).
+     - Redesign `TheaterBranchTree.tsx` with clean Git-graph elbow SVG connectors (no dashed lines overlapping lane 0), variable row heights (`76px` normal / `114px` fork point), hover-quiet actions so prompts never truncate to 1 character, inline 1-click branch switcher pills directly on fork-point cards, and spacious Fork Overview Cards in `⑂ 仅看分叉点` mode.
+- **Affected surfaces**: `crates/core/src/runtime/theater/turn_engine.rs`, `Web/src/UI/Theater/{theaterTokens.css,theaterBranchTreeLayout.ts,TheaterBranchTree.tsx}`, `Web/scripts/check-theater-stage.mjs`.
+- **Result**:
+  - Changed: Stamped `elaina_branch_origin` (`"reroll"` vs `"fork"`) in `turn_engine.rs`; added `--th-fork-accent` / `--th-fork-soft` tokens across all 5 theme blocks in `theaterTokens.css`; updated `theaterBranchTreeLayout.ts` to strictly exclude `"reroll"` and legacy off-active edited-prompt dead leaves from fork points and precompute `forkBranches` summaries; redesigned `TheaterBranchTree.tsx` with Git-graph elbow SVG connectors, variable-height virtualization, hover-revealed actions, inline branch switcher pills on fork points, and dedicated Fork Overview Cards in `⑂ 仅看分叉点` mode; expanded Block 67 tests in `check-theater-stage.mjs`.
+  - Verified: `cargo check -p elaina-core --tests`, `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries`, `check:theater-unit` [Block 67], Vite dist), and Debug `cargo build -p elaina-tauri` (23.52s) — **PASS**.
+  - Real-run result: Verified via Block 67 executable fork-origin/edited-reroll tests, Rust compilation check, and Debug desktop build; live multi-theme visual inspection and real-save verification await user desktop testing.
+  - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
+  - Problems encountered: None.
+  - Remaining risks/follow-up: Legacy archives without `elaina_branch_origin` stamps classify off-active 1-turn leaves as folded drafts; all new explicit forks and rerolls carry deterministic `elaina_branch_origin` stamps going forward.
+  - Commit: `feat(theater): stamp explicit fork vs reroll origin and redesign branch tree fork UI`
