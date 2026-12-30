@@ -5405,6 +5405,23 @@ export function installTavernBridge(
   win.rotateChatMessage = rotateChatMessage;
   win.getCurrentMessageId = getCurrentMessageId;
   win.getLastMessageId = getLastMessageId;
+  // Expose live `window.message_id` (matching SillyTavern/JS-Slash-Runner message-iframe contract)
+  // so MVU status bars reading `window.message_id` resolve the viewed historical floor instead of
+  // falling back to `getLastMessageId()`.
+  try {
+    Object.defineProperty(win, "message_id", {
+      configurable: true,
+      enumerable: true,
+      get: () => currentMessageId,
+      set: (val: unknown) => {
+        if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+          currentMessageId = Math.floor(val);
+        }
+      },
+    });
+  } catch {
+    win.message_id = currentMessageId;
+  }
   win.getCharWorldbookNames = getCharWorldbookNames;
   win.getCharLorebooks = getCharWorldbookNames;
   win.getWorldbookNames = getWorldbookNames;
@@ -5591,16 +5608,26 @@ export function installTavernBridge(
           hasDeferredGlobalSeedSync = true;
         }
       }
+      let messageIdChanged = false;
+      let activeMessageChanged = false;
+      const prevActiveMsg = chatMessages[currentMessageId];
+      const prevActiveMsgSig = prevActiveMsg
+        ? `${prevActiveMsg.message ?? ""}\u0000${JSON.stringify(prevActiveMsg.data?.stat_data ?? null)}`
+        : "";
       if ("chatMessages" in nextSeed) {
         // `seed.chatMessages` was already deep-cloned above via `deepClone(nextSeed)`;
         // reuse the cloned array directly to avoid a redundant second full-history clone.
         chatMessages = Array.isArray(seed.chatMessages) ? seed.chatMessages : [];
       }
       if ("currentMessageId" in nextSeed) {
-        currentMessageId =
+        const nextMid =
           typeof seed.currentMessageId === "number"
             ? seed.currentMessageId
             : Math.max(0, chatMessages.length - 1);
+        if (nextMid !== currentMessageId) {
+          currentMessageId = nextMid;
+          messageIdChanged = true;
+        }
       }
       if ("lastMessageId" in nextSeed) {
         lastMessageId =
@@ -5608,11 +5635,21 @@ export function installTavernBridge(
             ? seed.lastMessageId
             : Math.max(0, chatMessages.length - 1);
       }
+      const nextActiveMsg = chatMessages[currentMessageId];
+      const nextActiveMsgSig = nextActiveMsg
+        ? `${nextActiveMsg.message ?? ""}\u0000${JSON.stringify(nextActiveMsg.data?.stat_data ?? null)}`
+        : "";
+      if (nextActiveMsgSig !== prevActiveMsgSig) {
+        activeMessageChanged = true;
+      }
       if (varsChanged || statChanged) {
         emitFromHost("variables_updated", buildVarEnvelope("chat"));
       }
-      if (statChanged) {
+      if (statChanged || messageIdChanged) {
         emitMvuUpdateEnded(statData, prevStat, false);
+      }
+      if (messageIdChanged || activeMessageChanged || statChanged) {
+        emitFromHost("message_updated", currentMessageId);
       }
     },
     emitEvent: (name: string, payload?: unknown, args?: unknown[]) => {

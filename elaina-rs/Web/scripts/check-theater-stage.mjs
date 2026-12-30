@@ -6323,6 +6323,21 @@ try {
     );
   }
 
+  // 68. Sandbox Live `window.message_id` & Floor/MVU `message_updated` Dispatch
+  {
+    const bridgeSrc68 = readFileSync(join(webRoot, "src", "Sandbox", "tavernBridge.ts"), "utf8");
+    assert.match(
+      bridgeSrc68,
+      /Object\.defineProperty\(win,\s*"message_id",\s*\{[\s\S]*?get:\s*\(\)\s*=>\s*currentMessageId/,
+      "tavernBridge must expose live `window.message_id` backed by `currentMessageId` so floor-scoped MVU widgets do not fall back to `getLastMessageId()`",
+    );
+    assert.match(
+      bridgeSrc68,
+      /if \(statChanged \|\| messageIdChanged\) \{\s*emitMvuUpdateEnded\(statData, prevStat, false\);\s*\}\s*if \(messageIdChanged \|\| activeMessageChanged \|\| statChanged\) \{\s*emitFromHost\("message_updated", currentMessageId\);\s*\}/,
+      "tavernBridge patchState must emit both MVU update-ended and `message_updated` when floor/message/statData changes",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

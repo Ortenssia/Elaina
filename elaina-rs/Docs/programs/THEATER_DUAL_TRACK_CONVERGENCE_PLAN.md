@@ -122,3 +122,15 @@ Converge the shared frontend infrastructure beneath TavernCompat (`tavern_compat
   - Problems encountered: None.
   - Remaining risks/follow-up: Legacy archives without `elaina_branch_origin` stamps classify off-active 1-turn leaves as folded drafts; all new explicit forks and rerolls carry deterministic `elaina_branch_origin` stamps going forward.
   - Commit: `feat(theater): stamp explicit fork vs reroll origin and redesign branch tree fork UI`
+
+### Update: Expose Live `window.message_id` & Emit `message_updated` on Sandbox Floor/MVU Patches (Completed)
+
+- **Scope**: Fix historical-page MVU status-bar bleeding (where MVU cards such as 结月缘 read `window.message_id` and fell back to `getLastMessageId()`, showing the latest floor's MVU on every historical page) and delayed live re-renders on floor/branch switches by exposing a live `window.message_id` getter/setter backed by `currentMessageId` in `Web/src/Sandbox/tavernBridge.ts` and emitting `message_updated` (plus `mvu_variable_update_ended` / `mag_variable_update_ended`) in `patchState` whenever `currentMessageId`, active floor message content, or `statData` changes.
+- **Affected surfaces**: `Web/src/Sandbox/tavernBridge.ts`, `Web/scripts/check-theater-stage.mjs`.
+- **Result**:
+  - Changed: Added live `Object.defineProperty(win, "message_id", ...)` backed by `currentMessageId` and updated `patchState` to emit `mvu_variable_update_ended` / `mag_variable_update_ended` and `message_updated` on floor/message/statData updates in `Web/src/Sandbox/tavernBridge.ts`; added Block 68 regression check in `Web/scripts/check-theater-stage.mjs`.
+  - Verified: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. Block 68 & `check:docs` [254 links / 58 files], fresh `dist/sandbox/bridge.js` `215.76 kB`), `npm --prefix elaina-rs/Web run check:theater-compat` (Playwright Scenarios A–N, M2, P, Q), and Debug `cargo build -p elaina-tauri` (17.33s) — **PASS**.
+  - Real-run result: Automated build, Block 68 check, Playwright compat suite, and Debug desktop compilation passed; live historical floor switching on the user's `结月缘` save awaits desktop playtest.
+  - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
+  - Problems encountered: None.
+  - Commit: `fix(theater): expose live window.message_id and emit message_updated on MVU/floor patches`
