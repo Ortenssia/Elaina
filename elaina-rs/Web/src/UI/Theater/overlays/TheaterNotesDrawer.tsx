@@ -17,7 +17,7 @@ import {
 } from "../theaterVoiceCasting";
 import { TheaterMemoryLedgerPanel } from "../TheaterMemoryLedgerPanel";
 import { detectCardNativeUserProfile } from "../utils/cardNativeUserDetector";
-import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
+import { selectCanUseTts, useTheaterSessionStore } from "../stores";
 
 export type TheaterNotesTabId = "persona" | "chronicles" | "tables";
 
@@ -155,6 +155,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   onUpdateSessionCast,
   onShowNotice,
 }) => {
+  const canUseTts = useTheaterSessionStore(selectCanUseTts);
   const [castSectionOpen, setCastSectionOpen] = useState(false);
   const [savingCast, setSavingCast] = useState(false);
   const [newSpeakerName, setNewSpeakerName] = useState("");
@@ -1044,15 +1045,15 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <span>IV</span>
-                  <span>{isTheaterMobileRuntime() ? "同场客串角色" : "同场客串与声线分配"}</span>
+                  <span>{canUseTts ? "同场客串与声线分配" : "同场客串角色"}</span>
                 </div>
                 <div className="flex items-center gap-2 font-normal text-[12px] text-[#7D6A50]">
                   {(currentGuestIds.length > 0 ||
-                    (!isTheaterMobileRuntime() && voiceMapEntries.length > 0)) && (
+                    (canUseTts && voiceMapEntries.length > 0)) && (
                     <span className="tabular-nums text-[#7A2A34]">
-                      {isTheaterMobileRuntime()
-                        ? `客串 ${currentGuestIds.length}/3`
-                        : `客串 ${currentGuestIds.length}/3 · 声线 ${voiceMapEntries.length}`}
+                      {canUseTts
+                        ? `客串 ${currentGuestIds.length}/3 · 声线 ${voiceMapEntries.length}`
+                        : `客串 ${currentGuestIds.length}/3`}
                     </span>
                   )}
                   <span>{castSectionOpen ? "收起 ▴" : "展开 ▾"}</span>
@@ -1127,8 +1128,8 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                     )}
                   </div>
 
-                  {/* Speaker -> Voice Map (hidden on mobile where TTS is disabled) */}
-                  {!isTheaterMobileRuntime() && (
+                  {/* Speaker -> Voice Map (hidden when TTS is unavailable) */}
+                  {canUseTts && (
                   <div className="space-y-2.5 border-t border-[#E2D0B0]/85 pt-3">
                     <div className="flex items-center justify-between gap-2 text-[12.5px]">
                       <span className="font-medium text-[#3E2F20]">角色声线分配表</span>

@@ -39,6 +39,7 @@ export interface TheaterOverlayState {
   presetTuningOpen: boolean;
   savingPresetTuning: boolean;
   syncOpen: boolean;
+  syncAutoStartScanner: boolean;
   openingPickerState: TheaterOpeningPickerState | null;
   // Floating popovers & menus
   selectionAnchor: TheaterSelectionAnchor | null;
@@ -80,6 +81,7 @@ function createInitialOverlayState(): TheaterOverlayState {
     presetTuningOpen: false,
     savingPresetTuning: false,
     syncOpen: false,
+    syncAutoStartScanner: false,
     openingPickerState: null,
     selectionAnchor: null,
     contextMenu: null,
@@ -129,6 +131,7 @@ const theaterOverlaySetters = {
   setPresetTuningOpen: makeStoreFieldSetter(baseStore, "presetTuningOpen"),
   setSavingPresetTuning: makeStoreFieldSetter(baseStore, "savingPresetTuning"),
   setSyncOpen: makeStoreFieldSetter(baseStore, "syncOpen"),
+  setSyncAutoStartScanner: makeStoreFieldSetter(baseStore, "syncAutoStartScanner"),
   setOpeningPickerState: makeStoreFieldSetter(baseStore, "openingPickerState"),
   setSelectionAnchor: makeStoreFieldSetter(baseStore, "selectionAnchor"),
   setContextMenu: makeStoreFieldSetter(baseStore, "contextMenu"),

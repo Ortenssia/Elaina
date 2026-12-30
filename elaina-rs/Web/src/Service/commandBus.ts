@@ -1622,6 +1622,15 @@ export const commandBus = {
       scope: "theater_sync_status",
     }),
 
+  pingTheaterSyncPeer: <T = unknown>(opts?: { lanUrl?: string; lanToken?: string }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_sync_ping",
+      ...(opts?.lanUrl !== undefined ? { lanUrl: opts.lanUrl, lan_url: opts.lanUrl } : {}),
+      ...(opts?.lanToken !== undefined
+        ? { lanToken: opts.lanToken, lan_token: opts.lanToken }
+        : {}),
+    }),
+
   updateTheaterSyncConfig: <T = unknown>(patch: Record<string, unknown>) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_sync_config",

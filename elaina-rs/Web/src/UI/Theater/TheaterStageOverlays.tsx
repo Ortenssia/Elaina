@@ -26,6 +26,7 @@ import {
 } from "./TheaterInteractionOverlays";
 import { formatRelativeTimeShort, toRomanNumeral } from "./theaterReadingHelpers";
 import {
+  selectCanUseTts,
   shallowEqual,
   theaterCatalogStore,
   theaterMemoryStore,
@@ -810,7 +811,7 @@ interface SelectionPopoverSlotProps {
 
 const SelectionPopoverSlot: React.FC<SelectionPopoverSlotProps> = React.memo((p) => {
   const selectionAnchor = useTheaterOverlayStore((s) => s.selectionAnchor);
-  const isMobileRuntime = useTheaterSessionStore((s) => s.isMobileRuntime);
+  const canUseTts = useTheaterSessionStore(selectCanUseTts);
   return (
     <TheaterSelectionPopover
       anchor={selectionAnchor}
@@ -824,7 +825,7 @@ const SelectionPopoverSlot: React.FC<SelectionPopoverSlotProps> = React.memo((p)
       onAppendToNotes={(text) => void p.onAppendSelectionToNotes(text)}
       onAddToWorldbook={p.onAddSelectionToWorldbook}
       onSpeakSnippet={
-        isMobileRuntime ? undefined : (text) => void p.onSpeakSelectionSnippet(text)
+        !canUseTts ? undefined : (text) => void p.onSpeakSelectionSnippet(text)
       }
     />
   );
@@ -1187,15 +1188,34 @@ interface SyncModalSlotProps {
 }
 
 const SyncModalSlot: React.FC<SyncModalSlotProps> = React.memo(({ onSyncCompleted }) => {
-  const syncOpen = useTheaterOverlayStore((s) => s.syncOpen);
-  const isMobileRuntime = useTheaterSessionStore((s) => s.isMobileRuntime);
+  const { syncOpen, syncAutoStartScanner } = useTheaterOverlayStore(
+    (s) => ({
+      syncOpen: s.syncOpen,
+      syncAutoStartScanner: s.syncAutoStartScanner,
+    }),
+    shallowEqual,
+  );
+  const { isMobileRuntime, pcPeerStatus, pcRemoteTtsReady } = useTheaterSessionStore(
+    (s) => ({
+      isMobileRuntime: s.isMobileRuntime,
+      pcPeerStatus: s.pcPeerStatus,
+      pcRemoteTtsReady: s.pcRemoteTtsReady,
+    }),
+    shallowEqual,
+  );
   if (!syncOpen) return null;
   return (
     <React.Suspense fallback={null}>
       <TheaterSyncModal
         open={true}
         isMobileRuntime={isMobileRuntime}
-        onClose={() => theaterOverlayStore.setSyncOpen(false)}
+        autoStartScanner={syncAutoStartScanner}
+        pcPeerStatus={pcPeerStatus}
+        pcRemoteTtsReady={pcRemoteTtsReady}
+        onClose={() => {
+          theaterOverlayStore.setSyncAutoStartScanner(false);
+          theaterOverlayStore.setSyncOpen(false);
+        }}
         onSyncCompleted={onSyncCompleted}
         onShowNotice={theaterOverlayStore.showNotice}
       />

@@ -19,9 +19,11 @@ use tokio::sync::{watch, Semaphore};
 
 use elaina_core::domain::stage::CharacterCard;
 use elaina_core::infra::loader::config::{load_runtime_config, RuntimeConfig};
-use elaina_core::infra::loader::paths::get_config_dir;
+use elaina_core::infra::loader::paths::{get_config_dir, get_project_root};
+use elaina_core::interface::{new_protocol_id, AppCommand, CommandKind};
 use elaina_core::runtime::theater::sync::{
-    TheaterSyncConfig, TheaterSyncConfigBundle, DEFAULT_SYNC_LAN_PORT,
+    sanitize_sync_asset_rel_path, sync_asset_mime_for_path, TheaterSyncConfig,
+    TheaterSyncConfigBundle, DEFAULT_SYNC_LAN_PORT, MAX_SYNC_ASSET_BYTES,
 };
 use elaina_core::runtime::theater::{TheaterManager, TheaterSession};
 use elaina_core::runtime::AppRuntime;
@@ -32,6 +34,9 @@ pub const MAX_SYNC_HEADER_BYTES: usize = 64 * 1024;
 pub const MAX_SYNC_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SYNC_CHUNK_LINE_BYTES: usize = 1024;
 const MAX_CONCURRENT_SYNC_CONNECTIONS: usize = 32;
+const MAX_CONCURRENT_REMOTE_TTS: usize = 2;
+const REMOTE_TTS_SEMAPHORE_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const REMOTE_TTS_SYNTH_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,16 +68,52 @@ impl LanSyncServerStatus {
 #[derive(Clone)]
 struct SyncBackend {
     theater: Arc<TheaterManager>,
+    runtime: Option<Arc<AppRuntime>>,
     runtime_config: Option<Arc<RwLock<RuntimeConfig>>>,
     config_dir: Option<PathBuf>,
+    tts_semaphore: Arc<Semaphore>,
 }
 
 impl SyncBackend {
+    fn from_runtime(runtime: Arc<AppRuntime>) -> Self {
+        Self {
+            theater: runtime.theater(),
+            runtime_config: Some(Arc::clone(&runtime.config)),
+            runtime: Some(runtime),
+            config_dir: Some(get_config_dir()),
+            tts_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_TTS)),
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test_theater(
+        theater: Arc<TheaterManager>,
+        runtime_config: Option<Arc<RwLock<RuntimeConfig>>>,
+        config_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            theater,
+            runtime: None,
+            runtime_config,
+            config_dir,
+            tts_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_TTS)),
+        }
+    }
+
     fn reload_runtime_config(&self) {
+        let cfg_dir = self.config_dir.clone().unwrap_or_else(get_config_dir);
+        if let Some(runtime) = &self.runtime {
+            if let Err(err) = runtime.reload_runtime_config_from_disk(&cfg_dir) {
+                tracing::warn!(
+                    config_dir = %cfg_dir.display(),
+                    "Failed to reload AppRuntime config after LAN sync provider import: {err}"
+                );
+            }
+            return;
+        }
         let Some(runtime_config) = &self.runtime_config else {
             return;
         };
-        let cfg_dir = self.config_dir.clone().unwrap_or_else(get_config_dir);
         match load_runtime_config(&cfg_dir) {
             Ok(mut reloaded) => {
                 reloaded.resolve();
@@ -160,11 +201,7 @@ impl LanSyncServerManager {
             port
         };
         let bind_addr = SocketAddr::from(([0, 0, 0, 0], effective_port));
-        let backend = SyncBackend {
-            theater: runtime.theater(),
-            runtime_config: Some(Arc::clone(&runtime.config)),
-            config_dir: Some(get_config_dir()),
-        };
+        let backend = SyncBackend::from_runtime(runtime);
         self.start_with_backend(bind_addr, token, backend).await
     }
 
@@ -431,6 +468,95 @@ fn percent_decode_segment(input: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+fn percent_decode_raw(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16)?;
+            let h2 = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((h1 << 4) | h2) as u8);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn extract_query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return percent_decode_raw(v);
+        }
+    }
+    None
+}
+
+/// Validates optional `ref_audio_path` for `/api/sync/tts/synthesize`, rejecting traversal
+/// (`..`, NUL) and any path outside `<project_root>/Characters/` or `<project_root>/Data/`.
+fn sanitize_remote_tts_ref_audio_path(raw: &str, project_root: &std::path::Path) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.contains('\0') {
+        return Err("ref_audio_path contains NUL byte".into());
+    }
+    let norm = trimmed.replace('\\', "/");
+    if norm.split('/').any(|seg| seg == "..") {
+        return Err("ref_audio_path must not contain '..' traversal segments".into());
+    }
+
+    let raw_path = std::path::Path::new(trimmed);
+    let candidate = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        project_root.join(trimmed)
+    };
+
+    let canon_root = std::fs::canonicalize(project_root)
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let allowed_roots: Vec<PathBuf> = [canon_root.join("Characters"), canon_root.join("Data")]
+        .into_iter()
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
+        .collect();
+
+    if candidate.exists() {
+        let canon_target = std::fs::canonicalize(&candidate)
+            .map_err(|_| "ref_audio_path could not be canonicalized".to_string())?;
+        if !canon_target.is_file() {
+            return Err("ref_audio_path must reference a regular file".into());
+        }
+        if !allowed_roots.iter().any(|root| canon_target.starts_with(root)) {
+            return Err("ref_audio_path must reside inside Characters/ or Data/".into());
+        }
+        return Ok(canon_target.to_string_lossy().to_string());
+    }
+
+    // Even if file does not exist yet, strictly reject external absolute paths or roots outside
+    // Characters/ and Data/.
+    if raw_path.is_absolute() {
+        if !allowed_roots.iter().any(|root| candidate.starts_with(root)) {
+            return Err("ref_audio_path must reside inside Characters/ or Data/".into());
+        }
+        return Ok(candidate.to_string_lossy().to_string());
+    }
+    let stripped = norm.trim_start_matches("./").trim_start_matches('/');
+    let lower = stripped.to_ascii_lowercase();
+    if !lower.starts_with("characters/") && !lower.starts_with("data/") {
+        return Err("ref_audio_path must start with Characters/ or Data/".into());
+    }
+    Ok(project_root.join(stripped).to_string_lossy().to_string())
+}
+
 fn extract_query_bool(query: Option<&str>, key: &str) -> Option<bool> {
     let query = query?;
     for pair in query.split('&') {
@@ -494,10 +620,18 @@ impl HttpResponse {
     }
 
     fn png(body: Vec<u8>) -> Self {
+        Self::binary("image/png", body)
+    }
+
+    fn wav(body: Vec<u8>) -> Self {
+        Self::binary("audio/wav", body)
+    }
+
+    fn binary(content_type: &'static str, body: Vec<u8>) -> Self {
         Self {
             status: 200,
             reason: "OK",
-            content_type: "image/png",
+            content_type,
             body,
         }
     }
@@ -853,6 +987,7 @@ async fn route_request(
     };
 
     if path == "/api/sync/ping" && req.method == "GET" {
+        let remote_tts = backend.runtime.is_some();
         return tokio::task::spawn_blocking(move || {
             let sync_cfg = backend.theater.load_sync_config().unwrap_or_default();
             let counts = backend.theater.sync_local_counts();
@@ -862,12 +997,285 @@ async fn route_request(
                 &json!({
                     "ok": true,
                     "deviceId": sync_cfg.device_id,
+                    "deviceName": "PC",
                     "counts": counts,
+                    "capabilities": {
+                        "remoteTts": remote_tts,
+                        "assets": true,
+                    },
                 }),
             )
         })
         .await
         .unwrap_or_else(|e| HttpResponse::error(500, "Internal Server Error", e.to_string()));
+    }
+
+    if path == "/api/sync/tts/voices" {
+        if req.method != "GET" {
+            return HttpResponse::error(405, "Method Not Allowed", "Use GET");
+        }
+        return tokio::task::spawn_blocking(move || {
+            let payload = AppRuntime::theater_tts_voices_payload();
+            HttpResponse::json_ok(&payload)
+        })
+        .await
+        .unwrap_or_else(|e| HttpResponse::error(500, "Internal Server Error", e.to_string()));
+    }
+
+    if path == "/api/sync/tts/synthesize" {
+        if req.method != "POST" {
+            return HttpResponse::error(405, "Method Not Allowed", "Use POST");
+        }
+        let raw_val: Value = match serde_json::from_slice(&req.body) {
+            Ok(v) => v,
+            Err(err) => {
+                return HttpResponse::error(
+                    400,
+                    "Bad Request",
+                    format!("Invalid TTS synthesize JSON: {err}"),
+                );
+            }
+        };
+        let Some(obj) = raw_val.as_object() else {
+            return HttpResponse::error(400, "Bad Request", "TTS synthesize body must be a JSON object");
+        };
+        let text = obj
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let char_count = text.chars().count();
+        if char_count == 0 || char_count > 2000 {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                "TTS 'text' must be 1..=2000 characters",
+            );
+        }
+        if let Some(speed_val) = obj.get("speed").filter(|v| !v.is_null()) {
+            let valid_speed = speed_val
+                .as_f64()
+                .is_some_and(|s| s.is_finite() && (0.5..=2.0).contains(&s));
+            if !valid_speed {
+                return HttpResponse::error(
+                    400,
+                    "Bad Request",
+                    "TTS 'speed' must be a finite number between 0.5 and 2.0",
+                );
+            }
+        }
+
+        let project_root = backend
+            .config_dir
+            .as_deref()
+            .and_then(|d| d.parent().map(PathBuf::from))
+            .unwrap_or_else(get_project_root);
+
+        let mut sanitized_payload = serde_json::Map::new();
+        sanitized_payload.insert("text".into(), json!(text));
+        let mood = obj
+            .get("mood")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .unwrap_or("Normal");
+        sanitized_payload.insert("mood".into(), json!(mood));
+
+        for key in [
+            "provider",
+            "model",
+            "language",
+            "speed",
+            "speaker",
+            "style",
+            "voice",
+            "emo_vector",
+            "emo_alpha",
+        ] {
+            if let Some(v) = obj.get(key).filter(|v| !v.is_null()) {
+                sanitized_payload.insert(key.into(), v.clone());
+            }
+        }
+
+        if let Some(raw_ref) = obj
+            .get("ref_audio_path")
+            .or_else(|| obj.get("refAudioPath"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match sanitize_remote_tts_ref_audio_path(raw_ref, &project_root) {
+                Ok(safe_path) => {
+                    if !safe_path.is_empty() {
+                        sanitized_payload.insert("ref_audio_path".into(), json!(safe_path));
+                    }
+                }
+                Err(msg) => {
+                    return HttpResponse::error(400, "Bad Request", msg);
+                }
+            }
+        }
+        if let Some(raw_emo) = obj
+            .get("emo_audio_path")
+            .or_else(|| obj.get("emoAudioPath"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match sanitize_remote_tts_ref_audio_path(raw_emo, &project_root) {
+                Ok(safe_path) => {
+                    if !safe_path.is_empty() {
+                        sanitized_payload.insert("emo_audio_path".into(), json!(safe_path));
+                    }
+                }
+                Err(msg) => {
+                    return HttpResponse::error(400, "Bad Request", msg);
+                }
+            }
+        }
+
+        let Some(runtime) = backend.runtime.clone() else {
+            return HttpResponse::error(
+                503,
+                "Service Unavailable",
+                "PC remote TTS runtime is not attached",
+            );
+        };
+
+        let _tts_permit = match tokio::time::timeout(
+            REMOTE_TTS_SEMAPHORE_WAIT_TIMEOUT,
+            Arc::clone(&backend.tts_semaphore).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            _ => {
+                return HttpResponse::error(
+                    503,
+                    "Service Unavailable",
+                    "PC remote TTS service is busy; retry shortly",
+                );
+            }
+        };
+
+        let cmd = AppCommand::new(
+            new_protocol_id("cmd_remote_tts"),
+            "sync.remote_tts",
+            "service.tts",
+            CommandKind::SpeechSynthesize,
+        )
+        .with_payload(Value::Object(sanitized_payload));
+
+        let cmd_res = match tokio::time::timeout(REMOTE_TTS_SYNTH_TIMEOUT, runtime.dispatch(cmd))
+            .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(err)) => {
+                return HttpResponse::error(500, "Internal Server Error", err.to_string());
+            }
+            Err(_) => {
+                return HttpResponse::error(
+                    504,
+                    "Gateway Timeout",
+                    "PC remote TTS synthesis timed out after 60s",
+                );
+            }
+        };
+
+        if !cmd_res.ok {
+            let msg = cmd_res
+                .error
+                .map(|e| e.message)
+                .unwrap_or_else(|| "PC TTS synthesis failed".into());
+            return HttpResponse::error(502, "Bad Gateway", msg);
+        }
+
+        let wav_path = cmd_res
+            .payload
+            .get("wav_path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if wav_path.is_empty() {
+            return HttpResponse::no_content();
+        }
+
+        return tokio::task::spawn_blocking(move || match std::fs::read(&wav_path) {
+            Ok(bytes) if !bytes.is_empty() => HttpResponse::wav(bytes),
+            Ok(_) => HttpResponse::no_content(),
+            Err(err) => HttpResponse::error(
+                500,
+                "Internal Server Error",
+                format!("Failed to read synthesized WAV: {err}"),
+            ),
+        })
+        .await
+        .unwrap_or_else(|e| HttpResponse::error(500, "Internal Server Error", e.to_string()));
+    }
+
+    if path == "/api/sync/asset" {
+        let Some(raw_rel_path) = extract_query_param(query, "path") else {
+            return HttpResponse::error(400, "Bad Request", "Missing 'path' query parameter");
+        };
+        let Some(clean_rel) = sanitize_sync_asset_rel_path(&raw_rel_path) else {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                "Invalid or disallowed sync asset path (must be under Data/Theater/ or Characters/)",
+            );
+        };
+        match req.method.as_str() {
+            "GET" => {
+                return tokio::task::spawn_blocking(move || {
+                    match backend.theater.export_sync_asset(&clean_rel) {
+                        Ok((bytes, mime)) => HttpResponse::binary(mime, bytes),
+                        Err(AppError::NotFound(msg)) => HttpResponse::error(404, "Not Found", msg),
+                        Err(AppError::Parse(msg)) => HttpResponse::error(400, "Bad Request", msg),
+                        Err(err) => {
+                            HttpResponse::error(500, "Internal Server Error", err.to_string())
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    HttpResponse::error(500, "Internal Server Error", e.to_string())
+                });
+            }
+            "PUT" => {
+                let body = req.body;
+                if body.is_empty() {
+                    return HttpResponse::error(400, "Bad Request", "Empty sync asset payload");
+                }
+                if body.len() as u64 > MAX_SYNC_ASSET_BYTES {
+                    return HttpResponse::error(
+                        413,
+                        "Payload Too Large",
+                        format!(
+                            "Sync asset exceeds {} MiB limit",
+                            MAX_SYNC_ASSET_BYTES / (1024 * 1024)
+                        ),
+                    );
+                }
+                let len = body.len();
+                let mime = sync_asset_mime_for_path(&clean_rel);
+                return tokio::task::spawn_blocking(move || {
+                    match backend.theater.import_sync_asset(&clean_rel, &body) {
+                        Ok(_) => HttpResponse::json(
+                            200,
+                            "OK",
+                            &json!({ "ok": true, "path": clean_rel, "bytes": len, "mime": mime }),
+                        ),
+                        Err(err) => HttpResponse::error(400, "Bad Request", err.to_string()),
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    HttpResponse::error(500, "Internal Server Error", e.to_string())
+                });
+            }
+            _ => return HttpResponse::error(405, "Method Not Allowed", "Use GET or PUT"),
+        }
     }
 
     if path == "/api/sync/manifest" && req.method == "GET" {
@@ -1065,31 +1473,24 @@ async fn route_request(
                         );
                     }
                 };
-                return tokio::task::spawn_blocking(move || {
-                    let sync_cfg = backend.theater.load_sync_config().unwrap_or_default();
-                    if !sync_cfg.sync_api_keys {
-                        bundle.provider_configs = None;
-                    }
-                    let imported_providers = bundle
-                        .provider_configs
-                        .as_ref()
-                        .is_some_and(|providers| !providers.is_empty());
-                    match backend.theater.import_sync_config_bundle(bundle) {
-                        Ok(changed) => {
-                            if imported_providers {
-                                backend.reload_runtime_config();
-                            }
-                            HttpResponse::json(200, "OK", &json!({ "ok": true, "changed": changed }))
+                let sync_cfg = backend.theater.load_sync_config().unwrap_or_default();
+                if !sync_cfg.sync_api_keys {
+                    bundle.provider_configs = None;
+                }
+                let imported_runtime_cfg = bundle
+                    .provider_configs
+                    .as_ref()
+                    .is_some_and(|providers| !providers.is_empty())
+                    || bundle.runtime_routes.is_some();
+                return match backend.theater.import_sync_config_bundle_async(bundle).await {
+                    Ok(changed) => {
+                        if imported_runtime_cfg {
+                            backend.reload_runtime_config();
                         }
-                        Err(err) => {
-                            HttpResponse::error(500, "Internal Server Error", err.to_string())
-                        }
+                        HttpResponse::json(200, "OK", &json!({ "ok": true, "changed": changed }))
                     }
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    HttpResponse::error(500, "Internal Server Error", e.to_string())
-                });
+                    Err(err) => HttpResponse::error(500, "Internal Server Error", err.to_string()),
+                };
             }
             _ => return HttpResponse::error(405, "Method Not Allowed", "Use GET or POST"),
         }
@@ -1233,11 +1634,7 @@ mod tests {
             .start_with_backend(
                 SocketAddr::from(([127, 0, 0, 1], 0)),
                 token.clone(),
-                SyncBackend {
-                    theater: Arc::clone(&manager_a),
-                    runtime_config: None,
-                    config_dir: None,
-                },
+                SyncBackend::for_test_theater(Arc::clone(&manager_a), None, None),
             )
             .await
             .expect("server should bind ephemeral localhost port");
@@ -1324,11 +1721,7 @@ mod tests {
             .start_with_backend(
                 SocketAddr::from(([127, 0, 0, 1], 0)),
                 token.clone(),
-                SyncBackend {
-                    theater: Arc::clone(&manager),
-                    runtime_config: None,
-                    config_dir: None,
-                },
+                SyncBackend::for_test_theater(Arc::clone(&manager), None, None),
             )
             .await
             .expect("server should bind");
@@ -1466,11 +1859,11 @@ mod tests {
             .start_with_backend(
                 SocketAddr::from(([127, 0, 0, 1], 0)),
                 token.clone(),
-                SyncBackend {
-                    theater: Arc::clone(&manager),
-                    runtime_config: Some(Arc::clone(&runtime_config)),
-                    config_dir: Some(cfg_dir.clone()),
-                },
+                SyncBackend::for_test_theater(
+                    Arc::clone(&manager),
+                    Some(Arc::clone(&runtime_config)),
+                    Some(cfg_dir.clone()),
+                ),
             )
             .await
             .expect("server should bind");
@@ -1565,6 +1958,249 @@ mod tests {
             Some("sk-should-be-imported"),
             "in-memory RuntimeConfig must reload after providerConfigs import"
         );
+
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn sync_server_remote_tts_endpoints_and_binary_assets_enforce_auth_validation_and_roundtrip()
+    {
+        use elaina_core::infra::database::sqlite_memory::SqliteMemoryRepository;
+        use elaina_core::infra::database::MemoryRepo;
+        use elaina_core::infra::vfs::{LocalFsBackend, VfsMount};
+        use elaina_core::interface::bus::EventBus;
+        use elaina_core::interface::{
+            AppObject, CommandHandler, CommandResult, ObjectMetadata, ObjectType,
+        };
+        use std::future::Future;
+        use std::pin::Pin;
+
+        struct MockTtsObject {
+            meta: ObjectMetadata,
+            wav_path: PathBuf,
+        }
+
+        impl AppObject for MockTtsObject {
+            fn metadata(&self) -> &ObjectMetadata {
+                &self.meta
+            }
+            fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+                Some(self)
+            }
+        }
+
+        impl CommandHandler for MockTtsObject {
+            fn handle_command<'a>(
+                &'a self,
+                command: AppCommand,
+            ) -> Pin<Box<dyn Future<Output = elaina_core::Result<CommandResult>> + Send + 'a>> {
+                let wav_path = self.wav_path.clone();
+                Box::pin(async move {
+                    let text = command
+                        .payload
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if text == "..." {
+                        return Ok(CommandResult::finished(&command, json!({ "wav_path": "" })));
+                    }
+                    Ok(CommandResult::finished(
+                        &command,
+                        json!({ "wav_path": wav_path.to_string_lossy().to_string() }),
+                    ))
+                })
+            }
+        }
+
+        let root = TempRoot::new("remote_tts_and_assets");
+        let cfg_dir = root.path.join("Config");
+        let cfg =
+            elaina_core::infra::loader::config::load_or_create_runtime_config(&cfg_dir).unwrap();
+        let vfs = Arc::new(VfsMount::new());
+        vfs.mount("/sys", Arc::new(LocalFsBackend::new(cfg_dir.clone())));
+        vfs.mount(
+            "/shared",
+            Arc::new(LocalFsBackend::new(root.path.join("Data"))),
+        );
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            SqliteMemoryRepository::open(&root.path.join("Data").join("test_sync_tts.sqlite"))
+                .unwrap(),
+        );
+        let runtime = Arc::new(AppRuntime::new_with_root(
+            cfg,
+            repo,
+            EventBus::detached(64),
+            vfs,
+            &root.path,
+        ));
+
+        let sample_wav_path = root.path.join("Data").join("mock_tts_out.wav");
+        let sample_wav_bytes: Vec<u8> = b"RIFF\x24\x00\x00\x00WAVEfmt mock-pcm-audio".to_vec();
+        std::fs::write(&sample_wav_path, &sample_wav_bytes).unwrap();
+        runtime
+            .registry
+            .register_object(Arc::new(MockTtsObject {
+                meta: ObjectMetadata::new("service.tts", ObjectType::Service, "Mock TTS"),
+                wav_path: sample_wav_path,
+            }))
+            .unwrap();
+
+        let server = LanSyncServerManager::new();
+        let token = "tok-remote-tts-check".to_string();
+        let status = server
+            .start_with_backend(
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                token.clone(),
+                SyncBackend {
+                    theater: runtime.theater(),
+                    runtime_config: Some(Arc::clone(&runtime.config)),
+                    runtime: Some(Arc::clone(&runtime)),
+                    config_dir: Some(cfg_dir.clone()),
+                    tts_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_TTS)),
+                },
+            )
+            .await
+            .expect("server should bind");
+        let base_url = format!("http://127.0.0.1:{}", status.port);
+        let client = reqwest::Client::new();
+
+        // 1. GET /api/sync/ping advertises capabilities.remoteTts == true.
+        let ping: Value = client
+            .get(format!("{base_url}/api/sync/ping"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ping["ok"], json!(true));
+        assert_eq!(ping["capabilities"]["remoteTts"], json!(true));
+        assert_eq!(ping["capabilities"]["assets"], json!(true));
+
+        // 2. GET /api/sync/tts/voices enforces Bearer auth and returns canonical voices schema.
+        let unauth_voices = client
+            .get(format!("{base_url}/api/sync/tts/voices"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_voices.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let voices: Value = client
+            .get(format!("{base_url}/api/sync/tts/voices"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(voices.get("indexTts25").is_some());
+        assert!(voices.get("curatedPresets").is_some() || voices.get("voices").is_some());
+
+        // 3. POST /api/sync/tts/synthesize enforces auth, text bounds, and ref_audio_path safety.
+        let unauth_synth = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .json(&json!({ "text": "你好" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_synth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let empty_text = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_text.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let overlong_text = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "啊".repeat(2001) }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(overlong_text.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let traversal_ref = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "测试", "ref_audio_path": "../Config/setting.yaml" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traversal_ref.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let external_abs_ref = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "测试", "ref_audio_path": "C:\\Windows\\System32\\drivers\\etc\\hosts" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(external_abs_ref.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 4. Valid POST /api/sync/tts/synthesize returns 200 audio/wav bytes, and un-speakable returns 204.
+        let ok_synth = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "红茶还热着呢。", "mood": "gentle", "speed": 1.0 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_synth.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            ok_synth
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("audio/wav")
+        );
+        assert_eq!(ok_synth.bytes().await.unwrap().as_ref(), sample_wav_bytes.as_slice());
+
+        let skipped_synth = client
+            .post(format!("{base_url}/api/sync/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "text": "..." }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(skipped_synth.status(), reqwest::StatusCode::NO_CONTENT);
+
+        // 5. GET/PUT /api/sync/asset rejects traversal and roundtrips valid gallery PNG.
+        let bad_asset = client
+            .get(format!(
+                "{base_url}/api/sync/asset?path=..%2FConfig%2Fsetting.yaml"
+            ))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_asset.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let asset_q = "Data%2FTheater%2Fgallery%2Fcard_1%2Fsample.png";
+        let put_asset = client
+            .put(format!("{base_url}/api/sync/asset?path={asset_q}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "image/png")
+            .body(png_bytes.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_asset.status(), reqwest::StatusCode::OK);
+
+        let get_asset = client
+            .get(format!("{base_url}/api/sync/asset?path={asset_q}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_asset.status(), reqwest::StatusCode::OK);
+        assert_eq!(get_asset.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
 
         server.stop();
     }

@@ -123,7 +123,7 @@ function saveReaderPrefs(prefs: PersistedReaderPrefs) {
   }
 }
 
-function resolveAudioSrc(wavPath: string): string {
+export function resolveAudioSrc(wavPath: string): string {
   const trimmed = wavPath.trim();
   if (
     trimmed.startsWith("data:") ||
@@ -145,6 +145,7 @@ export interface UseTheaterReaderParams {
   manuscriptScrollRef: React.RefObject<HTMLDivElement | null>;
   onBeforeStartPlayback?: () => void;
   onNotice: (msg: string) => void;
+  onRemoteTtsUnavailable?: () => void;
   speakerVoiceMap?: Record<string, string>;
   userName?: string;
   charName?: string;
@@ -179,6 +180,7 @@ export interface TheaterReaderController {
   loadingVoices: boolean;
   previewingVoice: string | null;
   ensureVoicesLoaded: () => Promise<TheaterTtsVoicesResponse | null>;
+  resetVoicesCache: () => void;
   startPage: () => void;
   startFromParagraph: (paragraphIndex: number) => void;
   speakSelection: (text: string) => void;
@@ -217,6 +219,7 @@ export function useTheaterReader({
   manuscriptScrollRef,
   onBeforeStartPlayback,
   onNotice,
+  onRemoteTtsUnavailable,
   speakerVoiceMap,
   userName,
   charName,
@@ -252,6 +255,8 @@ export function useTheaterReader({
   onNoticeRef.current = onNotice;
   const onBeforeStartRef = useRef(onBeforeStartPlayback);
   onBeforeStartRef.current = onBeforeStartPlayback;
+  const onRemoteTtsUnavailableRef = useRef(onRemoteTtsUnavailable);
+  onRemoteTtsUnavailableRef.current = onRemoteTtsUnavailable;
   const speakerVoiceMapRef = useRef(speakerVoiceMap);
   speakerVoiceMapRef.current = speakerVoiceMap;
   const userNameRef = useRef(userName);
@@ -368,6 +373,14 @@ export function useTheaterReader({
     setIsSelectionMode(false);
   }, [clearPreloadedAudio, releaseLease, stopAudioElement, stopPreviewAudio]);
 
+  const resetVoicesCache = useCallback(() => {
+    voicesLoadedRef.current = false;
+    voicesInfoRef.current = null;
+    voicesPromiseRef.current = null;
+    prefetchCacheRef.current.clear();
+    setVoicesInfo(null);
+  }, []);
+
   const ensureVoicesLoaded = useCallback(async (): Promise<TheaterTtsVoicesResponse | null> => {
     if (voicesLoadedRef.current) return voicesInfoRef.current;
     if (voicesPromiseRef.current) return voicesPromiseRef.current;
@@ -375,6 +388,13 @@ export function useTheaterReader({
     const req = theaterApi
       .getTtsVoices()
       .then((res) => {
+        if (res.remoteProxy && res.pcOnline === false) {
+          voicesLoadedRef.current = false;
+          voicesInfoRef.current = res;
+          setVoicesInfo(res);
+          onRemoteTtsUnavailableRef.current?.();
+          return res;
+        }
         voicesLoadedRef.current = true;
         voicesInfoRef.current = res;
         setVoicesInfo(res);
@@ -707,6 +727,11 @@ export function useTheaterReader({
       }
 
       if (!wavPath) {
+        if (onRemoteTtsUnavailableRef.current) {
+          stop();
+          onRemoteTtsUnavailableRef.current();
+          return;
+        }
         consecutiveFailuresRef.current += 1;
         const hasMore = index + 1 < segList.length;
         if (hasMore && consecutiveFailuresRef.current < 3) {
@@ -1293,6 +1318,7 @@ export function useTheaterReader({
     loadingVoices,
     previewingVoice,
     ensureVoicesLoaded,
+    resetVoicesCache,
     startPage,
     startFromParagraph,
     speakSelection,

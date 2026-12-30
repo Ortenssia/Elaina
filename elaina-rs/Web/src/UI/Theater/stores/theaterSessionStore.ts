@@ -22,6 +22,8 @@ import {
   shallowEqual,
 } from "./createTheaterStore";
 
+export type TheaterPcPeerStatus = "unpaired" | "online" | "offline";
+
 export interface TheaterLiveAtmosphere {
   lighting?: string | null;
   bgmMood?: string | null;
@@ -40,6 +42,8 @@ export interface TheaterSessionState {
   runtimeConfig: RuntimeConfigSnapshot | null;
   modelCatalog: ModelCatalogSnapshot | null;
   isWindowMaximized: boolean;
+  pcPeerStatus: TheaterPcPeerStatus;
+  pcRemoteTtsReady: boolean;
   // Synced core session/stage read-model for overlays & stage consumers
   theaterSnapshot: TheaterStateSnapshot | null;
   cards: TheaterCharacterCard[];
@@ -115,6 +119,8 @@ function createInitialSessionState(): TheaterSessionState {
     runtimeConfig: null,
     modelCatalog: null,
     isWindowMaximized: false,
+    pcPeerStatus: "unpaired",
+    pcRemoteTtsReady: false,
     theaterSnapshot: null,
     cards: [],
     sessions: [],
@@ -148,7 +154,15 @@ const theaterSessionSetters = {
   setRuntimeConfig: makeStoreFieldSetter(baseStore, "runtimeConfig"),
   setModelCatalog: makeStoreFieldSetter(baseStore, "modelCatalog"),
   setIsWindowMaximized: makeStoreFieldSetter(baseStore, "isWindowMaximized"),
+  setPcPeerStatus: makeStoreFieldSetter(baseStore, "pcPeerStatus"),
+  setPcRemoteTtsReady: makeStoreFieldSetter(baseStore, "pcRemoteTtsReady"),
 };
+
+export function selectCanUseTts(
+  s: Pick<TheaterSessionState, "isMobileRuntime" | "pcPeerStatus" | "pcRemoteTtsReady">,
+): boolean {
+  return !s.isMobileRuntime || (s.pcPeerStatus === "online" && s.pcRemoteTtsReady);
+}
 
 export const theaterSessionStore = {
   ...baseStore,
@@ -183,6 +197,8 @@ export function useTheaterSessionWindowState() {
       runtimeConfig: s.runtimeConfig,
       modelCatalog: s.modelCatalog,
       isWindowMaximized: s.isWindowMaximized,
+      pcPeerStatus: s.pcPeerStatus,
+      pcRemoteTtsReady: s.pcRemoteTtsReady,
     }),
     shallowEqual,
   );

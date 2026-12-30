@@ -24,11 +24,17 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::domain::stage::{
-    merge_mind_journals, TavernHelperScript, TheaterPersonaAnalyzerConfig,
+    merge_mind_journals, TavernHelperScript, TheaterCardWorldLawsCache,
+    TheaterPersonaAnalyzerConfig, WorldCuratedRule,
 };
-use crate::infra::loader::config::{load_runtime_config, save_runtime_config_to, ProviderConfig};
+use crate::infra::loader::config::{
+    load_or_create_runtime_config, load_runtime_config, runtime_config_write_lock,
+    save_runtime_config_to, ModelRoute, ProviderConfig, TravelerConfig,
+};
 
 pub const DEFAULT_SYNC_LAN_PORT: u16 = 17865;
+pub const MAX_SYNC_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SYNC_GALLERY_FILES_PER_CARD: usize = 200;
 const SYNC_CONFIG_FILE: &str = "sync_config.json";
 const WEBDAV_SYNC_ROOT: &str = "elaina-theater-sync";
 
@@ -451,6 +457,14 @@ pub struct TheaterSyncWorldbookSummary {
     pub sha256: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterSyncAssetSummary {
+    pub rel_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TheaterSyncManifest {
@@ -468,6 +482,35 @@ pub struct TheaterSyncManifest {
     pub global_regexes_sha256: String,
     #[serde(default)]
     pub personas_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<TheaterSyncAssetSummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterSyncRuntimeRoutes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_backup: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrative_primary: Option<ModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_embedding_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_embedding_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traveler: Option<TravelerConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -483,6 +526,44 @@ pub struct TheaterSyncConfigBundle {
     pub personas: Vec<UserPersona>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_configs: Option<BTreeMap<String, ProviderConfig>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_routes: Option<TheaterSyncRuntimeRoutes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_persona_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_profiles: Vec<TheaterModelProfile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_preset_prefs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_persona_prefs: BTreeMap<String, TheaterCardPersonaPref>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_worldbook_prefs: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_world_laws: BTreeMap<String, TheaterCardWorldLawsCache>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_play_mode_prefs: BTreeMap<String, TheaterPlayMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_budget_tier_prefs: BTreeMap<String, TheaterBudgetTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inject_typography_guide: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_vars: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_vars: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<TheaterAssetSubscription>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preset_storage: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -493,11 +574,101 @@ pub struct TheaterSyncReport {
     pub pulled_cards: usize,
     pub pushed_cards: usize,
     pub pulled_avatars: usize,
+    #[serde(default)]
+    pub pulled_assets: usize,
+    #[serde(default)]
+    pub pushed_assets: usize,
     pub merged_sessions: usize,
     pub preserved_branches: usize,
     pub synced_config_bundle: bool,
     pub synced_at: String,
     pub message: String,
+}
+
+/// Validates and normalizes a portable binary asset relative path strictly under
+/// `Data/Theater/` or `Characters/` with an allowlisted image extension.
+pub fn sanitize_sync_asset_rel_path(raw: &str) -> Option<String> {
+    let norm = raw.trim().replace('\\', "/");
+    let stripped = norm.trim_start_matches("./").trim_start_matches('/');
+    if stripped.is_empty()
+        || stripped.contains('\0')
+        || stripped.contains(':')
+        || stripped.contains("//")
+    {
+        return None;
+    }
+    let parts: Vec<&str> = stripped.split('/').collect();
+    if parts.len() < 3
+        || parts
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
+        return None;
+    }
+    let allowed_prefix = (parts[0].eq_ignore_ascii_case("Data")
+        && parts[1].eq_ignore_ascii_case("Theater"))
+        || parts[0].eq_ignore_ascii_case("Characters");
+    if !allowed_prefix {
+        return None;
+    }
+    let canonical = if parts[0].eq_ignore_ascii_case("Data") {
+        format!("Data/Theater/{}", parts[2..].join("/"))
+    } else {
+        format!("Characters/{}", parts[1..].join("/"))
+    };
+    let ext = Path::new(&canonical)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    if !matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "svg"
+    ) {
+        return None;
+    }
+    Some(canonical)
+}
+
+pub fn sync_asset_mime_for_path(rel_path: &str) -> &'static str {
+    match Path::new(rel_path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("avif") => "image/avif",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+fn extract_foreign_portable_asset_rel_path(raw: &str) -> Option<String> {
+    let norm = raw.trim().replace('\\', "/");
+    if norm.is_empty() || norm.contains('\0') {
+        return None;
+    }
+    if let Some(clean) = sanitize_sync_asset_rel_path(&norm) {
+        return Some(clean);
+    }
+    let lower = norm.to_ascii_lowercase();
+    for (needle, prefix) in [
+        ("/data/theater/", "Data/Theater/"),
+        ("data/theater/", "Data/Theater/"),
+        ("/characters/", "Characters/"),
+        ("characters/", "Characters/"),
+    ] {
+        if let Some(idx) = lower.rfind(needle) {
+            let tail = &norm[idx + needle.len()..];
+            if let Some(clean) = sanitize_sync_asset_rel_path(&format!("{prefix}{tail}")) {
+                return Some(clean);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Deserialize)]
@@ -953,6 +1124,18 @@ pub fn merge_theater_session(
         local_norm.mind_journal.as_ref(),
         remote_norm.mind_journal.as_ref(),
     );
+    // Backfill `resource_ledger` and session-level `memory_tables` from `secondary` when `primary` is empty
+    // (or when `secondary` holds a strictly richer ledger event history).
+    if merged.resource_ledger.is_none() && secondary.resource_ledger.is_some() {
+        merged.resource_ledger = secondary.resource_ledger.clone();
+    } else if let (Some(prim_ledger), Some(sec_ledger)) =
+        (&mut merged.resource_ledger, &secondary.resource_ledger)
+    {
+        if sec_ledger.entries.len() > prim_ledger.entries.len() {
+            *prim_ledger = sec_ledger.clone();
+        }
+    }
+    merged.memory_table_enabled = primary.memory_table_enabled || secondary.memory_table_enabled;
 
     // 5. Merge auxiliary sets (worldbook_ids, guest_card_ids, hidden_turn_ids, speaker_voice_map).
     for wb_id in &secondary.worldbook_ids {
@@ -978,12 +1161,15 @@ pub fn merge_theater_session(
     }
 
     // 6. Keep newest timestamp and rebuild linear turns for active branch.
+    merged.rebuild_active_turns();
+    if merged.memory_tables.is_empty() && !secondary.memory_tables.is_empty() {
+        merged.memory_tables = secondary.memory_tables.clone();
+    }
     merged.updated_at = if local_norm.updated_at >= remote_norm.updated_at {
         local_norm.updated_at
     } else {
         remote_norm.updated_at
     };
-    merged.rebuild_active_turns();
 
     (merged, preserved_branch)
 }
@@ -1172,11 +1358,241 @@ impl TheaterManager {
         })
     }
 
+    fn resolve_local_sync_asset_path_to_rel(&self, raw: &str) -> Option<(String, PathBuf)> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let canon_root = std::fs::canonicalize(&self.project_root).ok()?;
+        let canon_theater = std::fs::canonicalize(&self.theater_dir).ok();
+        let canon_chars = std::fs::canonicalize(self.project_root.join("Characters")).ok();
+
+        let candidates = [
+            PathBuf::from(trimmed),
+            self.project_root.join(trimmed),
+            self.theater_dir.join(trimmed),
+        ];
+        for cand in candidates {
+            if !cand.is_file() {
+                continue;
+            }
+            let Ok(canon_file) = std::fs::canonicalize(&cand) else {
+                continue;
+            };
+            let allowed = canon_theater
+                .as_ref()
+                .is_some_and(|dir| canon_file.starts_with(dir))
+                || canon_chars
+                    .as_ref()
+                    .is_some_and(|dir| canon_file.starts_with(dir));
+            if !allowed {
+                continue;
+            }
+            let Ok(rel) = canon_file.strip_prefix(&canon_root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if let Some(clean) = sanitize_sync_asset_rel_path(&rel_str) {
+                return Some((clean, canon_file));
+            }
+        }
+        None
+    }
+
+    fn rewrite_asset_path_for_local(&self, raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || Path::new(trimmed).is_file() {
+            return None;
+        }
+        let rel = extract_foreign_portable_asset_rel_path(trimmed)?;
+        Some(self.project_root.join(&rel).to_string_lossy().to_string())
+    }
+
+    fn rewrite_card_asset_paths_for_local(&self, card: &mut CharacterCard) {
+        for path_val in card.expression_sprites.values_mut() {
+            if let Some(local) = self.rewrite_asset_path_for_local(path_val) {
+                *path_val = local;
+            }
+        }
+    }
+
+    fn rewrite_turn_asset_paths_for_local(&self, turn: &mut TheaterTurn) {
+        if let Some(p) = turn.background_path.as_deref() {
+            if let Some(local) = self.rewrite_asset_path_for_local(p) {
+                turn.background_path = Some(local);
+            }
+        }
+        if let Some(p) = turn.cg_path.as_deref() {
+            if let Some(local) = self.rewrite_asset_path_for_local(p) {
+                turn.cg_path = Some(local);
+            }
+        }
+        for ill in &mut turn.inline_illustrations {
+            if let Some(p) = ill.image_path.as_deref() {
+                if let Some(local) = self.rewrite_asset_path_for_local(p) {
+                    ill.image_path = Some(local);
+                }
+            }
+        }
+    }
+
+    fn rewrite_session_asset_paths_for_local(&self, session: &mut TheaterSession) {
+        if let Some(p) = session.current_background_path.as_deref() {
+            if let Some(local) = self.rewrite_asset_path_for_local(p) {
+                session.current_background_path = Some(local);
+            }
+        }
+        for node in &mut session.story_nodes {
+            self.rewrite_turn_asset_paths_for_local(&mut node.stage_turn);
+        }
+        for turn in &mut session.turns {
+            self.rewrite_turn_asset_paths_for_local(turn);
+        }
+    }
+
+    fn collect_gallery_assets_for_card(
+        &self,
+        card_id: &str,
+        custom_dir: Option<&str>,
+        assets_map: &mut BTreeMap<String, PathBuf>,
+    ) {
+        let default_dir = self.default_card_gallery_dir(card_id);
+        let slug = safe_entity_filename(card_id);
+        let dir_name = slug.strip_suffix(".json").unwrap_or(&slug);
+        let effective_dir = custom_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or(default_dir);
+        if !effective_dir.is_dir() {
+            return;
+        }
+        fn walk(
+            base: &Path,
+            cur: &Path,
+            depth: usize,
+            dir_name: &str,
+            count: &mut usize,
+            out: &mut BTreeMap<String, PathBuf>,
+        ) {
+            if depth > 2 || *count >= MAX_SYNC_GALLERY_FILES_PER_CARD {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(cur) else {
+                return;
+            };
+            for entry in rd.flatten() {
+                if *count >= MAX_SYNC_GALLERY_FILES_PER_CARD {
+                    break;
+                }
+                let path = entry.path();
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    walk(base, &path, depth + 1, dir_name, count, out);
+                } else if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_SYNC_ASSET_BYTES {
+                    let Ok(rel) = path.strip_prefix(base) else {
+                        continue;
+                    };
+                    let rel_norm = rel.to_string_lossy().replace('\\', "/");
+                    let candidate = format!("Data/Theater/gallery/{dir_name}/{rel_norm}");
+                    if let Some(clean) = sanitize_sync_asset_rel_path(&candidate) {
+                        out.entry(clean).or_insert(path);
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        walk(&effective_dir, &effective_dir, 0, dir_name, &mut count, assets_map);
+    }
+
+    pub fn export_sync_asset(&self, raw_rel_path: &str) -> Result<(Vec<u8>, &'static str)> {
+        let rel = sanitize_sync_asset_rel_path(raw_rel_path).ok_or_else(|| {
+            AppError::Parse(format!("Invalid or disallowed sync asset path: '{raw_rel_path}'"))
+        })?;
+        let candidate = self.project_root.join(&rel);
+        let target = if candidate.is_file() {
+            candidate
+        } else if let Some(gallery_rest) = rel.strip_prefix("Data/Theater/gallery/") {
+            // Also support custom card_gallery_dirs mapped into Data/Theater/gallery/<slug>/<file>.
+            let mut found = None;
+            if let Some((dir_slug, file_rel)) = gallery_rest.split_once('/') {
+                let catalog = self.lock_catalog();
+                for (cid, custom_dir) in &catalog.card_gallery_dirs {
+                    let slug = safe_entity_filename(cid);
+                    let stem = slug.strip_suffix(".json").unwrap_or(&slug);
+                    if stem == dir_slug {
+                        let p = PathBuf::from(custom_dir).join(file_rel);
+                        if p.is_file() {
+                            found = Some(p);
+                            break;
+                        }
+                    }
+                }
+            }
+            found.ok_or_else(|| AppError::NotFound(format!("Sync asset '{rel}' not found")))?
+        } else {
+            return Err(AppError::NotFound(format!("Sync asset '{rel}' not found")));
+        };
+
+        let meta = std::fs::metadata(&target)?;
+        if meta.len() > MAX_SYNC_ASSET_BYTES {
+            return Err(AppError::Parse(format!(
+                "Sync asset '{rel}' exceeds {} MiB limit",
+                MAX_SYNC_ASSET_BYTES / (1024 * 1024)
+            )));
+        }
+        let bytes = std::fs::read(&target)?;
+        if bytes.len() as u64 > MAX_SYNC_ASSET_BYTES {
+            return Err(AppError::Parse(format!(
+                "Sync asset '{rel}' exceeds {} MiB limit",
+                MAX_SYNC_ASSET_BYTES / (1024 * 1024)
+            )));
+        }
+        Ok((bytes, sync_asset_mime_for_path(&rel)))
+    }
+
+    pub fn import_sync_asset(&self, raw_rel_path: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let rel = sanitize_sync_asset_rel_path(raw_rel_path).ok_or_else(|| {
+            AppError::Parse(format!("Invalid or disallowed sync asset path: '{raw_rel_path}'"))
+        })?;
+        if bytes.is_empty() {
+            return Err(AppError::Parse("Sync asset payload cannot be empty".into()));
+        }
+        if bytes.len() as u64 > MAX_SYNC_ASSET_BYTES {
+            return Err(AppError::Parse(format!(
+                "Sync asset '{rel}' exceeds {} MiB limit",
+                MAX_SYNC_ASSET_BYTES / (1024 * 1024)
+            )));
+        }
+        let dest = self.project_root.join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            dest.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("asset"),
+            new_protocol_id("sync")
+        );
+        let tmp_path = dest.with_file_name(tmp_name);
+        std::fs::write(&tmp_path, bytes)?;
+        if let Err(err) = std::fs::rename(&tmp_path, &dest) {
+            let _ = std::fs::remove_file(&tmp_path);
+            std::fs::write(&dest, bytes).map_err(|_| AppError::Io(err))?;
+        }
+        Ok(dest)
+    }
+
     pub fn build_sync_manifest(&self) -> Result<TheaterSyncManifest> {
         let cfg = self.load_sync_config()?;
 
         // Snapshot all in-memory catalog metadata under the lock, then release the lock
-        // BEFORE performing disk I/O (reading/stripping/hashing card avatars & stat'ing files)
+        // BEFORE performing disk I/O (reading/stripping/hashing card avatars, assets & stat'ing files)
         // so unrelated Theater IPCs never stall during manifest generation.
         let (
             card_entries,
@@ -1185,8 +1601,12 @@ impl TheaterManager {
             worldbooks,
             global_regexes_sha256,
             personas_sha256,
+            asset_candidates,
+            card_gallery_entries,
         ) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
+            let mut asset_candidates: Vec<String> = Vec::new();
+            let mut card_gallery_entries: Vec<(String, Option<String>)> = Vec::new();
 
             let card_entries: Vec<(String, String, String, Option<String>, String)> = catalog
                 .cards
@@ -1194,6 +1614,11 @@ impl TheaterManager {
                 .iter()
                 .filter_map(|id| {
                     let (name, sha256, avatar_path) = if let Some(hot) = catalog.cards.get_hot(id) {
+                        for sprite_path in hot.expression_sprites.values() {
+                            if !sprite_path.trim().is_empty() {
+                                asset_candidates.push(sprite_path.clone());
+                            }
+                        }
                         (
                             hot.name.clone(),
                             canonical_card_sha256(hot),
@@ -1201,12 +1626,19 @@ impl TheaterManager {
                         )
                     } else {
                         let sum = catalog.cards.summary(id)?;
+                        for sprite_path in sum.expression_sprites.values() {
+                            if !sprite_path.trim().is_empty() {
+                                asset_candidates.push(sprite_path.clone());
+                            }
+                        }
                         (
                             sum.name.clone(),
                             sum.canonical_sha256.clone(),
                             sum.avatar_path.clone(),
                         )
                     };
+                    card_gallery_entries
+                        .push((id.clone(), catalog.card_gallery_dirs.get(id).cloned()));
                     let file_name = catalog
                         .cards
                         .file_name(id)
@@ -1216,12 +1648,27 @@ impl TheaterManager {
                 })
                 .collect();
 
-            let sessions: Vec<TheaterSyncSessionSummary> = catalog
-                .sessions
-                .order()
+            let session_ids: Vec<String> = catalog.sessions.order().to_vec();
+            let sessions: Vec<TheaterSyncSessionSummary> = session_ids
                 .iter()
                 .filter_map(|id| {
                     if let Some(hot) = catalog.sessions.get_hot(id) {
+                        if let Some(bg) = hot.current_background_path.as_deref() {
+                            asset_candidates.push(bg.to_string());
+                        }
+                        for node in &hot.story_nodes {
+                            if let Some(bg) = node.stage_turn.background_path.as_deref() {
+                                asset_candidates.push(bg.to_string());
+                            }
+                            if let Some(cg) = node.stage_turn.cg_path.as_deref() {
+                                asset_candidates.push(cg.to_string());
+                            }
+                            for ill in &node.stage_turn.inline_illustrations {
+                                if let Some(img) = ill.image_path.as_deref() {
+                                    asset_candidates.push(img.to_string());
+                                }
+                            }
+                        }
                         let disk_view = TheaterSessionDiskRef::from_session(hot);
                         Some(TheaterSyncSessionSummary {
                             id: hot.id.clone(),
@@ -1232,18 +1679,45 @@ impl TheaterManager {
                             sha256: sha256_json(&disk_view),
                         })
                     } else {
-                        let sum = catalog.sessions.summary(id)?;
+                        let sum = catalog.sessions.summary(id)?.clone();
+                        // Inspect cold session for CG/background/inline-illustration asset paths.
+                        if let Some(cold) = catalog.sessions.get_cloned(id) {
+                            if let Some(bg) = cold.current_background_path.as_deref() {
+                                asset_candidates.push(bg.to_string());
+                            }
+                            for node in &cold.story_nodes {
+                                if let Some(bg) = node.stage_turn.background_path.as_deref() {
+                                    asset_candidates.push(bg.to_string());
+                                }
+                                if let Some(cg) = node.stage_turn.cg_path.as_deref() {
+                                    asset_candidates.push(cg.to_string());
+                                }
+                                for ill in &node.stage_turn.inline_illustrations {
+                                    if let Some(img) = ill.image_path.as_deref() {
+                                        asset_candidates.push(img.to_string());
+                                    }
+                                }
+                            }
+                        }
                         Some(TheaterSyncSessionSummary {
-                            id: sum.id.clone(),
-                            card_id: sum.card_id.clone(),
-                            updated_at: sum.updated_at.clone(),
-                            active_leaf_id: sum.active_leaf_id.clone(),
+                            id: sum.id,
+                            card_id: sum.card_id,
+                            updated_at: sum.updated_at,
+                            active_leaf_id: sum.active_leaf_id,
                             node_count: sum.node_count,
-                            sha256: sum.disk_sha256.clone(),
+                            sha256: sum.disk_sha256,
                         })
                     }
                 })
                 .collect();
+
+            for persona in &catalog.personas {
+                if let Some(av) = persona.avatar_path.as_deref() {
+                    if !av.trim().is_empty() {
+                        asset_candidates.push(av.to_string());
+                    }
+                }
+            }
 
             let presets: Vec<TheaterSyncPresetSummary> = catalog
                 .presets
@@ -1273,6 +1747,8 @@ impl TheaterManager {
                 worldbooks,
                 global_regexes_sha256,
                 personas_sha256,
+                asset_candidates,
+                card_gallery_entries,
             )
         };
 
@@ -1295,6 +1771,36 @@ impl TheaterManager {
             })
             .collect();
 
+        let mut assets_by_rel: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for raw_path in asset_candidates {
+            if let Some((rel, abs_file)) = self.resolve_local_sync_asset_path_to_rel(&raw_path) {
+                assets_by_rel.entry(rel).or_insert(abs_file);
+            }
+        }
+        for (card_id, custom_dir) in card_gallery_entries {
+            self.collect_gallery_assets_for_card(
+                &card_id,
+                custom_dir.as_deref(),
+                &mut assets_by_rel,
+            );
+        }
+
+        let assets: Vec<TheaterSyncAssetSummary> = assets_by_rel
+            .into_iter()
+            .filter_map(|(rel_path, abs_file)| {
+                let meta = std::fs::metadata(&abs_file).ok()?;
+                if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SYNC_ASSET_BYTES {
+                    return None;
+                }
+                let bytes = std::fs::read(&abs_file).ok()?;
+                Some(TheaterSyncAssetSummary {
+                    rel_path,
+                    sha256: sha256_hex(&bytes),
+                    bytes: bytes.len() as u64,
+                })
+            })
+            .collect();
+
         Ok(TheaterSyncManifest {
             device_id: cfg.device_id,
             generated_at: Utc::now().to_rfc3339(),
@@ -1304,6 +1810,7 @@ impl TheaterManager {
             worldbooks,
             global_regexes_sha256,
             personas_sha256,
+            assets,
         })
     }
 
@@ -1316,6 +1823,7 @@ impl TheaterManager {
     }
 
     pub fn upsert_sync_card(&self, mut card: CharacterCard) -> Result<bool> {
+        self.rewrite_card_asset_paths_for_local(&mut card);
         let mut catalog = self.lock_catalog();
         let incoming_hash = canonical_card_sha256(&card);
 
@@ -1413,6 +1921,7 @@ impl TheaterManager {
         &self,
         mut remote: TheaterSession,
     ) -> Result<(TheaterSession, bool)> {
+        self.rewrite_session_asset_paths_for_local(&mut remote);
         remote.ensure_story_tree();
         let session_id = remote.id.clone();
         let mut catalog = self.lock_catalog();
@@ -1437,32 +1946,141 @@ impl TheaterManager {
         &self,
         include_api_keys: bool,
     ) -> Result<TheaterSyncConfigBundle> {
-        let catalog = self.lock_catalog();
+        let cfg_dir = self.project_root.join("Config");
+        let loaded_cfg = load_runtime_config(&cfg_dir).ok().map(|mut cfg| {
+            if include_api_keys {
+                // Resolve `${ENV_VAR}` placeholders so Android receives real usable API keys
+                // without needing PC's local `.env` file. Never log plaintext secrets.
+                cfg.resolve();
+            }
+            cfg
+        });
+
         let provider_configs = if include_api_keys {
-            let cfg_dir = self.project_root.join("Config");
-            load_runtime_config(&cfg_dir)
-                .ok()
-                .map(|cfg| cfg.providers.into_iter().collect::<BTreeMap<_, _>>())
+            loaded_cfg
+                .as_ref()
+                .map(|cfg| cfg.providers.clone().into_iter().collect::<BTreeMap<_, _>>())
         } else {
             None
         };
+
+        let runtime_routes = loaded_cfg.as_ref().map(|cfg| TheaterSyncRuntimeRoutes {
+            reason_primary: Some(cfg.reason_primary.clone()),
+            reason_backup: Some(cfg.reason_backup.clone()),
+            vision_primary: Some(cfg.vision_primary.clone()),
+            asr_primary: Some(cfg.asr_primary.clone()),
+            image_primary: Some(cfg.image_primary.clone()),
+            agent_primary: Some(cfg.agent_primary.clone()),
+            memory_primary: Some(cfg.memory_primary.clone()),
+            narrative_primary: Some(cfg.narrative_primary.clone()),
+            memory_embedding_provider: cfg.memory.embedding_provider.clone(),
+            memory_embedding_model: Some(cfg.memory.embedding_model.clone()),
+            traveler: Some(cfg.traveler.clone()),
+        });
+
+        let (
+            presets,
+            worldbooks,
+            global_regex_scripts,
+            personas,
+            active_preset_id,
+            default_persona_id,
+            model_profiles,
+            card_preset_prefs,
+            card_persona_prefs,
+            card_worldbook_prefs,
+            card_render_mode_prefs,
+            card_consciousness_prefs,
+            card_universal_status_prefs,
+            card_world_inference_rules,
+            card_world_laws,
+            card_play_mode_prefs,
+            card_budget_tier_prefs,
+            inject_typography_guide,
+            card_vars,
+            global_vars,
+            subscriptions,
+        ) = {
+            let catalog = self.lock_catalog();
+            (
+                catalog.presets.clone(),
+                catalog.worldbooks.clone(),
+                catalog.regex_scripts.clone(),
+                catalog.personas.clone(),
+                catalog.active_preset_id.clone(),
+                catalog.default_persona_id.clone(),
+                catalog.model_profiles.clone(),
+                catalog.card_preset_prefs.clone(),
+                catalog.card_persona_prefs.clone(),
+                catalog.card_worldbook_prefs.clone(),
+                catalog.card_render_mode_prefs.clone(),
+                catalog.card_consciousness_prefs.clone(),
+                catalog.card_universal_status_prefs.clone(),
+                catalog.card_world_inference_rules.clone(),
+                catalog.card_world_laws.clone(),
+                catalog.card_play_mode_prefs.clone(),
+                catalog.card_budget_tier_prefs.clone(),
+                Some(catalog.inject_typography_guide),
+                catalog.card_vars.clone(),
+                catalog.global_vars.clone(),
+                catalog.subscriptions.clone(),
+            )
+        };
+
+        let mut preset_storage: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        for preset in &presets {
+            if let Ok(entries) = self.get_preset_storage(&preset.id) {
+                if !entries.is_empty() {
+                    preset_storage.insert(preset.id.clone(), entries);
+                }
+            }
+        }
+
         Ok(TheaterSyncConfigBundle {
-            presets: catalog.presets.clone(),
-            worldbooks: catalog.worldbooks.clone(),
-            global_regex_scripts: catalog.regex_scripts.clone(),
-            personas: catalog.personas.clone(),
+            presets,
+            worldbooks,
+            global_regex_scripts,
+            personas,
             provider_configs,
+            runtime_routes,
+            active_preset_id,
+            default_persona_id,
+            model_profiles,
+            card_preset_prefs,
+            card_persona_prefs,
+            card_worldbook_prefs,
+            card_render_mode_prefs,
+            card_consciousness_prefs,
+            card_universal_status_prefs,
+            card_world_inference_rules,
+            card_world_laws,
+            card_play_mode_prefs,
+            card_budget_tier_prefs,
+            inject_typography_guide,
+            card_vars,
+            global_vars,
+            subscriptions,
+            preset_storage,
         })
     }
 
-    pub fn import_sync_config_bundle(&self, bundle: TheaterSyncConfigBundle) -> Result<bool> {
+    fn apply_catalog_bundle_parts(&self, bundle: &mut TheaterSyncConfigBundle) -> Result<bool> {
         let mut changed = false;
         let mut dirty_presets: Vec<String> = Vec::new();
         let mut dirty_worldbooks: Vec<(Worldbook, bool)> = Vec::new();
+
+        let presets = std::mem::take(&mut bundle.presets);
+        let worldbooks = std::mem::take(&mut bundle.worldbooks);
+        let global_regex_scripts = std::mem::take(&mut bundle.global_regex_scripts);
+        let personas = std::mem::take(&mut bundle.personas);
+        let model_profiles = std::mem::take(&mut bundle.model_profiles);
+        let subscriptions = std::mem::take(&mut bundle.subscriptions);
+        let preset_storage = std::mem::take(&mut bundle.preset_storage);
+
         {
             let mut catalog = self.lock_catalog();
 
-            for preset in bundle.presets {
+            for preset in presets {
                 if let Some(existing) = catalog.presets.iter_mut().find(|p| p.id == preset.id) {
                     if sha256_json(existing) != sha256_json(&preset)
                         && is_incoming_not_older(&existing.updated_at, &preset.updated_at)
@@ -1479,7 +2097,7 @@ impl TheaterManager {
             }
 
             let mut meta_changed = false;
-            for wb in bundle.worldbooks {
+            for wb in worldbooks {
                 if let Some(existing) = catalog.worldbooks.iter_mut().find(|w| w.id == wb.id) {
                     if sha256_json(existing) != sha256_json(&wb)
                         && is_incoming_not_older(&existing.updated_at, &wb.updated_at)
@@ -1497,7 +2115,7 @@ impl TheaterManager {
                 }
             }
 
-            for script in bundle.global_regex_scripts {
+            for script in global_regex_scripts {
                 if let Some(existing) = catalog
                     .regex_scripts
                     .iter_mut()
@@ -1513,7 +2131,12 @@ impl TheaterManager {
                 }
             }
 
-            for persona in bundle.personas {
+            for mut persona in personas {
+                if let Some(av) = persona.avatar_path.as_deref() {
+                    if let Some(local) = self.rewrite_asset_path_for_local(av) {
+                        persona.avatar_path = Some(local);
+                    }
+                }
                 if let Some(existing) = catalog.personas.iter_mut().find(|p| p.id == persona.id) {
                     if sha256_json(existing) != sha256_json(&persona)
                         && is_incoming_not_older(&existing.updated_at, &persona.updated_at)
@@ -1523,6 +2146,186 @@ impl TheaterManager {
                     }
                 } else {
                     catalog.personas.push(persona);
+                    meta_changed = true;
+                }
+            }
+
+            // Merge the 17 Theater catalog preference / metadata fields.
+            if let Some(active_pid) = bundle
+                .active_preset_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if catalog.active_preset_id.as_deref() != Some(active_pid) {
+                    catalog.active_preset_id = Some(active_pid.to_string());
+                    meta_changed = true;
+                }
+            }
+            if let Some(default_persona) = bundle
+                .default_persona_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if catalog.default_persona_id.as_deref() != Some(default_persona) {
+                    catalog.default_persona_id = Some(default_persona.to_string());
+                    meta_changed = true;
+                }
+            }
+            for profile in model_profiles {
+                if let Some(existing) = catalog
+                    .model_profiles
+                    .iter_mut()
+                    .find(|p| p.id == profile.id)
+                {
+                    if sha256_json(existing) != sha256_json(&profile) {
+                        *existing = profile;
+                        meta_changed = true;
+                    }
+                } else {
+                    catalog.model_profiles.push(profile);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_preset_prefs) {
+                if catalog.card_preset_prefs.get(&k) != Some(&v) {
+                    catalog.card_preset_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_persona_prefs) {
+                if catalog
+                    .card_persona_prefs
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_persona_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_worldbook_prefs) {
+                if catalog.card_worldbook_prefs.get(&k) != Some(&v) {
+                    catalog.card_worldbook_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_render_mode_prefs) {
+                if catalog
+                    .card_render_mode_prefs
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_render_mode_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_consciousness_prefs) {
+                if catalog
+                    .card_consciousness_prefs
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_consciousness_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_universal_status_prefs) {
+                if catalog
+                    .card_universal_status_prefs
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_universal_status_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_world_inference_rules) {
+                if catalog
+                    .card_world_inference_rules
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_world_inference_rules.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_world_laws) {
+                let should_replace = match catalog.card_world_laws.get(&k) {
+                    None => true,
+                    Some(existing) => {
+                        sha256_json(existing) != sha256_json(&v)
+                            && v.generated_at >= existing.generated_at
+                    }
+                };
+                if should_replace {
+                    catalog.card_world_laws.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_play_mode_prefs) {
+                if catalog
+                    .card_play_mode_prefs
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_play_mode_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            for (k, v) in std::mem::take(&mut bundle.card_budget_tier_prefs) {
+                if catalog
+                    .card_budget_tier_prefs
+                    .get(&k)
+                    .map(sha256_json)
+                    .as_deref()
+                    != Some(sha256_json(&v).as_str())
+                {
+                    catalog.card_budget_tier_prefs.insert(k, v);
+                    meta_changed = true;
+                }
+            }
+            if let Some(flag) = bundle.inject_typography_guide {
+                if catalog.inject_typography_guide != flag {
+                    catalog.inject_typography_guide = flag;
+                    meta_changed = true;
+                }
+            }
+            for (card_id, vars) in std::mem::take(&mut bundle.card_vars) {
+                let entry = catalog.card_vars.entry(card_id).or_default();
+                for (vk, vv) in vars {
+                    if entry.get(&vk) != Some(&vv) {
+                        entry.insert(vk, vv);
+                        meta_changed = true;
+                    }
+                }
+            }
+            for (vk, vv) in std::mem::take(&mut bundle.global_vars) {
+                if catalog.global_vars.get(&vk) != Some(&vv) {
+                    catalog.global_vars.insert(vk, vv);
+                    meta_changed = true;
+                }
+            }
+            for sub in subscriptions {
+                if let Some(existing) = catalog.subscriptions.iter_mut().find(|s| s.id == sub.id) {
+                    if sha256_json(existing) != sha256_json(&sub) {
+                        *existing = sub;
+                        meta_changed = true;
+                    }
+                } else {
+                    catalog.subscriptions.push(sub);
                     meta_changed = true;
                 }
             }
@@ -1539,21 +2342,168 @@ impl TheaterManager {
             }
         }
 
-        if let Some(providers) = bundle.provider_configs {
-            if !providers.is_empty() {
-                let cfg_dir = self.project_root.join("Config");
-                let setting_path = cfg_dir.join("setting.yaml");
-                if let Ok(mut runtime_cfg) = load_runtime_config(&cfg_dir) {
-                    for (name, prov) in providers {
-                        runtime_cfg.providers.insert(name, prov);
-                    }
-                    if save_runtime_config_to(&runtime_cfg, &setting_path).is_ok() {
-                        changed = true;
-                    }
+        for (preset_id, incoming_entries) in preset_storage {
+            if incoming_entries.is_empty() {
+                continue;
+            }
+            let mut merged_entries = self.get_preset_storage(&preset_id).unwrap_or_default();
+            let mut storage_changed = false;
+            for (k, v) in incoming_entries {
+                if merged_entries.get(&k) != Some(&v) {
+                    merged_entries.insert(k, v);
+                    storage_changed = true;
+                }
+            }
+            if storage_changed {
+                self.set_preset_storage(&preset_id, merged_entries)?;
+                changed = true;
+            }
+        }
+
+        Ok(changed)
+    }
+
+    fn apply_runtime_config_bundle_parts_unlocked(
+        &self,
+        provider_configs: Option<BTreeMap<String, ProviderConfig>>,
+        runtime_routes: Option<TheaterSyncRuntimeRoutes>,
+    ) -> Result<bool> {
+        let has_providers = provider_configs
+            .as_ref()
+            .is_some_and(|providers| !providers.is_empty());
+        if !has_providers && runtime_routes.is_none() {
+            return Ok(false);
+        }
+
+        let cfg_dir = self.project_root.join("Config");
+        let setting_path = cfg_dir.join("setting.yaml");
+        let mut runtime_cfg = load_or_create_runtime_config(&cfg_dir)?;
+        let before_hash = sha256_json(&runtime_cfg);
+
+        if let Some(providers) = provider_configs {
+            for (name, prov) in providers {
+                runtime_cfg.providers.insert(name, prov);
+            }
+        }
+
+        if let Some(routes) = runtime_routes {
+            let can_apply_route =
+                |route: &ModelRoute, providers: &HashMap<String, ProviderConfig>| -> bool {
+                    let prov = route.provider.trim();
+                    prov.is_empty() || providers.contains_key(prov)
+                };
+            if let Some(route) = routes.reason_primary {
+                if route.is_enabled() && can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.reason_primary = route;
+                }
+            }
+            if let Some(route) = routes.reason_backup {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.reason_backup = route;
+                }
+            }
+            if let Some(route) = routes.vision_primary {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.vision_primary = route;
+                }
+            }
+            if let Some(route) = routes.asr_primary {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.asr_primary = route;
+                }
+            }
+            if let Some(route) = routes.image_primary {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.image_primary = route;
+                }
+            }
+            if let Some(route) = routes.agent_primary {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.agent_primary = route;
+                }
+            }
+            if let Some(route) = routes.memory_primary {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.memory_primary = route;
+                }
+            }
+            if let Some(route) = routes.narrative_primary {
+                if can_apply_route(&route, &runtime_cfg.providers) {
+                    runtime_cfg.narrative_primary = route;
+                }
+            }
+            if let Some(emb_prov) = routes.memory_embedding_provider {
+                let trimmed = emb_prov.trim();
+                if trimmed.is_empty()
+                    || trimmed == "local_e5_small"
+                    || runtime_cfg.providers.contains_key(trimmed)
+                {
+                    runtime_cfg.memory.embedding_provider = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    };
+                }
+            }
+            if let Some(emb_model) = routes.memory_embedding_model {
+                if !emb_model.trim().is_empty() {
+                    runtime_cfg.memory.embedding_model = emb_model;
+                }
+            }
+            if let Some(traveler) = routes.traveler {
+                if !traveler.name.trim().is_empty() || !traveler.persona.trim().is_empty() {
+                    runtime_cfg.traveler = traveler;
                 }
             }
         }
 
+        if sha256_json(&runtime_cfg) == before_hash {
+            return Ok(false);
+        }
+        save_runtime_config_to(&runtime_cfg, &setting_path)?;
+        Ok(true)
+    }
+
+    /// Async-safe import that acquires `runtime_config_write_lock()` before persisting
+    /// `Config/setting.yaml` and propagates write errors instead of silently ignoring them.
+    pub async fn import_sync_config_bundle_async(
+        &self,
+        mut bundle: TheaterSyncConfigBundle,
+    ) -> Result<bool> {
+        let mut changed = self.apply_catalog_bundle_parts(&mut bundle)?;
+        let provider_configs = bundle.provider_configs.take();
+        let runtime_routes = bundle.runtime_routes.take();
+        if provider_configs
+            .as_ref()
+            .is_some_and(|providers| !providers.is_empty())
+            || runtime_routes.is_some()
+        {
+            let _guard = runtime_config_write_lock().lock().await;
+            if self.apply_runtime_config_bundle_parts_unlocked(provider_configs, runtime_routes)? {
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub fn import_sync_config_bundle(&self, mut bundle: TheaterSyncConfigBundle) -> Result<bool> {
+        let mut changed = self.apply_catalog_bundle_parts(&mut bundle)?;
+        let provider_configs = bundle.provider_configs.take();
+        let runtime_routes = bundle.runtime_routes.take();
+        if provider_configs
+            .as_ref()
+            .is_some_and(|providers| !providers.is_empty())
+            || runtime_routes.is_some()
+        {
+            let _guard = if tokio::runtime::Handle::try_current().is_err() {
+                Some(runtime_config_write_lock().blocking_lock())
+            } else {
+                None
+            };
+            if self.apply_runtime_config_bundle_parts_unlocked(provider_configs, runtime_routes)? {
+                changed = true;
+            }
+        }
         Ok(changed)
     }
 
@@ -1597,6 +2547,8 @@ impl TheaterManager {
         let mut pulled_cards = 0usize;
         let mut pushed_cards = 0usize;
         let mut pulled_avatars = 0usize;
+        let mut pulled_assets = 0usize;
+        let mut pushed_assets = 0usize;
 
         // 2. Pull missing / changed cards from remote.
         for r_card in &remote_manifest.cards {
@@ -1681,6 +2633,75 @@ impl TheaterManager {
             }
         }
 
+        // 4b. Deduplicated binary assets (expression sprites, gallery images, CGs, backdrops,
+        //     inline illustrations, persona avatars) synced by SHA-256 under 16 MiB cap.
+        if include_avatars {
+            let local_assets: HashMap<&str, &TheaterSyncAssetSummary> = local_manifest
+                .assets
+                .iter()
+                .map(|a| (a.rel_path.as_str(), a))
+                .collect();
+            let remote_assets: HashMap<&str, &TheaterSyncAssetSummary> = remote_manifest
+                .assets
+                .iter()
+                .map(|a| (a.rel_path.as_str(), a))
+                .collect();
+
+            for r_asset in &remote_manifest.assets {
+                if r_asset.bytes == 0 || r_asset.bytes > MAX_SYNC_ASSET_BYTES {
+                    continue;
+                }
+                let needs_pull = match local_assets.get(r_asset.rel_path.as_str()) {
+                    None => true,
+                    Some(l_asset) => l_asset.sha256 != r_asset.sha256,
+                };
+                if needs_pull {
+                    let enc_path = url_encode_segment(&r_asset.rel_path);
+                    if let Ok(resp) = client
+                        .get(format!("{base}/api/sync/asset?path={enc_path}"))
+                        .header("Authorization", &auth_header)
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(bytes) = resp.bytes().await {
+                                if !bytes.is_empty()
+                                    && (bytes.len() as u64) <= MAX_SYNC_ASSET_BYTES
+                                    && self.import_sync_asset(&r_asset.rel_path, &bytes).is_ok()
+                                {
+                                    pulled_assets += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for l_asset in &local_manifest.assets {
+                if l_asset.bytes == 0 || l_asset.bytes > MAX_SYNC_ASSET_BYTES {
+                    continue;
+                }
+                if remote_assets.contains_key(l_asset.rel_path.as_str()) {
+                    continue;
+                }
+                if let Ok((bytes, mime)) = self.export_sync_asset(&l_asset.rel_path) {
+                    let enc_path = url_encode_segment(&l_asset.rel_path);
+                    if let Ok(resp) = client
+                        .put(format!("{base}/api/sync/asset?path={enc_path}"))
+                        .header("Authorization", &auth_header)
+                        .header("Content-Type", mime)
+                        .body(bytes)
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            pushed_assets += 1;
+                        }
+                    }
+                }
+            }
+        }
+
         // 5. Bidirectional config bundle sync.
         let mut synced_config_bundle = false;
         let bundle_resp = client
@@ -1693,7 +2714,7 @@ impl TheaterManager {
             .await?;
         if bundle_resp.status().is_success() {
             let remote_bundle: TheaterSyncConfigBundle = bundle_resp.json().await?;
-            self.import_sync_config_bundle(remote_bundle)?;
+            self.import_sync_config_bundle_async(remote_bundle).await?;
             synced_config_bundle = true;
         }
         let local_bundle = self.export_sync_config_bundle(include_api_keys)?;
@@ -1795,7 +2816,7 @@ impl TheaterManager {
 
         let synced_at = Utc::now().to_rfc3339();
         let message = format!(
-            "局域网双向同步完成：拉取卡片 {pulled_cards} 张、推送卡片 {pushed_cards} 张、拉取头像 {pulled_avatars} 张、合并存档 {merged_sessions} 个（保留双端分支 {preserved_branches} 处）"
+            "局域网双向同步完成：拉取卡片 {pulled_cards} 张、推送卡片 {pushed_cards} 张、拉取头像 {pulled_avatars} 张、同步素材 {pulled_assets}/{pushed_assets} 个、合并存档 {merged_sessions} 个（保留双端分支 {preserved_branches} 处）"
         );
         self.record_sync_result(&synced_at, &message);
 
@@ -1805,6 +2826,8 @@ impl TheaterManager {
             pulled_cards,
             pushed_cards,
             pulled_avatars,
+            pulled_assets,
+            pushed_assets,
             merged_sessions,
             preserved_branches,
             synced_config_bundle,
@@ -1964,7 +2987,7 @@ impl TheaterManager {
         let bundle_resp = attach_auth(client.get(&bundle_url)).send().await?;
         if bundle_resp.status().is_success() {
             if let Ok(remote_bundle) = bundle_resp.json::<TheaterSyncConfigBundle>().await {
-                self.import_sync_config_bundle(remote_bundle)?;
+                self.import_sync_config_bundle_async(remote_bundle).await?;
             }
         }
         let merged_bundle = self.export_sync_config_bundle(include_api_keys)?;
@@ -2073,6 +3096,8 @@ impl TheaterManager {
             pulled_cards,
             pushed_cards,
             pulled_avatars,
+            pulled_assets: 0,
+            pushed_assets: 0,
             merged_sessions,
             preserved_branches,
             synced_config_bundle,
@@ -2403,6 +3428,7 @@ mod tests {
                 global_regex_scripts: Vec::new(),
                 personas: vec![local_persona.clone()],
                 provider_configs: None,
+                ..Default::default()
             })
             .unwrap();
         assert!(initial_changed);
@@ -2427,6 +3453,7 @@ mod tests {
                 global_regex_scripts: Vec::new(),
                 personas: vec![older_persona],
                 provider_configs: None,
+                ..Default::default()
             })
             .unwrap();
         assert!(
@@ -2473,6 +3500,7 @@ mod tests {
                 global_regex_scripts: Vec::new(),
                 personas: Vec::new(),
                 provider_configs: None,
+                ..Default::default()
             })
             .unwrap();
         assert!(newer_changed);
@@ -2667,5 +3695,220 @@ mod tests {
         assert_eq!(view.claims[0].text, "共同确认版本");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn full_config_bundle_routes_17_prefs_assets_and_session_backfill_roundtrip() {
+        use crate::domain::stage::{
+            TheaterCardWorldLawsCache, TheaterResourceLedgerJournal, TheaterUniversalStatusConfig,
+            WorldCuratedRule, WorldLawItem,
+        };
+        use crate::infra::loader::config::{ProviderApiType, RuntimeConfig};
+
+        let src_dir = std::env::temp_dir().join(format!(
+            "elaina_sync_full_src_{}",
+            new_protocol_id("dir")
+        ));
+        let dst_dir = std::env::temp_dir().join(format!(
+            "elaina_sync_full_dst_{}",
+            new_protocol_id("dir")
+        ));
+        std::fs::create_dir_all(src_dir.join("Config")).unwrap();
+        std::fs::create_dir_all(dst_dir.join("Config")).unwrap();
+
+        // Seed PC runtime config with an `${ENV_VAR}` placeholder API key + custom active routes.
+        std::env::set_var("ELAINA_SYNC_TEST_API_KEY", "sk-resolved-for-android-123");
+        let mut pc_cfg = load_or_create_runtime_config(&src_dir.join("Config")).unwrap();
+        pc_cfg.providers.insert(
+            "cloud_pc".into(),
+            ProviderConfig {
+                model_parameters: Default::default(),
+                enabled_models: vec!["claude-sonnet-4".into()],
+                api_type: ProviderApiType::OpenaiChat,
+                base_url: "https://api.example.invalid/v1".into(),
+                api_key: "${ELAINA_SYNC_TEST_API_KEY}".into(),
+                api_keys: vec!["sk-pool-backup".into()],
+                api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::Failover,
+                auto_prune_exhausted_keys: true,
+                timeout_seconds: 90,
+                max_tokens: 4096,
+                temperature: 0.7,
+            },
+        );
+        pc_cfg.reason_primary = ModelRoute {
+            provider: "cloud_pc".into(),
+            model: "claude-sonnet-4".into(),
+            ..Default::default()
+        };
+        pc_cfg.memory_primary = ModelRoute {
+            provider: "cloud_pc".into(),
+            model: "claude-sonnet-4".into(),
+            ..Default::default()
+        };
+        pc_cfg.traveler = TravelerConfig {
+            name: "异乡旅人".into(),
+            persona: "随身携带旧怀表".into(),
+        };
+        save_runtime_config_to(&pc_cfg, &src_dir.join("Config").join("setting.yaml")).unwrap();
+
+        let src_mgr = TheaterManager::new(&src_dir);
+        let dst_mgr = TheaterManager::new(&dst_dir);
+
+        // Seed Theater catalog 17 prefs + preset storage + gallery asset on PC.
+        {
+            let mut cat = src_mgr.lock_catalog();
+            cat.active_preset_id = Some("preset_pc_main".into());
+            cat.default_persona_id = Some("persona_pc_main".into());
+            cat.card_preset_prefs
+                .insert("card_x".into(), "preset_pc_main".into());
+            cat.card_worldbook_prefs
+                .insert("card_x".into(), vec!["wb_1".into()]);
+            cat.card_universal_status_prefs
+                .insert("card_x".into(), TheaterUniversalStatusConfig::default());
+            cat.card_world_inference_rules.insert(
+                "card_x".into(),
+                vec![WorldCuratedRule {
+                    id: "rule_1".into(),
+                    title: "禁魔区不可施法".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+            );
+            cat.card_world_laws.insert(
+                "card_x".into(),
+                TheaterCardWorldLawsCache {
+                    card_id: "card_x".into(),
+                    source_fingerprint: "fp_1".into(),
+                    generated_at: 42,
+                    laws: vec![WorldLawItem {
+                        id: "law_1".into(),
+                        title: "契约制裁".into(),
+                        premise: "签订契约后违约".into(),
+                        consequence_pattern: "契约违约将受制裁".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            );
+            cat.card_play_mode_prefs
+                .insert("card_x".into(), TheaterPlayMode::Immersive);
+            cat.card_budget_tier_prefs
+                .insert("card_x".into(), TheaterBudgetTier::Standard);
+            cat.inject_typography_guide = true;
+            cat.card_vars
+                .entry("card_x".into())
+                .or_default()
+                .insert("mood".into(), "calm".into());
+            cat.global_vars.insert("chapter".into(), "3".into());
+            src_mgr.save_meta_only(&mut cat).unwrap();
+        }
+
+        // Seed preset + preset_storage on PC.
+        let mut preset = default_direct_narrative_preset();
+        preset.id = "preset_pc_main".into();
+        preset.updated_at = "2026-12-30T10:00:00Z".into();
+        {
+            let mut cat = src_mgr.lock_catalog();
+            cat.presets.push(preset);
+            src_mgr.save_single_preset(&mut cat, "preset_pc_main").unwrap();
+        }
+        let mut ps_map = BTreeMap::new();
+        ps_map.insert("theme_var".into(), "vellum".into());
+        src_mgr.set_preset_storage("preset_pc_main", ps_map).unwrap();
+
+        // Export bundle with include_api_keys = true and import on fresh Android target.
+        let bundle = src_mgr.export_sync_config_bundle(true).unwrap();
+        assert_eq!(
+            bundle
+                .provider_configs
+                .as_ref()
+                .and_then(|p| p.get("cloud_pc"))
+                .map(|p| p.api_key.as_str()),
+            Some("sk-resolved-for-android-123"),
+            "export_sync_config_bundle must resolve ${{ENV_VAR}} placeholders before export"
+        );
+        let changed = dst_mgr.import_sync_config_bundle(bundle).unwrap();
+        assert!(changed);
+
+        // Verify RuntimeConfig on Android received resolved key, pools, auto_prune, routes, and traveler.
+        let dst_cfg: RuntimeConfig = load_runtime_config(&dst_dir.join("Config")).unwrap();
+        let imported_prov = dst_cfg.providers.get("cloud_pc").expect("cloud_pc imported");
+        assert_eq!(imported_prov.api_key, "sk-resolved-for-android-123");
+        assert_eq!(imported_prov.api_keys, vec!["sk-pool-backup".to_string()]);
+        assert!(imported_prov.auto_prune_exhausted_keys);
+        assert_eq!(dst_cfg.reason_primary.provider, "cloud_pc");
+        assert_eq!(dst_cfg.reason_primary.model, "claude-sonnet-4");
+        assert_eq!(dst_cfg.memory_primary.model, "claude-sonnet-4");
+        assert_eq!(dst_cfg.traveler.name, "异乡旅人");
+
+        // Verify Theater catalog 17 prefs + preset_storage roundtripped.
+        {
+            let dst_cat = dst_mgr.lock_catalog();
+            assert_eq!(dst_cat.active_preset_id.as_deref(), Some("preset_pc_main"));
+            assert_eq!(dst_cat.default_persona_id.as_deref(), Some("persona_pc_main"));
+            assert_eq!(
+                dst_cat.card_preset_prefs.get("card_x").map(String::as_str),
+                Some("preset_pc_main")
+            );
+            assert_eq!(
+                dst_cat.card_world_laws.get("card_x").map(|c| c.laws.len()),
+                Some(1)
+            );
+            assert!(dst_cat.inject_typography_guide);
+            assert_eq!(
+                dst_cat.global_vars.get("chapter").map(String::as_str),
+                Some("3")
+            );
+        }
+        assert_eq!(
+            dst_mgr
+                .get_preset_storage("preset_pc_main")
+                .unwrap()
+                .get("theme_var")
+                .map(String::as_str),
+            Some("vellum")
+        );
+
+        // Verify asset path sanitization rejects traversal/disallowed roots and allows Data/Theater + Characters.
+        assert!(sanitize_sync_asset_rel_path("../Config/setting.yaml").is_none());
+        assert!(sanitize_sync_asset_rel_path("Config/setting.yaml").is_none());
+        assert!(sanitize_sync_asset_rel_path("Data/Theater/../../secret.png").is_none());
+        assert_eq!(
+            sanitize_sync_asset_rel_path(r"Data\Theater\gallery\card_x\cg01.png").as_deref(),
+            Some("Data/Theater/gallery/card_x/cg01.png")
+        );
+        assert_eq!(
+            sanitize_sync_asset_rel_path("Characters/Elaina/portrait.webp").as_deref(),
+            Some("Characters/Elaina/portrait.webp")
+        );
+
+        // Verify session merge backfills missing resource_ledger & session-level memory_tables.
+        let mut s_primary = src_mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Backfill"), None)
+            .unwrap();
+        s_primary.updated_at = "2026-12-30T11:00:00Z".into();
+        s_primary.resource_ledger = None;
+        s_primary.memory_tables.clear();
+
+        let mut s_secondary = s_primary.clone();
+        s_secondary.updated_at = "2026-12-30T10:00:00Z".into();
+        s_secondary.resource_ledger = Some(TheaterResourceLedgerJournal::default());
+        s_secondary.memory_tables.push(TheaterMemoryTable {
+            id: "tbl_1".into(),
+            name: "背包".into(),
+            columns: vec!["物品".into()],
+            rows: vec![vec!["旧怀表".into()]],
+            note: String::new(),
+        });
+
+        let (merged, _) = merge_theater_session(&s_primary, &s_secondary);
+        assert!(merged.resource_ledger.is_some());
+        assert_eq!(merged.memory_tables.len(), 1);
+        assert_eq!(merged.memory_tables[0].name, "背包");
+
+        std::env::remove_var("ELAINA_SYNC_TEST_API_KEY");
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }

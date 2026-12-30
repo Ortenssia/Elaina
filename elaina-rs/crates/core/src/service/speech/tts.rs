@@ -14,7 +14,9 @@ use crate::infra::loader::paths::{get_elaina_world_dir, get_project_root};
 use crate::interface::capability::{Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput};
 use crate::interface::command::{AppCommand, CommandHandler, CommandKind, CommandResult};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
-use crate::interface::provider::{StyleBertVoiceTuning, TtsSynthesisContext};
+use crate::interface::provider::StyleBertVoiceTuning;
+#[cfg(feature = "local-tts")]
+use crate::interface::provider::TtsSynthesisContext;
 use crate::interface::registry::ObjectRegistry;
 use crate::service::speech::tts_preflight::{
     validate_kokoro_zh_text, validate_voice_text, VoiceTextValidationResult,
@@ -232,6 +234,7 @@ fn effective_skin_from_reader(
     }
 }
 
+#[cfg(feature = "local-tts")]
 fn resolve_scoped_ref_audio_override(root: &Path, raw: &str) -> Result<PathBuf> {
     let candidate = Path::new(raw);
     let joined = if candidate.is_relative() {
@@ -332,6 +335,8 @@ pub struct TtsResourceRelease {
     pub errors: Vec<String>,
 }
 
+pub type RemoteTtsPeerResolver = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
+
 pub struct TtsService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
@@ -341,8 +346,13 @@ pub struct TtsService {
     cache_dir: PathBuf,
     synthesis_log_dir: PathBuf,
     voice_desc: Option<VoiceDescriptor>,
+    #[cfg_attr(not(feature = "local-tts"), allow(dead_code))]
     registry: Arc<ObjectRegistry>,
     http_client: reqwest::Client,
+    #[cfg(not(feature = "local-tts"))]
+    remote_tts_client: reqwest::Client,
+    #[allow(dead_code)]
+    remote_tts_peer: Option<RemoteTtsPeerResolver>,
     enabled: AtomicBool,
 }
 
@@ -363,6 +373,13 @@ impl TtsService {
         let _ = std::fs::create_dir_all(&synthesis_log_dir);
         let http_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        #[cfg(not(feature = "local-tts"))]
+        let remote_tts_client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(45))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -399,8 +416,16 @@ impl TtsService {
             voice_desc: None,
             registry,
             http_client,
+            #[cfg(not(feature = "local-tts"))]
+            remote_tts_client,
+            remote_tts_peer: None,
             enabled: AtomicBool::new(true),
         }
+    }
+
+    pub fn with_remote_tts_peer(mut self, resolver: RemoteTtsPeerResolver) -> Self {
+        self.remote_tts_peer = Some(resolver);
+        self
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -594,7 +619,14 @@ impl TtsService {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let ref_audio = if let Some(override_raw) = explicit_ref_audio {
-            resolve_scoped_ref_audio_override(&root, override_raw)?
+            #[cfg(feature = "local-tts")]
+            {
+                resolve_scoped_ref_audio_override(&root, override_raw)?
+            }
+            #[cfg(not(feature = "local-tts"))]
+            {
+                PathBuf::from(override_raw)
+            }
         } else if is_indextts25 {
             crate::infra::providers::tts_indextts25::default_indextts25_ref_audio(&root)
                 .map(|rel| root.join(rel))
@@ -625,15 +657,23 @@ impl TtsService {
         } else {
             0.0
         };
+        let explicit_emo_audio = params
+            .as_ref()
+            .and_then(|p| p.get("emo_audio_path").or_else(|| p.get("emoAudioPath")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let emo_audio_path = if is_indextts25 {
-            params
-                .as_ref()
-                .and_then(|p| p.get("emo_audio_path").or_else(|| p.get("emoAudioPath")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|raw| resolve_scoped_ref_audio_override(&root, raw))
-                .transpose()?
+            #[cfg(feature = "local-tts")]
+            {
+                explicit_emo_audio
+                    .map(|raw| resolve_scoped_ref_audio_override(&root, raw))
+                    .transpose()?
+            }
+            #[cfg(not(feature = "local-tts"))]
+            {
+                explicit_emo_audio.map(PathBuf::from)
+            }
         } else {
             None
         };
@@ -735,9 +775,27 @@ impl TtsService {
             }
             #[cfg(not(feature = "local-tts"))]
             {
-                return Err(crate::AppError::Unsupported(
-                    "Local TTS disabled on mobile build".into(),
-                ));
+                let Some(remote_bytes) = self
+                    .synthesize_via_remote_pc_peer(
+                        &clean,
+                        &effective_mood,
+                        &provider_name,
+                        &model_identity,
+                        &voice_lang,
+                        synthesis_speed,
+                        params.as_ref(),
+                        voice_override,
+                        explicit_ref_audio,
+                        emo_vector,
+                        Some(emo_alpha),
+                        explicit_emo_audio,
+                        cancellation_flag.as_ref(),
+                    )
+                    .await?
+                else {
+                    return Ok(String::new());
+                };
+                remote_bytes
             }
         } else if is_kokoro_zh {
             #[cfg(feature = "local-tts")]
@@ -760,41 +818,86 @@ impl TtsService {
             }
             #[cfg(not(feature = "local-tts"))]
             {
-                return Err(crate::AppError::Unsupported(
-                    "Local TTS disabled on mobile build".into(),
-                ));
+                let Some(remote_bytes) = self
+                    .synthesize_via_remote_pc_peer(
+                        &clean,
+                        &effective_mood,
+                        &provider_name,
+                        &model_identity,
+                        &voice_lang,
+                        synthesis_speed,
+                        params.as_ref(),
+                        voice_override,
+                        explicit_ref_audio,
+                        None,
+                        None,
+                        None,
+                        cancellation_flag.as_ref(),
+                    )
+                    .await?
+                else {
+                    return Ok(String::new());
+                };
+                remote_bytes
             }
         } else if is_native {
-            let provider_id = format!("provider.{NATIVE_TTS_PROVIDER_ID}");
-            let obj = self
-                .registry
-                .get_object(&provider_id)?
-                .ok_or_else(|| {
+            #[cfg(feature = "local-tts")]
+            {
+                let provider_id = format!("provider.{NATIVE_TTS_PROVIDER_ID}");
+                let obj = self
+                    .registry
+                    .get_object(&provider_id)?
+                    .ok_or_else(|| {
+                        crate::AppError::Config(format!(
+                            "Native ONNX TTS provider '{provider_id}' is not registered"
+                        ))
+                    })?;
+                let tts_prov = obj.as_tts_provider().ok_or_else(|| {
                     crate::AppError::Config(format!(
-                        "Native ONNX TTS provider '{provider_id}' is not registered"
+                        "Object '{provider_id}' does not implement TtsProvider"
                     ))
                 })?;
-            let tts_prov = obj.as_tts_provider().ok_or_else(|| {
-                crate::AppError::Config(format!(
-                    "Object '{provider_id}' does not implement TtsProvider"
-                ))
-            })?;
-            let ctx = TtsSynthesisContext {
-                text: &clean,
-                mood: &effective_mood,
-                language: &voice_lang,
-                provider_id: NATIVE_TTS_PROVIDER_ID,
-                model_identity: &model_identity,
-                ref_audio_path: &ref_audio,
-                voice_descriptor: self.voice_desc.as_ref(),
-                cancellation_flag: cancellation_flag.clone(),
-                speed: synthesis_speed,
-                style_weight: effective_style_weight,
-                style_bert_tuning: outfit_style_bert_tuning,
-                assist_text: assist_text.as_deref(),
-                prosody_anchor: prosody_anchor.as_deref(),
-            };
-            tts_prov.synthesize(ctx).await?
+                let ctx = TtsSynthesisContext {
+                    text: &clean,
+                    mood: &effective_mood,
+                    language: &voice_lang,
+                    provider_id: NATIVE_TTS_PROVIDER_ID,
+                    model_identity: &model_identity,
+                    ref_audio_path: &ref_audio,
+                    voice_descriptor: self.voice_desc.as_ref(),
+                    cancellation_flag: cancellation_flag.clone(),
+                    speed: synthesis_speed,
+                    style_weight: effective_style_weight,
+                    style_bert_tuning: outfit_style_bert_tuning,
+                    assist_text: assist_text.as_deref(),
+                    prosody_anchor: prosody_anchor.as_deref(),
+                };
+                tts_prov.synthesize(ctx).await?
+            }
+            #[cfg(not(feature = "local-tts"))]
+            {
+                let Some(remote_bytes) = self
+                    .synthesize_via_remote_pc_peer(
+                        &clean,
+                        &effective_mood,
+                        &provider_name,
+                        &model_identity,
+                        &voice_lang,
+                        synthesis_speed,
+                        params.as_ref(),
+                        voice_override,
+                        explicit_ref_audio,
+                        None,
+                        None,
+                        None,
+                        cancellation_flag.as_ref(),
+                    )
+                    .await?
+                else {
+                    return Ok(String::new());
+                };
+                remote_bytes
+            }
         } else {
             let provider_cfg = config.providers.get(&provider_name).ok_or_else(|| {
                 crate::AppError::Config(format!(
@@ -834,6 +937,130 @@ impl TtsService {
             });
         }
         Ok(cache_path.to_string_lossy().to_string())
+    }
+
+    #[cfg(not(feature = "local-tts"))]
+    #[allow(clippy::too_many_arguments)]
+    async fn synthesize_via_remote_pc_peer(
+        &self,
+        text: &str,
+        mood: &str,
+        provider: &str,
+        model: &str,
+        language: &str,
+        speed: Option<f64>,
+        params: Option<&Value>,
+        voice_override: Option<&str>,
+        ref_audio_path: Option<&str>,
+        emo_vector: Option<[f32; 8]>,
+        emo_alpha: Option<f32>,
+        emo_audio_path: Option<&str>,
+        cancellation_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some((raw_url, raw_token)) = self.remote_tts_peer.as_ref().and_then(|resolver| resolver())
+        else {
+            return Err(crate::AppError::Unsupported(
+                "PC 语音服务离线或未配对，当前仅支持文本游玩".into(),
+            ));
+        };
+        let base_url = raw_url.trim().trim_end_matches('/');
+        let token = raw_token.trim();
+        if base_url.is_empty() || token.is_empty() {
+            return Err(crate::AppError::Unsupported(
+                "PC 语音服务离线或未配对，当前仅支持文本游玩".into(),
+            ));
+        }
+
+        let mut body = serde_json::Map::new();
+        body.insert("text".into(), json!(text));
+        body.insert("mood".into(), json!(mood));
+        body.insert("provider".into(), json!(provider));
+        if !model.trim().is_empty() {
+            body.insert("model".into(), json!(model));
+        }
+        if !language.trim().is_empty() {
+            body.insert("language".into(), json!(language));
+        }
+        if let Some(spd) = speed {
+            body.insert("speed".into(), json!(spd));
+        }
+        if let Some(speaker) = params
+            .and_then(|p| p.get("speaker"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body.insert("speaker".into(), json!(speaker));
+        }
+        if let Some(style) = params
+            .and_then(|p| p.get("style"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body.insert("style".into(), json!(style));
+        }
+        if let Some(voice) = voice_override {
+            body.insert("voice".into(), json!(voice));
+        }
+        if let Some(ref_audio) = ref_audio_path {
+            body.insert("ref_audio_path".into(), json!(ref_audio));
+        }
+        if let Some(vec8) = emo_vector {
+            body.insert("emo_vector".into(), json!(vec8));
+        }
+        if let Some(alpha) = emo_alpha {
+            body.insert("emo_alpha".into(), json!(alpha));
+        }
+        if let Some(emo_audio) = emo_audio_path {
+            body.insert("emo_audio_path".into(), json!(emo_audio));
+        }
+
+        let endpoint = format!("{base_url}/api/sync/tts/synthesize");
+        let resp = self
+            .remote_tts_client
+            .post(&endpoint)
+            .bearer_auth(token)
+            .json(&Value::Object(body))
+            .send()
+            .await
+            .map_err(|_| {
+                crate::AppError::Unsupported(
+                    "PC 语音服务离线或未配对，当前仅支持文本游玩".into(),
+                )
+            })?;
+
+        if cancellation_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(crate::AppError::Other("TTS synthesis cancelled".into()));
+        }
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(crate::AppError::PermissionDenied(
+                "PC 语音服务鉴权失败，请重新扫码配对".into(),
+            ));
+        }
+        if status.is_server_error() {
+            return Err(crate::AppError::Unsupported(
+                "PC 语音服务暂不可用，当前仅支持文本游玩".into(),
+            ));
+        }
+        if !status.is_success() {
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(crate::AppError::Api(format!(
+                "PC 语音合成请求失败 (HTTP {status}): {}",
+                detail.chars().take(180).collect::<String>()
+            )));
+        }
+        let bytes = resp.bytes().await.map_err(|_| {
+            crate::AppError::Unsupported(
+                "PC 语音服务离线或连接中断，当前仅支持文本游玩".into(),
+            )
+        })?;
+        Ok(Some(bytes.to_vec()))
     }
 
     async fn synthesize_remote_api(
@@ -1895,5 +2122,161 @@ mod tests {
         assert_eq!(section["emotionPresets"].as_array().unwrap().len(), 6);
         assert_eq!(section["sampleRefAudios"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[cfg(not(feature = "local-tts"))]
+    #[tokio::test]
+    async fn mobile_remote_tts_proxy_fetches_caches_and_replays_offline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let temp_cache = std::env::temp_dir().join(format!(
+            "elaina_mobile_tts_proxy_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_cache).unwrap();
+
+        let cfg = Arc::new(std::sync::RwLock::new(RuntimeConfig::default()));
+        let registry = Arc::new(ObjectRegistry::new());
+
+        // 1. Unpaired mobile fails fast with clear offline Unsupported error.
+        let mut unpaired = TtsService::new(
+            cfg.clone(),
+            Arc::new(|| String::new()),
+            Arc::new(|| "Elaina".to_string()),
+            registry.clone(),
+        );
+        unpaired.cache_dir = temp_cache.clone();
+        let err = unpaired
+            .synthesize(
+                "你好，测试离线提示。",
+                "Normal",
+                Some(json!({ "provider": KOKORO_ZH_PROVIDER_ID, "language": "zh" })),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::AppError::Unsupported(_)),
+            "Expected Unsupported error when unpaired, got: {err:?}"
+        );
+
+        // 2. Paired mobile proxies to PC sync server, caches WAV, and replays offline after peer disappears.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&chunk[..n]);
+                if expected_total.is_none() {
+                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header_end = pos + 4;
+                        let header_str = String::from_utf8_lossy(&req_buf[..header_end]);
+                        let content_len = header_str
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(header_end + content_len);
+                    }
+                }
+                if let Some(total) = expected_total {
+                    if req_buf.len() >= total {
+                        break;
+                    }
+                }
+            }
+            let req_text = String::from_utf8_lossy(&req_buf).to_string();
+            assert!(req_text.contains("POST /api/sync/tts/synthesize HTTP/1.1"));
+            assert!(
+                req_text.contains("authorization: Bearer test_tok_123")
+                    || req_text.contains("Authorization: Bearer test_tok_123")
+            );
+            let mut wav = Vec::with_capacity(44 + 3200);
+            let data_len: u32 = 3200;
+            let riff_len: u32 = 36 + data_len;
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&riff_len.to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&16000u32.to_le_bytes());
+            wav.extend_from_slice(&32000u32.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_len.to_le_bytes());
+            wav.resize(44 + data_len as usize, 0u8);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                wav.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&wav).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let peer_online = Arc::new(AtomicBool::new(true));
+        let peer_flag = peer_online.clone();
+        let peer_url = format!("http://{addr}");
+        let mut paired = TtsService::new(
+            cfg,
+            Arc::new(|| String::new()),
+            Arc::new(|| "Elaina".to_string()),
+            registry,
+        )
+        .with_remote_tts_peer(Arc::new(move || {
+            if peer_flag.load(Ordering::Relaxed) {
+                Some((peer_url.clone(), "test_tok_123".to_string()))
+            } else {
+                None
+            }
+        }));
+        paired.cache_dir = temp_cache.clone();
+
+        let first_path = paired
+            .synthesize(
+                "远程合成并缓存这段语音。",
+                "Normal",
+                Some(json!({ "provider": KOKORO_ZH_PROVIDER_ID, "language": "zh" })),
+                None,
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(!first_path.is_empty());
+        assert!(Path::new(&first_path).is_file());
+
+        // Turn peer offline: identical request MUST hit local cache offline!
+        peer_online.store(false, Ordering::Relaxed);
+        let second_path = paired
+            .synthesize(
+                "远程合成并缓存这段语音。",
+                "Normal",
+                Some(json!({ "provider": KOKORO_ZH_PROVIDER_ID, "language": "zh" })),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(second_path, first_path);
+
+        let _ = std::fs::remove_dir_all(&temp_cache);
     }
 }

@@ -82,6 +82,7 @@ import type {
   TheaterGenerateCgOptions,
   TheaterGenerateCgResponse,
   TheaterTtsVoicesResponse,
+  TheaterSyncPingResponse,
   TheaterSyncStatusResponse,
   TheaterSyncReport,
 } from "./theaterTypes";
@@ -455,9 +456,11 @@ export const theaterApi = {
     };
     try {
       const raw = await commandBus.getTheaterTtsVoices<Partial<TheaterTtsVoicesResponse> | null>();
-      if (!raw || typeof raw !== "object" || !raw.providerId) {
+      if (!raw || typeof raw !== "object" || (!raw.providerId && !raw.remoteProxy)) {
         return fallback;
       }
+      const isRemoteProxy = Boolean(raw.remoteProxy);
+      const isReady = typeof raw.ready === "boolean" ? raw.ready : true;
       const rawIndex = raw.indexTts25;
       const normalizedIndex: TheaterIndexTts25Metadata | undefined =
         rawIndex && typeof rawIndex === "object"
@@ -482,7 +485,9 @@ export const theaterApi = {
       return {
         ok: raw.ok ?? true,
         providerId: raw.providerId || fallback.providerId,
-        ready: typeof raw.ready === "boolean" ? raw.ready : true,
+        ready: isReady,
+        ...(isRemoteProxy ? { remoteProxy: true } : {}),
+        ...(typeof raw.pcOnline === "boolean" ? { pcOnline: raw.pcOnline } : {}),
         bundleDir: raw.bundleDir ?? null,
         error: raw.error ?? null,
         defaultNarratorVoice: raw.defaultNarratorVoice || fallback.defaultNarratorVoice,
@@ -490,9 +495,15 @@ export const theaterApi = {
         curatedPresets:
           Array.isArray(raw.curatedPresets) && raw.curatedPresets.length > 0
             ? raw.curatedPresets
-            : fallback.curatedPresets,
+            : isRemoteProxy && !isReady
+              ? []
+              : fallback.curatedPresets,
         voices:
-          Array.isArray(raw.voices) && raw.voices.length > 0 ? raw.voices : fallback.voices,
+          Array.isArray(raw.voices) && raw.voices.length > 0
+            ? raw.voices
+            : isRemoteProxy && !isReady
+              ? []
+              : fallback.voices,
         indexTts25: normalizedIndex,
       };
     } catch {
@@ -740,6 +751,38 @@ export const theaterApi = {
     };
   },
   getSyncStatus: () => commandBus.getTheaterSyncStatus<TheaterSyncStatusResponse>(),
+  pingSyncPeer: async (opts?: {
+    lanUrl?: string;
+    lanToken?: string;
+  }): Promise<TheaterSyncPingResponse> => {
+    try {
+      const raw = await commandBus.pingTheaterSyncPeer<
+        (Partial<TheaterSyncPingResponse> & {
+          remote_tts?: boolean;
+          device_name?: string | null;
+        }) | null
+      >(opts);
+      if (!raw || typeof raw !== "object") {
+        return { ok: false, online: false, paired: false, remoteTts: false };
+      }
+      return {
+        ok: raw.ok ?? true,
+        online: Boolean(raw.online),
+        paired: Boolean(raw.paired),
+        remoteTts: Boolean(raw.remoteTts ?? raw.remote_tts),
+        deviceName: raw.deviceName ?? raw.device_name ?? null,
+        error: raw.error ?? null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        online: false,
+        paired: false,
+        remoteTts: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
   updateSyncConfig: (patch: {
     lanEnabled?: boolean;
     lanPort?: number;

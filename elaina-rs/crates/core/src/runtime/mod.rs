@@ -344,6 +344,48 @@ impl AppRuntime {
         }
     }
 
+    /// Register any providers present in `config` that are not yet registered in `self.registry`.
+    /// Safe to invoke after live settings import or LAN/WebDAV sync without restarting the app.
+    pub fn sync_provider_registry_from_config(&self, config: &RuntimeConfig) {
+        for provider in crate::infra::providers::catalog::build_provider_catalog(config) {
+            let provider_id = provider.descriptor().id.clone();
+            if self
+                .registry
+                .get_provider(&provider_id)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                let _ = self.registry.register_provider(provider);
+            }
+        }
+    }
+
+    /// Reload `Config/setting.yaml` from `config_dir`, expand env placeholders, publish into
+    /// `self.config`, and register any newly added providers in `self.registry`.
+    pub fn reload_runtime_config_from_disk(
+        &self,
+        config_dir: &std::path::Path,
+    ) -> Result<RuntimeConfig> {
+        let mut reloaded = crate::infra::loader::config::load_runtime_config(config_dir)?;
+        reloaded.resolve();
+        self.publish_runtime_config(reloaded.clone());
+        self.sync_provider_registry_from_config(&reloaded);
+        Ok(reloaded)
+    }
+
+    /// Canonical `theater_tts_voices` payload shared by IPC dispatch and the PC LAN sync server.
+    pub fn theater_tts_voices_payload() -> serde_json::Value {
+        let mut payload = crate::infra::providers::tts_kokoro_zh::kokoro_zh_voices_payload();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "indexTts25".into(),
+                crate::infra::providers::tts_indextts25::indextts25_voices_section(),
+            );
+        }
+        payload
+    }
+
     pub fn set_active_character_id(&self, id: &str) {
         if let Ok(mut guard) = self.active_character_id.write() {
             *guard = id.to_string();

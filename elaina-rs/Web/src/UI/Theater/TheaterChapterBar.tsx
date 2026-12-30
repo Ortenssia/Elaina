@@ -787,6 +787,38 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
 
           {isCompactViewport ? (
             <div className="flex items-center gap-1">
+              {onToggleReadPage && (
+                <button
+                  type="button"
+                  data-testid="chapter-read-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    theaterFoley.playClick("soft");
+                    onToggleReadPage();
+                  }}
+                  className={
+                    isModernTavernSurface
+                      ? `theater-modern-pill inline-flex shrink-0 items-center gap-1 whitespace-nowrap !py-[2px] !px-2 !text-[11px] ${
+                          readerStatus !== "idle" ? "is-active" : ""
+                        }`
+                      : `theater-marginalia-btn inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] ${
+                          readerStatus !== "idle" ? "active" : ""
+                        }`
+                  }
+                  title={
+                    readerStatus !== "idle"
+                      ? "停止本页语音朗读"
+                      : "语音朗读本页正文（支持旁白/对白双轨声线）"
+                  }
+                  aria-pressed={readerStatus !== "idle"}
+                >
+                  <ReaderWaveformIcon
+                    active={readerStatus === "playing" || readerStatus === "loading"}
+                    className="h-3 w-3 shrink-0"
+                  />
+                  <span>{readerStatus !== "idle" ? "停读" : "朗读"}</span>
+                </button>
+              )}
               {currentStoryNode && (
                 <button
                   ref={moreActionsTriggerRef}

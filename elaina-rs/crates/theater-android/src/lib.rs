@@ -15,6 +15,7 @@ use elaina_core::interface::{
     AppCommand, AppObject, CommandKind, CommandResult, ProtocolError,
 };
 use elaina_core::runtime::AppRuntime;
+use elaina_core::service::speech::tts::TtsService;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::broadcast;
 
@@ -63,6 +64,30 @@ fn bootstrap_mobile_runtime(event_bus: EventBus) -> elaina_core::Result<Arc<AppR
         .registry
         .register_object(runtime.clone() as Arc<dyn AppObject>);
     let _ = runtime.registry.register_object(repo_obj);
+
+    let theater_for_tts = runtime.theater();
+    let tts_service = Arc::new(
+        TtsService::new(
+            runtime.config.clone(),
+            Arc::new(|| String::new()),
+            Arc::new(|| "Elaina".to_string()),
+            runtime.registry.clone(),
+        )
+        .with_remote_tts_peer(Arc::new(move || {
+            let cfg = theater_for_tts.load_sync_config().ok()?;
+            let url = cfg.lan_url.trim().trim_end_matches('/').to_string();
+            let token = cfg.lan_token.trim().to_string();
+            if url.is_empty() || token.is_empty() {
+                None
+            } else {
+                Some((url, token))
+            }
+        })),
+    );
+    let _ = runtime
+        .registry
+        .register_object(tts_service as Arc<dyn AppObject>);
+
     for provider in build_provider_catalog(&config) {
         let _ = runtime.registry.register_provider(provider);
     }

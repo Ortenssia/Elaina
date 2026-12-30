@@ -49,6 +49,7 @@ function isTheaterSlashRunning(sessionId?: string | null): boolean {
 
 export interface LoadTheaterStateOptions {
   clearCardCache?: boolean;
+  preferSyncedNonEmpty?: boolean;
 }
 
 export interface TheaterWarmModuleCache {
@@ -375,13 +376,25 @@ export function useTheaterSessionController({
           state.sessions.some((s) => s.id === readingMem.lastSessionId)
             ? readingMem.lastSessionId
             : undefined;
-        const mostRecentlyActive = [...state.sessions].sort((a, b) => {
+        const sortedByRecent = [...state.sessions].sort((a, b) => {
           const dt = Date.parse(b.updatedAt || "") - Date.parse(a.updatedAt || "");
           if (Number.isFinite(dt) && dt !== 0) return dt;
           return b.turnCount - a.turnCount;
-        })[0]?.id;
+        });
+        const mostRecentlyActive = sortedByRecent[0]?.id;
+        const syncedNonEmptyId = options?.preferSyncedNonEmpty
+          ? sortedByRecent.find(
+              (s) =>
+                s.id !== activeSessionIdRef.current &&
+                (s.turnCount > 1 || s.cardId !== "companion.elaina"),
+            )?.id
+          : undefined;
         const targetId =
-          selectSessionId ?? rememberedExists ?? mostRecentlyActive ?? state.sessions[0]?.id;
+          selectSessionId ??
+          syncedNonEmptyId ??
+          rememberedExists ??
+          mostRecentlyActive ??
+          state.sessions[0]?.id;
 
         if (targetId) {
           const loaded =

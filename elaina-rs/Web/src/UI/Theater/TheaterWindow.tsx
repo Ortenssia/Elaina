@@ -132,7 +132,7 @@ import {
   useTheaterTurnRunner,
 } from "./hooks/useTheaterTurnRunner";
 import { useTheaterDrawingController } from "./hooks/useTheaterDrawingController";
-import { useTheaterReader } from "./hooks/useTheaterReader";
+import { resolveAudioSrc, useTheaterReader } from "./hooks/useTheaterReader";
 import { useTheaterContextMenus } from "./hooks/useTheaterContextMenus";
 import { useTheaterEditContextMenu } from "./hooks/useTheaterEditContextMenu";
 import { useTheaterKeyboardShortcuts } from "./hooks/useTheaterKeyboardShortcuts";
@@ -215,6 +215,8 @@ export default function TheaterWindow() {
     runtimeConfig,
     modelCatalog,
     isWindowMaximized,
+    pcPeerStatus,
+    pcRemoteTtsReady,
   } = useTheaterSessionWindowState();
   const {
     setStreamingTurn,
@@ -227,7 +229,11 @@ export default function TheaterWindow() {
     setRuntimeConfig,
     setModelCatalog,
     setIsWindowMaximized,
+    setPcPeerStatus,
+    setPcRemoteTtsReady,
   } = theaterSessionStore;
+  const canUseTts = !isMobileRuntime || (pcPeerStatus === "online" && pcRemoteTtsReady);
+  const [mobileOnboardingDismissed, setMobileOnboardingDismissed] = useState(false);
 
   // Domain 2: Overlay/drawer/modal visibility, popovers, search & toast store
   const {
@@ -280,6 +286,7 @@ export default function TheaterWindow() {
     setShortcutsHelpOpen,
     setPresetTuningOpen,
     setSyncOpen,
+    setSyncAutoStartScanner,
     setOpeningPickerState,
     setSelectionAnchor,
     setContextMenu,
@@ -872,6 +879,48 @@ export default function TheaterWindow() {
       if (cat) setModelCatalog(cat);
     });
   }, [loadState]);
+
+  const probePcPeerStatus = useCallback(async () => {
+    if (!isMobileRuntime) return;
+    const res = await theaterApi.pingSyncPeer();
+    if (!res.paired) {
+      setPcPeerStatus("unpaired");
+      setPcRemoteTtsReady(false);
+      return;
+    }
+    if (res.online) {
+      setPcPeerStatus("online");
+      setPcRemoteTtsReady(Boolean(res.remoteTts));
+    } else {
+      setPcPeerStatus("offline");
+      setPcRemoteTtsReady(false);
+    }
+  }, [isMobileRuntime, setPcPeerStatus, setPcRemoteTtsReady]);
+
+  useEffect(() => {
+    if (!isMobileRuntime) return;
+    void probePcPeerStatus();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void probePcPeerStatus();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isMobileRuntime, probePcPeerStatus]);
+
+  const handleRemoteTtsUnavailable = useCallback(() => {
+    if (!isMobileRuntime) return;
+    const wasOnline = theaterSessionStore.getState().pcPeerStatus === "online";
+    setPcPeerStatus("offline");
+    setPcRemoteTtsReady(false);
+    stopAudioAndLease();
+    if (wasOnline) {
+      showNotice("PC 语音服务已离线，已切换为纯文本云端游玩");
+    }
+  }, [isMobileRuntime, setPcPeerStatus, setPcRemoteTtsReady, stopAudioAndLease, showNotice]);
 
   // Subscribe to incremental Theater StageBeat & async Backdrop events
   useTheaterEventStream({
@@ -1958,7 +2007,10 @@ export default function TheaterWindow() {
       if (except !== "chapterJump") setChapterJumpOpen(false);
       if (except !== "openingPicker") setOpeningPickerState(null);
       if (except !== "cgStudio") setCgStudioOpen(false);
-      if (except !== "sync") setSyncOpen(false);
+      if (except !== "sync") {
+        setSyncAutoStartScanner(false);
+        setSyncOpen(false);
+      }
       setModelMenuOpen(false);
       setViewMenuOpen(false);
       setDirectorPopoverOpen(false);
@@ -3045,7 +3097,7 @@ export default function TheaterWindow() {
   );
 
   useEffect(() => {
-    if (isMobileRuntime || isLiveStreamingTurn) {
+    if (!canUseTts || isLiveStreamingTurn) {
       stopAudioAndLease();
       return;
     }
@@ -3078,7 +3130,7 @@ export default function TheaterWindow() {
         }
         leaseTokenRef.current = typeof lease?.token === "number" ? lease.token : null;
 
-        audio = new Audio(convertFileSrc(wavPath));
+        audio = new Audio(resolveAudioSrc(wavPath));
         audio.crossOrigin = "anonymous";
         audioRef.current = audio;
 
@@ -3173,7 +3225,7 @@ export default function TheaterWindow() {
     return () => {
       cancelled = true;
     };
-  }, [isMobileRuntime, voiceOn, isViewingHistory, isLiveStreamingTurn, currentBeat, clampedBeatIndex, currentBeats, synthesizeBeat, stopAudioAndLease, closeActiveAudioContext]);
+  }, [canUseTts, voiceOn, isViewingHistory, isLiveStreamingTurn, currentBeat, clampedBeatIndex, currentBeats, synthesizeBeat, stopAudioAndLease, closeActiveAudioContext]);
 
   const advanceBeat = useCallback(() => {
     if (isViewingHistory || !currentBeat) return;
@@ -4095,6 +4147,7 @@ export default function TheaterWindow() {
     manuscriptScrollRef,
     onBeforeStartPlayback: stopAudioAndLease,
     onNotice: showNotice,
+    onRemoteTtsUnavailable: isMobileRuntime ? handleRemoteTtsUnavailable : undefined,
     speakerVoiceMap: activeSession?.speakerVoiceMap,
     userName: activePersonaName,
     charName: activeCard?.name,
@@ -4108,7 +4161,7 @@ export default function TheaterWindow() {
 
   const handleSpeakSelectionSnippet = useCallback(
     async (text: string) => {
-      if (isMobileRuntime) return;
+      if (!canUseTts) return;
       const clean = text.trim();
       if (!clean) return;
       if (isSelectionReaderActive) {
@@ -4118,7 +4171,7 @@ export default function TheaterWindow() {
       setSelectionAnchor(null);
       theaterReader.speakSelection(clean);
     },
-    [isMobileRuntime, isSelectionReaderActive, theaterReader],
+    [canUseTts, isSelectionReaderActive, theaterReader],
   );
 
   const readActiveManuscriptSelection = useCallback((): TheaterSelectionAnchor | null => {
@@ -5705,7 +5758,11 @@ export default function TheaterWindow() {
   }, [handleSetCardRenderMode]);
 
   const handleSyncCompleted = useCallback(() => {
-    void loadState({ clearCardCache: true });
+    const isEmptyStarter =
+      Boolean(activeSession) &&
+      activeSession?.cardId === "companion.elaina" &&
+      !activeSession.turns.some((t) => t.role === "user");
+    void loadState({ clearCardCache: true, preferSyncedNonEmpty: isEmptyStarter });
     void Promise.all([
       commandBus.getRuntimeConfig().catch(() => null),
       commandBus.getModelCatalog().catch(() => null),
@@ -5713,7 +5770,19 @@ export default function TheaterWindow() {
       if (cfg) setRuntimeConfig(cfg);
       if (cat) setModelCatalog(cat);
     });
-  }, [loadState]);
+    theaterReader.resetVoicesCache();
+    if (isMobileRuntime) {
+      void probePcPeerStatus();
+    }
+  }, [
+    activeSession,
+    isMobileRuntime,
+    loadState,
+    probePcPeerStatus,
+    setModelCatalog,
+    setRuntimeConfig,
+    theaterReader,
+  ]);
 
   const inlineIllustrationCount = displayedStageTurn?.inlineIllustrations?.length ?? 0;
   const inlinePendingCount = useMemo(
@@ -6013,6 +6082,8 @@ export default function TheaterWindow() {
         zenMode={zenMode}
         isMobileRuntime={isMobileRuntime}
         isCompactViewport={isCompactViewport}
+        pcPeerStatus={pcPeerStatus}
+        pcRemoteTtsReady={pcRemoteTtsReady}
         archiveRecommended={branchChronicleStats.archiveRecommended}
         hasSessionNotesIndicator={Boolean(
           activeSession?.authorNote?.trim() ||
@@ -6285,6 +6356,53 @@ export default function TheaterWindow() {
                   : "gap-1.5 px-2.5 pb-2.5 pt-1.5"
           }`}
         >
+      {/* Fresh Android Install 1-Tap PC QR Pairing Onboarding Banner */}
+      {isMobileRuntime &&
+        !mobileOnboardingDismissed &&
+        pcPeerStatus === "unpaired" &&
+        !activeSession?.turns?.some((t) => t.role === "user") &&
+        cards.every((c) => c.id === "companion.elaina") && (
+          <div
+            data-testid="mobile-onboarding-banner"
+            className={`relative z-20 mx-2 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-xs ${
+              isDarkResolvedSurface
+                ? "border-[#D8B986]/35 bg-[#1D2028]/95 text-[#F3F4F6]"
+                : "border-[#C5A265]/65 bg-[#FBF6EA]/95 text-[#312418]"
+            }`}
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="font-semibold text-[13px]">扫码连接电脑 · 一键同步全部数据</div>
+              <div className="text-[11.5px] opacity-80 leading-snug">
+                导入全部角色卡、存档、预设、世界书与模型密钥，在线自动启用 PC 语音朗读，离线可直连云端模型游玩
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="mobile-onboarding-scan-btn"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  if (!closeAllSubPanels("sync")) return;
+                  setSyncAutoStartScanner(true);
+                  setSyncOpen(true);
+                }}
+                className="rounded-lg bg-[#8E3535] px-3 py-1.5 text-[12px] font-medium text-[#FFF8EC] hover:bg-[#7A2A34] transition-colors cursor-pointer"
+              >
+                扫码连接电脑 · 导入全部数据
+              </button>
+              <button
+                type="button"
+                aria-label="暂不连接"
+                title="暂不连接"
+                onClick={() => setMobileOnboardingDismissed(true)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg opacity-65 hover:opacity-100 hover:bg-black/5 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* Missing Card Warning Banner when activeSession references a removed card */}
       {missingActiveCard && (
         <div
@@ -6503,8 +6621,8 @@ export default function TheaterWindow() {
             onContinueCurrentPage={() => void handleContinueCurrentPage()}
             onRegenerateCurrentPage={() => void handleRegenerateCurrentPage()}
             onRequestDeleteChapter={requestDeleteChapter}
-            readerStatus={isMobileRuntime ? "idle" : theaterReader.status}
-            onToggleReadPage={isMobileRuntime ? undefined : theaterReader.startPage}
+            readerStatus={!canUseTts ? "idle" : theaterReader.status}
+            onToggleReadPage={!canUseTts ? undefined : theaterReader.startPage}
             statusDockOpen={effectiveStatusDockOpen}
             hasCardStatusBar={hasStatusDossierContent}
             onToggleStatusDock={handleToggleStatusDock}
@@ -6705,9 +6823,9 @@ export default function TheaterWindow() {
               onGenerateCg={(opts) => void handleGenerateCg(opts)}
               onRenderInlineIllustration={(id, force) => void handleRenderInlineIllustration(id, force)}
               onDeleteInlineIllustration={(id) => void handleDeleteInlineIllustration(id)}
-              activeReaderParagraphIndex={isMobileRuntime ? null : theaterReader.activeParagraphIndex}
-              readerPlaying={isMobileRuntime ? false : theaterReader.status === "playing"}
-              onStartReadFromParagraph={isMobileRuntime ? undefined : theaterReader.startFromParagraph}
+              activeReaderParagraphIndex={!canUseTts ? null : theaterReader.activeParagraphIndex}
+              readerPlaying={!canUseTts ? false : theaterReader.status === "playing"}
+              onStartReadFromParagraph={!canUseTts ? undefined : theaterReader.startFromParagraph}
               universalStatusBar={universalStatusBarHostProps}
               showUniversalStatusBar={Boolean(
                 activeSession && effectiveUniversalStatusConfig.enabled,
@@ -6735,8 +6853,8 @@ export default function TheaterWindow() {
           )}
           </div>
 
-          {/* Floating Narrative Reader Bar (desktop only; hidden on mobile/Android runtime) */}
-          {!isMobileRuntime && (
+          {/* Floating Narrative Reader Bar (desktop always; mobile when paired with online PC TTS) */}
+          {canUseTts && (
             <TheaterReaderBar
               reader={theaterReader}
               isModernTavernSurface={isModernTavernSurface}

@@ -247,16 +247,7 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
             let items = theater.discover_update_sources();
             Some(Ok(json!({ "items": items })))
         }
-        "theater_tts_voices" => {
-            let mut payload = crate::infra::providers::tts_kokoro_zh::kokoro_zh_voices_payload();
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert(
-                    "indexTts25".into(),
-                    crate::infra::providers::tts_indextts25::indextts25_voices_section(),
-                );
-            }
-            Some(Ok(payload))
-        }
+        "theater_tts_voices" => Some(Ok(crate::runtime::AppRuntime::theater_tts_voices_payload())),
         "theater_sync_status" => Some(theater.load_sync_config().map(|cfg| {
             json!({
                 "ok": true,
@@ -3580,16 +3571,16 @@ impl crate::runtime::AppRuntime {
                     ))),
                 };
 
-                // If API keys were synced into Config/setting.yaml, refresh in-memory RuntimeConfig.
-                if include_api_keys && result.is_ok() {
+                // Refresh live in-memory RuntimeConfig, register newly synced providers in the
+                // runtime registry, and kick off a bounded model-catalog refresh without restart.
+                if result.is_ok() {
                     let cfg_dir = self.theater.project_root.join("Config");
-                    if let Ok(mut reloaded) =
-                        crate::infra::loader::config::load_runtime_config(&cfg_dir)
-                    {
-                        reloaded.resolve();
-                        if let Ok(mut guard) = self.config.write() {
-                            *guard = reloaded;
-                        }
+                    if self.reload_runtime_config_from_disk(&cfg_dir).is_ok() && include_api_keys {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(4),
+                            self.refresh_model_catalog_in_background(),
+                        )
+                        .await;
                     }
                 }
 

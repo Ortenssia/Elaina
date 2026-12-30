@@ -144,9 +144,14 @@ export function parseElainaSyncPairingUri(raw: string): { url: string; token: st
   }
 }
 
+import type { TheaterPcPeerStatus } from "../stores";
+
 export interface TheaterSyncModalProps {
   open: boolean;
   isMobileRuntime: boolean;
+  autoStartScanner?: boolean;
+  pcPeerStatus?: TheaterPcPeerStatus;
+  pcRemoteTtsReady?: boolean;
   onClose: () => void;
   onSyncCompleted: () => void;
   onShowNotice: (msg: string) => void;
@@ -163,6 +168,9 @@ type TheaterSyncStatusWithError = TheaterSyncStatusResponse & {
 export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   open,
   isMobileRuntime,
+  autoStartScanner = false,
+  pcPeerStatus = "unpaired",
+  pcRemoteTtsReady = false,
   onClose,
   onSyncCompleted,
   onShowNotice,
@@ -181,7 +189,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   const [lanUrlDraft, setLanUrlDraft] = useState("");
   const [lanTokenDraft, setLanTokenDraft] = useState("");
   const [includeAvatars, setIncludeAvatars] = useState(true);
-  const [includeApiKeys, setIncludeApiKeys] = useState(false);
+  const [includeApiKeys, setIncludeApiKeys] = useState(() => isMobileRuntime);
   const [webdavUrlDraft, setWebdavUrlDraft] = useState("");
   const [webdavUserDraft, setWebdavUserDraft] = useState("");
   const [webdavPassDraft, setWebdavPassDraft] = useState("");
@@ -194,6 +202,9 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   const scannerStreamRef = useRef<MediaStream | null>(null);
   const scannerTimerRef = useRef<number | null>(null);
   const qrImageInputRef = useRef<HTMLInputElement | null>(null);
+  const autoStartedScannerRef = useRef(false);
+  const syncingRef = useRef(false);
+  syncingRef.current = syncing;
 
   const stopQrCameraScan = useCallback(() => {
     if (scannerTimerRef.current !== null) {
@@ -226,6 +237,91 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     };
   }, [open, stopQrCameraScan]);
 
+  const hydrateFromStatus = useCallback(
+    (res: TheaterSyncStatusWithError) => {
+      setStatus(res);
+      setLanPortDraft(res.config?.lanPort || 17865);
+      setLanUrlDraft(res.config?.lanUrl || "");
+      // On desktop PC, config.lanToken is the local host server's own pairing token;
+      // keep outbound peer token strictly in local component state so we never conflate or clobber it.
+      if (isMobileRuntime) {
+        setLanTokenDraft(res.config?.lanToken || "");
+      }
+      // On fresh unpaired Android install, default to full import (models + API keys) so 1-scan works out of the box.
+      setIncludeApiKeys(
+        isMobileRuntime && !res.config?.lanUrl
+          ? true
+          : Boolean(res.config?.syncApiKeys),
+      );
+      setWebdavUrlDraft(res.config?.webdavUrl || "");
+      setWebdavUserDraft(res.config?.webdavUsername || "");
+      setWebdavPassDraft("");
+      setAutoSyncDraft(Boolean(res.config?.autoSyncOnFinish));
+    },
+    [isMobileRuntime],
+  );
+
+  const refreshStatus = useCallback(async () => {
+    setLoading(true);
+    setErrorText(null);
+    try {
+      const res = (await theaterApi.getSyncStatus()) as TheaterSyncStatusWithError;
+      if (res && typeof res === "object" && res.config) {
+        hydrateFromStatus(res);
+        if (res.lanServerError) {
+          setErrorText(`PC 局域网同步服务启动失败：${res.lanServerError}`);
+        }
+      }
+    } catch (err) {
+      setErrorText(`获取同步状态失败：${String(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [hydrateFromStatus]);
+
+  const executeLanSync = useCallback(
+    async (
+      rawUrl: string,
+      rawToken: string,
+      opts?: { includeAvatars?: boolean; includeApiKeys?: boolean },
+    ) => {
+      const targetUrl = rawUrl.trim();
+      const targetToken = rawToken.trim();
+      if (!targetUrl || !targetToken) {
+        setErrorText("请先填写对方设备的同步地址与配对密钥（或粘贴 elaina-sync:// 配对码）");
+        return;
+      }
+      if (syncingRef.current) return;
+      const syncAvatars = opts?.includeAvatars ?? includeAvatars;
+      const syncKeys = opts?.includeApiKeys ?? includeApiKeys;
+      setSyncing(true);
+      setErrorText(null);
+      try {
+        await theaterApi.updateSyncConfig({
+          lanUrl: targetUrl,
+          ...(isMobileRuntime ? { lanToken: targetToken } : {}),
+          syncApiKeys: syncKeys,
+        });
+        const report = await theaterApi.syncNow({
+          target: "lan",
+          lanUrl: targetUrl,
+          pairingToken: targetToken,
+          includeAvatars: syncAvatars,
+          includeApiKeys: syncKeys,
+        });
+        setLastReport(report);
+        onShowNotice(report.message || "局域网双向同步完成");
+        onSyncCompleted();
+        void refreshStatus();
+      } catch (err) {
+        setErrorText(`局域网同步失败：${String(err)}`);
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [includeApiKeys, includeAvatars, isMobileRuntime, onShowNotice, onSyncCompleted, refreshStatus],
+  );
+
   const applyDecodedQrText = useCallback(
     (rawText: string): boolean => {
       const parsed = parseElainaSyncPairingUri(rawText);
@@ -235,12 +331,22 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
       setPairingPasteDraft(rawText.trim());
       if (parsed.url) setLanUrlDraft(parsed.url);
       if (parsed.token) setLanTokenDraft(parsed.token);
+      setIncludeAvatars(true);
+      setIncludeApiKeys(true);
       setErrorText(null);
       stopQrCameraScan();
-      onShowNotice("扫码成功：已自动填入同步地址与密钥，点「立即双向同步」即可合并");
+      if (parsed.url && parsed.token) {
+        onShowNotice("扫码成功，正在自动配对并导入全部数据…");
+        void executeLanSync(parsed.url, parsed.token, {
+          includeAvatars: true,
+          includeApiKeys: true,
+        });
+      } else {
+        onShowNotice("扫码成功：已自动填入同步地址与密钥，点「立即双向同步」即可合并");
+      }
       return true;
     },
-    [onShowNotice, stopQrCameraScan],
+    [executeLanSync, onShowNotice, stopQrCameraScan],
   );
 
   const decodeQrFromImageData = useCallback(async (imgData: ImageData): Promise<string | null> => {
@@ -408,47 +514,21 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     [applyDecodedQrText, decodeQrFromImageData],
   );
 
-  const hydrateFromStatus = useCallback(
-    (res: TheaterSyncStatusWithError) => {
-      setStatus(res);
-      setLanPortDraft(res.config?.lanPort || 17865);
-      setLanUrlDraft(res.config?.lanUrl || "");
-      // On desktop PC, config.lanToken is the local host server's own pairing token;
-      // keep outbound peer token strictly in local component state so we never conflate or clobber it.
-      if (isMobileRuntime) {
-        setLanTokenDraft(res.config?.lanToken || "");
-      }
-      setIncludeApiKeys(Boolean(res.config?.syncApiKeys));
-      setWebdavUrlDraft(res.config?.webdavUrl || "");
-      setWebdavUserDraft(res.config?.webdavUsername || "");
-      setWebdavPassDraft("");
-      setAutoSyncDraft(Boolean(res.config?.autoSyncOnFinish));
-    },
-    [isMobileRuntime],
-  );
-
-  const refreshStatus = useCallback(async () => {
-    setLoading(true);
-    setErrorText(null);
-    try {
-      const res = (await theaterApi.getSyncStatus()) as TheaterSyncStatusWithError;
-      if (res && typeof res === "object" && res.config) {
-        hydrateFromStatus(res);
-        if (res.lanServerError) {
-          setErrorText(`PC 局域网同步服务启动失败：${res.lanServerError}`);
-        }
-      }
-    } catch (err) {
-      setErrorText(`获取同步状态失败：${String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [hydrateFromStatus]);
-
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      autoStartedScannerRef.current = false;
+      return;
+    }
     void refreshStatus();
   }, [open, refreshStatus]);
+
+  useEffect(() => {
+    if (!open || !isMobileRuntime || !autoStartScanner) return;
+    if (autoStartedScannerRef.current) return;
+    autoStartedScannerRef.current = true;
+    setTab("lan");
+    void startQrCameraScan();
+  }, [autoStartScanner, isMobileRuntime, open, startQrCameraScan]);
 
   const effectivePairingUri = useMemo(() => {
     if (!status?.lanServer?.running) return "";
@@ -474,6 +554,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
       const res = (await theaterApi.updateSyncConfig({
         lanEnabled: nextEnabled,
         lanPort: lanPortDraft,
+        ...(!isMobileRuntime && nextEnabled ? { syncApiKeys: true } : {}),
       })) as TheaterSyncStatusWithError;
       if (res?.config) hydrateFromStatus(res);
       if (nextEnabled) {
@@ -483,7 +564,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
           setErrorText(msg);
           onShowNotice(msg);
         } else {
-          onShowNotice("已开启 PC 局域网同步服务");
+          onShowNotice("已开启 PC 局域网同步服务（已启用模型密钥同步与手机远程语音）");
         }
       } else if (res?.lanServerError) {
         const msg = `关闭 PC 局域网同步服务异常：${res.lanServerError}`;
@@ -494,6 +575,22 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
       }
     } catch (err) {
       setErrorText(`切换 PC 同步服务失败：${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleHostSyncApiKeys = async (nextAllowKeys: boolean) => {
+    setIncludeApiKeys(nextAllowKeys);
+    setSaving(true);
+    setErrorText(null);
+    try {
+      const res = (await theaterApi.updateSyncConfig({
+        syncApiKeys: nextAllowKeys,
+      })) as TheaterSyncStatusWithError;
+      if (res?.config) hydrateFromStatus(res);
+    } catch (err) {
+      setErrorText(`更新密钥同步选项失败：${String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -542,36 +639,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   };
 
   const handleRunLanSync = async () => {
-    const targetUrl = lanUrlDraft.trim();
-    const targetToken = lanTokenDraft.trim();
-    if (!targetUrl || !targetToken) {
-      setErrorText("请先填写对方设备的同步地址与配对密钥（或粘贴 elaina-sync:// 配对码）");
-      return;
-    }
-    setSyncing(true);
-    setErrorText(null);
-    try {
-      await theaterApi.updateSyncConfig({
-        lanUrl: targetUrl,
-        ...(isMobileRuntime ? { lanToken: targetToken } : {}),
-        syncApiKeys: includeApiKeys,
-      });
-      const report = await theaterApi.syncNow({
-        target: "lan",
-        lanUrl: targetUrl,
-        pairingToken: targetToken,
-        includeAvatars,
-        includeApiKeys,
-      });
-      setLastReport(report);
-      onShowNotice(report.message || "局域网双向同步完成");
-      onSyncCompleted();
-      void refreshStatus();
-    } catch (err) {
-      setErrorText(`局域网同步失败：${String(err)}`);
-    } finally {
-      setSyncing(false);
-    }
+    await executeLanSync(lanUrlDraft, lanTokenDraft);
   };
 
   const handleSaveWebdavConfig = async () => {
@@ -750,9 +818,25 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                         </svg>
                       </div>
                       <div className="min-w-0 flex-1 space-y-2.5 w-full">
-                        <div className="text-[12px] leading-relaxed opacity-80">
-                          手机端打开《妮可冒险谭》点击「同步」粘贴配对码或扫码即可局域网/Tailscale 极速双向同步：
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center rounded-full border border-[#38487E]/30 bg-[#38487E]/10 px-2 py-0.5 text-[11px] font-medium text-[#2F3D6B]">
+                            {status?.config?.syncApiKeys
+                              ? "含模型与 API 密钥 · 支持手机远程语音"
+                              : "支持手机远程语音（未包含 API 密钥）"}
+                          </span>
                         </div>
+                        <div className="text-[12px] leading-relaxed opacity-80">
+                          手机端打开《妮可冒险谭》扫码即可一键自动配对并导入卡片、存档、预设与模型配置：
+                        </div>
+                        <label className="inline-flex items-center gap-2 cursor-pointer text-[12px]">
+                          <GrimoireCheckbox
+                            checked={Boolean(status?.config?.syncApiKeys)}
+                            disabled={saving}
+                            ariaLabel="允许手机同步模型与 API 密钥"
+                            onChange={(next) => void handleToggleHostSyncApiKeys(next)}
+                          />
+                          <span>允许手机同步模型与 API 密钥</span>
+                        </label>
                         {status?.lanServer?.urls && status.lanServer.urls.length > 0 && (
                           <div className="space-y-1.5">
                             {status.lanServer.urls.map((u) => (
@@ -799,6 +883,32 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
 
               {/* Connect to Peer & Bidirectional Sync */}
               <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-4 space-y-3">
+                {isMobileRuntime && pcPeerStatus !== "unpaired" && (
+                  <div
+                    data-testid="sync-pc-peer-status"
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px] ${
+                      pcPeerStatus === "online"
+                        ? "border-emerald-600/35 bg-emerald-600/10 text-emerald-900"
+                        : "border-amber-700/30 bg-amber-600/10 text-amber-950"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          pcPeerStatus === "online" ? "bg-emerald-500" : "bg-amber-500"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {pcPeerStatus === "online"
+                          ? pcRemoteTtsReady
+                            ? "PC 已连接 · 远程语音朗读可用"
+                            : "PC 已连接 · 可随时同步"
+                          : "PC 当前离线 · 已自动切换为纯文本云端游玩"}
+                      </span>
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-semibold text-[13px]">
                     {isMobileRuntime ? "连接 PC 同步服务" : "连接另一台设备双向同步"}
@@ -1064,6 +1174,19 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                 <span>预设/世界书：{lastReport.syncedConfigBundle ? "已同步" : "未变更"}</span>
               </div>
               {lastReport.message && <div className="text-[12px] opacity-85">{lastReport.message}</div>}
+              <div className="flex items-center justify-end pt-1">
+                <GrimoireButton
+                  variant="seal"
+                  size="xs"
+                  data-testid="sync-enter-theater-btn"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    onClose();
+                  }}
+                >
+                  进入剧场
+                </GrimoireButton>
+              </div>
             </div>
           )}
 

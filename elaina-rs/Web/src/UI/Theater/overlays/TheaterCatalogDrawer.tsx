@@ -20,7 +20,7 @@ import {
   worldbookMatchesCardLinks,
 } from "../theaterAssetBadges";
 import { detectCardNativeUserProfile } from "../utils/cardNativeUserDetector";
-import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
+import { selectCanUseTts, useTheaterSessionStore } from "../stores";
 import { TheaterCardBioModal } from "./TheaterCardBioModal";
 import {
   BookmarkIcon,
@@ -226,6 +226,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   onExportSessionLightNovel,
   onShowNotice,
 }) => {
+  const canUseTts = useTheaterSessionStore(selectCanUseTts);
   const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedCards);
   const [viewMode, setViewMode] = useState<CatalogViewMode>(loadViewMode);
   const [filterKind, setFilterKind] = useState<CatalogFilterKind>("all");
@@ -1849,7 +1850,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                       </button>
                     )}
 
-                    {!isTheaterMobileRuntime() && (
+                    {canUseTts && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1947,7 +1948,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                 </div>
 
                 {/* Inline Voice Binding Editor */}
-                {!isTheaterMobileRuntime() && isEditingSelectedVoice && (
+                {canUseTts && isEditingSelectedVoice && (
                   <div className="grimoire-folio-pane flex flex-col gap-2 rounded-xl p-3 text-[12.5px]">
                     <div className="flex items-center gap-2">
                       <Select

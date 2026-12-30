@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
 use crate::domain::memory::rules::classify_intimacy_level;
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
@@ -18,12 +22,201 @@ mod scheduler;
 
 mod write;
 
+fn resolve_sync_peer_credentials(
+    theater: &super::theater::TheaterManager,
+    payload: &Value,
+) -> Option<(String, String)> {
+    let url_override = payload
+        .get("lanUrl")
+        .or_else(|| payload.get("lan_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let token_override = payload
+        .get("lanToken")
+        .or_else(|| payload.get("lan_token"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let (raw_url, raw_token) = match (url_override, token_override) {
+        (Some(u), Some(t)) => (u, t),
+        (u_opt, t_opt) => {
+            let cfg = theater.load_sync_config().ok();
+            let url = u_opt.unwrap_or_else(|| {
+                cfg.as_ref()
+                    .map(|c| c.lan_url.trim().to_string())
+                    .unwrap_or_default()
+            });
+            let token = t_opt.unwrap_or_else(|| {
+                cfg.as_ref()
+                    .map(|c| c.lan_token.trim().to_string())
+                    .unwrap_or_default()
+            });
+            (url, token)
+        }
+    };
+
+    let base_url = raw_url.trim().trim_end_matches('/').to_string();
+    let token = raw_token.trim().to_string();
+    if base_url.is_empty() || token.is_empty() {
+        None
+    } else {
+        Some((base_url, token))
+    }
+}
+
+async fn probe_theater_sync_ping(
+    theater: &super::theater::TheaterManager,
+    payload: &Value,
+) -> Value {
+    let Some((base_url, token)) = resolve_sync_peer_credentials(theater, payload) else {
+        return json!({
+            "ok": true,
+            "online": false,
+            "paired": false,
+            "remoteTts": false,
+        });
+    };
+
+    let client = match reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return json!({
+                "ok": true,
+                "online": false,
+                "paired": true,
+                "remoteTts": false,
+                "error": format!("HTTP 客户端初始化失败：{err}"),
+            });
+        }
+    };
+
+    let endpoint = format!("{base_url}/api/sync/ping");
+    let resp = match client.get(&endpoint).bearer_auth(&token).send().await {
+        Ok(r) => r,
+        Err(err) => {
+            return json!({
+                "ok": true,
+                "online": false,
+                "paired": true,
+                "remoteTts": false,
+                "error": err.to_string(),
+            });
+        }
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        return json!({
+            "ok": true,
+            "online": false,
+            "paired": true,
+            "remoteTts": false,
+            "error": format!("HTTP {status}"),
+        });
+    }
+
+    let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+    let remote_tts = body
+        .pointer("/capabilities/remoteTts")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let device_name = body
+        .get("deviceName")
+        .or_else(|| body.get("deviceId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let mut out = json!({
+        "ok": true,
+        "online": true,
+        "paired": true,
+        "remoteTts": remote_tts,
+    });
+    if let (Some(obj), Some(name)) = (out.as_object_mut(), device_name) {
+        obj.insert("deviceName".into(), json!(name));
+    }
+    out
+}
+
+#[cfg(not(feature = "local-tts"))]
+async fn fetch_remote_theater_tts_voices(
+    theater: &super::theater::TheaterManager,
+    payload: &Value,
+) -> Value {
+    let offline_fallback = |err_msg: &str| {
+        let mut base = crate::infra::providers::tts_kokoro_zh::kokoro_zh_voices_payload();
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert("ok".into(), json!(true));
+            obj.insert("ready".into(), json!(false));
+            obj.insert("remoteProxy".into(), json!(true));
+            obj.insert("pcOnline".into(), json!(false));
+            obj.insert("voices".into(), json!([]));
+            obj.insert("curatedPresets".into(), json!([]));
+            obj.insert("error".into(), json!(err_msg));
+            obj.insert(
+                "indexTts25".into(),
+                crate::infra::providers::tts_indextts25::indextts25_voices_section(),
+            );
+        }
+        base
+    };
+
+    let Some((base_url, token)) = resolve_sync_peer_credentials(theater, payload) else {
+        return offline_fallback("PC 语音服务离线");
+    };
+
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return offline_fallback("PC 语音服务离线");
+    };
+
+    let endpoint = format!("{base_url}/api/sync/tts/voices");
+    let Ok(resp) = client.get(&endpoint).bearer_auth(&token).send().await else {
+        return offline_fallback("PC 语音服务离线");
+    };
+    if !resp.status().is_success() {
+        return offline_fallback("PC 语音服务离线");
+    }
+    let Ok(mut remote_payload) = resp.json::<Value>().await else {
+        return offline_fallback("PC 语音服务离线");
+    };
+    if let Some(obj) = remote_payload.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+        obj.insert("remoteProxy".into(), json!(true));
+        obj.insert("pcOnline".into(), json!(true));
+        return remote_payload;
+    }
+    offline_fallback("PC 语音服务离线")
+}
+
 impl super::AppRuntime {
     pub(super) async fn handle_settings_read_async(
         &self,
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         if let Ok(scope) = payload_str(command, "scope") {
+            if scope == "theater_sync_ping" {
+                return Ok(probe_theater_sync_ping(&self.theater, &command.payload).await);
+            }
+            #[cfg(not(feature = "local-tts"))]
+            if scope == "theater_tts_voices" {
+                return Ok(fetch_remote_theater_tts_voices(&self.theater, &command.payload).await);
+            }
             if matches!(
                 scope,
                 "theater_state"

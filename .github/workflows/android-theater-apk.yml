@@ -93,7 +93,7 @@ jobs:
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --no-default-features --lib
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-theater-android --lib
 
-      - name: Initialize Tauri Android project, app icon, CAMERA perm & WindowInsets
+      - name: Initialize Tauri Android project, app icon, CAMERA/cleartext perms & WindowInsets
         working-directory: elaina-rs/crates/theater-android
         run: |
           set -euo pipefail
@@ -101,34 +101,46 @@ jobs:
           echo "Generating Android launcher mipmap icons from icons/icon.png..."
           tauri icon icons/icon.png
           MANIFEST="gen/android/app/src/main/AndroidManifest.xml"
-          if ! grep -q 'android.permission.CAMERA' "${MANIFEST}"; then
-            python3 - "${MANIFEST}" <<'PY'
+          python3 - "${MANIFEST}" <<'PY'
           import sys
           p = sys.argv[1]
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
-          inject = (
-              '    <uses-permission android:name="android.permission.CAMERA" />\n'
-              '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
-              '    <application'
-          )
           assert "<application" in s, "Missing <application tag in AndroidManifest.xml"
-          s = s.replace("<application", inject, 1)
+          perms = []
+          if "android.permission.CAMERA" not in s:
+              perms.append('    <uses-permission android:name="android.permission.CAMERA" />')
+              perms.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+          if "android.permission.ACCESS_NETWORK_STATE" not in s:
+              perms.append('    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />')
+          if perms:
+              s = s.replace("<application", "\n".join(perms) + "\n    <application", 1)
+          if "android:usesCleartextTraffic" not in s:
+              s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
           PY
-          fi
-          grep -n 'CAMERA' "${MANIFEST}"
+          grep -nE 'CAMERA|ACCESS_NETWORK_STATE|usesCleartextTraffic' "${MANIFEST}"
           MAIN_KT="gen/android/app/src/main/java/com/elaina/theater/MainActivity.kt"
           cat <<'EOF' > "${MAIN_KT}"
           package com.elaina.theater
 
+          import android.Manifest
+          import android.content.pm.PackageManager
           import android.os.Bundle
           import android.view.View
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
           import androidx.core.view.ViewCompat
           import androidx.core.view.WindowInsetsCompat
 
           class MainActivity : TauriActivity() {
+            companion object {
+              private const val CAMERA_PERMISSION_REQUEST_CODE = 1001
+            }
+
             override fun onCreate(savedInstanceState: Bundle?) {
               super.onCreate(savedInstanceState)
               val root = findViewById<View>(android.R.id.content)
@@ -141,6 +153,27 @@ jobs:
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 WindowInsetsCompat.CONSUMED
               }
+            }
+
+            override fun onWebViewCreate(webView: WebView) {
+              super.onWebViewCreate(webView)
+              webView.settings.mediaPlaybackRequiresUserGesture = false
+              webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+
+            fun ensureCameraPermission(): Boolean {
+              val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+              ) == PackageManager.PERMISSION_GRANTED
+              if (!granted) {
+                ActivityCompat.requestPermissions(
+                  this,
+                  arrayOf(Manifest.permission.CAMERA),
+                  CAMERA_PERMISSION_REQUEST_CODE
+                )
+              }
+              return granted
             }
           }
           EOF

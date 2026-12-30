@@ -34,8 +34,12 @@ import {
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import type { TheaterScriptShortcutItem } from "./TheaterSessionScriptHost";
-import { isTheaterMobileRuntime } from "./utils/mobileRuntime";
-import { theaterOverlayStore, theaterSessionStore } from "./stores";
+import {
+  selectCanUseTts,
+  theaterOverlayStore,
+  theaterSessionStore,
+  useTheaterSessionStore,
+} from "./stores";
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
@@ -270,6 +274,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   onCloseTopBarPopovers,
   closeLocalPopoversNonce = 0,
 }: TheaterComposerToolbarProps) {
+  const canUseTts = useTheaterSessionStore(selectCanUseTts);
   const [scriptPopoverOpen, setScriptPopoverOpen] = useState(false);
   const [ambientPopoverOpen, setAmbientPopoverOpen] = useState(false);
   const personaAnalyzerCancelling = useTheaterMemoryStore(
@@ -474,24 +479,31 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 </div>
                 <button
                   type="button"
+                  disabled={!canUseTts}
+                  title={
+                    canUseTts
+                      ? "切换角色自动朗读"
+                      : "连接在线电脑后可用远程语音朗读"
+                  }
                   onClick={() => {
+                    if (!canUseTts) return;
                     theaterFoley.playClick("soft");
                     setVoiceOn((v) => !v);
                   }}
-                  className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                  className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                 >
                   <span>角色朗读</span>
                   <span
                     className={`inline-flex items-center gap-1.5 text-[12px] ${
-                      voiceOn ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"
+                      canUseTts && voiceOn ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        voiceOn ? "bg-current" : "border border-current opacity-65"
+                        canUseTts && voiceOn ? "bg-current" : "border border-current opacity-65"
                       }`}
                     />
-                    {voiceOn ? "闻声" : "静音"}
+                    {!canUseTts ? "PC 离线" : voiceOn ? "闻声" : "静音"}
                   </span>
                 </button>
                 <button
@@ -2056,7 +2068,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
       </div>
 
       {/* Compact Multi-Speaker Voice Casting Toggle Pill */}
-      {!isTheaterMobileRuntime() && onToggleMultiSpeaker && (
+      {canUseTts && onToggleMultiSpeaker && (
         <TheaterActionPill
           isModernTavernSurface={isModernTavernSurface}
           active={Boolean(multiSpeakerEnabled)}

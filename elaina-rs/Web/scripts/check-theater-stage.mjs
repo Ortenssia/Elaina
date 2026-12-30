@@ -2565,6 +2565,14 @@ try {
       join(webRoot, "src", "UI", "Theater", "TheaterHtmlWidget.tsx"),
       "utf8",
     );
+    const sessionStoreSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "stores", "theaterSessionStore.ts"),
+      "utf8",
+    );
+    const theaterApiSrc = readFileSync(
+      join(webRoot, "src", "Service", "theaterApi.ts"),
+      "utf8",
+    );
 
     assert.match(mobileUtilSrc, /export function isTheaterMobileRuntime\b/);
     assert.match(mobileUtilSrc, /export function useIsCompactViewport\b/);
@@ -2577,11 +2585,15 @@ try {
       "TheaterSyncModal must not use crude Unicode playback symbols",
     );
     assert.match(topBarSrc, /data-testid="topbar-sync-btn"/);
+    assert.match(topBarSrc, /data-testid="topbar-pc-status-dot"/);
     assert.match(topBarSrc, /data-testid="mobile-menu-btn"/);
+    assert.match(sessionStoreSrc, /export function selectCanUseTts\b/);
+    assert.match(theaterApiSrc, /\bpingSyncPeer\b/);
     assert.match(winSrc, /data-mobile-runtime=\{isMobileRuntime \? "1" : "0"\}/);
-    assert.match(winSrc, /onToggleReadPage=\{isMobileRuntime \? undefined : theaterReader\.startPage\}/);
-    assert.match(winSrc, /!isMobileRuntime && \(\s*<TheaterReaderBar/);
-    assert.match(winSrc, /if \(except !== "sync"\) setSyncOpen\(false\);/);
+    assert.match(winSrc, /data-testid="mobile-onboarding-banner"/);
+    assert.match(winSrc, /onToggleReadPage=\{!canUseTts \? undefined : theaterReader\.startPage\}/);
+    assert.match(winSrc, /canUseTts && \(\s*<TheaterReaderBar/);
+    assert.match(winSrc, /if \(except !== "sync"\)[\s\S]{0,120}setSyncOpen\(false\);/);
     assert.match(bridgeHostSrc, /__ELAINA_MOBILE__/);
     assert.match(htmlWidgetSrc, /overflow-x-auto/);
   }

@@ -1939,6 +1939,8 @@ export interface TheaterTtsVoicesResponse {
   ok: boolean;
   providerId: string;
   ready: boolean;
+  remoteProxy?: boolean;
+  pcOnline?: boolean;
   bundleDir?: string | null;
   error?: string | null;
   defaultNarratorVoice: string;
@@ -1946,6 +1948,15 @@ export interface TheaterTtsVoicesResponse {
   curatedPresets: TheaterTtsCuratedPreset[];
   voices: string[];
   indexTts25?: TheaterIndexTts25Metadata;
+}
+
+export interface TheaterSyncPingResponse {
+  ok: boolean;
+  online: boolean;
+  paired: boolean;
+  remoteTts: boolean;
+  deviceName?: string | null;
+  error?: string | null;
 }
 
 export interface TheaterSyncConfig {

@@ -20,6 +20,7 @@ import type { CodexSection } from "./TheaterCodexView";
 import { Select } from "../ui/select";
 import { SyncArrowsIcon } from "./overlays/TheaterSyncModal";
 import { TheaterPopoverSurface } from "./components/TheaterPopoverSurface";
+import type { TheaterPcPeerStatus } from "./stores";
 import {
   ChevronDownIcon,
   SettingsIcon,
@@ -77,6 +78,8 @@ export interface TheaterTopBarProps {
   zenMode?: boolean;
   isMobileRuntime?: boolean;
   isCompactViewport?: boolean;
+  pcPeerStatus?: TheaterPcPeerStatus;
+  pcRemoteTtsReady?: boolean;
   archiveRecommended: boolean;
   hasSessionNotesIndicator: boolean;
   personaAnalyzerRunning?: boolean;
@@ -164,6 +167,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   zenMode = false,
   isMobileRuntime = false,
   isCompactViewport = false,
+  pcPeerStatus = "unpaired",
+  pcRemoteTtsReady = false,
   archiveRecommended,
   hasSessionNotesIndicator,
   personaAnalyzerRunning = false,
@@ -1179,13 +1184,30 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           <button
             type="button"
             data-testid="topbar-sync-btn"
+            data-pc-peer-status={isMobileRuntime ? pcPeerStatus : undefined}
             onClick={() => {
               theaterFoley.playClick("soft");
               setMobileMenuOpen(false);
               onToggleSync();
             }}
-            aria-label="多端同步"
-            title="局域网 / WebDAV 多端同步"
+            aria-label={
+              isMobileRuntime && pcPeerStatus === "online"
+                ? pcRemoteTtsReady
+                  ? "多端同步（PC 在线 · 语音可用）"
+                  : "多端同步（PC 在线）"
+                : isMobileRuntime && pcPeerStatus === "offline"
+                  ? "多端同步（PC 离线 · 纯文本云端游玩）"
+                  : "多端同步"
+            }
+            title={
+              isMobileRuntime && pcPeerStatus === "online"
+                ? pcRemoteTtsReady
+                  ? "PC 在线 · 远程语音可用"
+                  : "PC 在线 · 点击同步"
+                : isMobileRuntime && pcPeerStatus === "offline"
+                  ? "PC 离线 · 当前为纯文本云端游玩"
+                  : "局域网 / WebDAV 多端同步"
+            }
             className={`inline-flex h-8 items-center gap-1 rounded-full border px-2 text-[12px] transition-colors cursor-pointer ${
               syncOpen
                 ? isModernTavernSurface
@@ -1200,6 +1222,15 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           >
             <SyncArrowsIcon className="h-3.5 w-3.5" />
             <span className="max-[340px]:hidden">同步</span>
+            {isMobileRuntime && pcPeerStatus !== "unpaired" && (
+              <span
+                data-testid="topbar-pc-status-dot"
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  pcPeerStatus === "online" ? "bg-emerald-500" : "bg-amber-400/85"
+                }`}
+              />
+            )}
           </button>
 
           <button

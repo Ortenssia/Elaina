@@ -50,11 +50,13 @@ export {
   type TheaterCatalogState,
 } from "./theaterCatalogStore";
 export {
+  selectCanUseTts,
   theaterSessionStore,
   useSyncTheaterSessionBridge,
   useTheaterSessionStore,
   useTheaterSessionWindowState,
   type TheaterLiveAtmosphere,
+  type TheaterPcPeerStatus,
   type TheaterSessionHandlers,
   type TheaterSessionState,
 } from "./theaterSessionStore";

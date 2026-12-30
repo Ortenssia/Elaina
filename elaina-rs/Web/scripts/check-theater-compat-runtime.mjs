@@ -4644,14 +4644,15 @@ async function runPlaywrightSandboxChecks() {
 
     await bundleVContext.close();
 
-    // Scenario M2 (#226): Android/Mobile `390x844` `?mobile=1` Direct Mount, Zero Overflow, Hidden TTS & Sync Pairing
+    // Scenario M2 (#226 + Android Remote PC TTS): `390x844` `?mobile=1` Direct Mount, Onboarding Banner,
+    // Zero Overflow, Unpaired/Offline Hidden TTS -> Sync Pairing -> Paired/Online PC TTS Activation
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mobilePage = await mobileContext.newPage();
     const mobilePageErrors = [];
     mobilePage.on("pageerror", (err) => mobilePageErrors.push(String(err)));
     await mobilePage.addInitScript(() => {
       const mobileCard = {
-        id: "card_mobile_rose",
+        id: "companion.elaina",
         name: "星轨旅人 · 妮可",
         description: "移动端冒烟测试卡",
         firstMessage: "夜色笼罩着古老的钟楼，微风吹动了旅人的斗篷。\n「今晚的星轨格外清晰，我们出发吧？」",
@@ -4661,6 +4662,11 @@ async function runPlaywrightSandboxChecks() {
         lorebook: [],
         regexScripts: [],
         tavernHelperScripts: [],
+      };
+      const syncedPcCard = {
+        ...mobileCard,
+        id: "card_mobile_rose",
+        name: "玫瑰回廊 · PC同步卡",
       };
       const mobileTurn = {
         id: "m_turn_1",
@@ -4717,6 +4723,7 @@ async function runPlaywrightSandboxChecks() {
         localCounts: { cards: 1, sessions: 1, presets: 0, worldbooks: 0 },
       };
       let lastSyncPayload = null;
+      let mobilePairedOnline = false;
       window.__mobileSyncLastPayload = () => lastSyncPayload;
       window.__TAURI_INTERNALS__ = {
         metadata: {
@@ -4754,7 +4761,7 @@ async function runPlaywrightSandboxChecks() {
             if (payload.scope === "theater_state") {
               return ok({
                 activeSessionId: mobileSession.id,
-                cards: [mobileCard],
+                cards: mobilePairedOnline ? [mobileCard, syncedPcCard] : [mobileCard],
                 sessions: [
                   {
                     id: mobileSession.id,
@@ -4778,7 +4785,10 @@ async function runPlaywrightSandboxChecks() {
               return ok(mobileSession);
             }
             if (payload.scope === "theater_card") {
-              return ok({ ok: true, card: mobileCard });
+              return ok({
+                ok: true,
+                card: payload.cardId === syncedPcCard.id ? syncedPcCard : mobileCard,
+              });
             }
             if (payload.scope === "theater_card_gallery_files") {
               return ok({
@@ -4792,6 +4802,23 @@ async function runPlaywrightSandboxChecks() {
             if (payload.scope === "theater_sync_status") {
               return ok(mobileSyncState);
             }
+            if (payload.scope === "theater_sync_ping") {
+              if (mobilePairedOnline) {
+                return ok({
+                  ok: true,
+                  online: true,
+                  paired: true,
+                  remoteTts: true,
+                  deviceName: "Test-PC",
+                });
+              }
+              return ok({
+                ok: true,
+                online: false,
+                paired: false,
+                remoteTts: false,
+              });
+            }
             return ok({});
           }
           if (kind === "settings_write") {
@@ -4801,6 +4828,7 @@ async function runPlaywrightSandboxChecks() {
             }
             if (payload.action === "theater_sync_now") {
               lastSyncPayload = payload;
+              mobilePairedOnline = true;
               return ok({
                 ok: true,
                 target: payload.target === "webdav" ? "webdav" : "lan",
@@ -4831,6 +4859,7 @@ async function runPlaywrightSandboxChecks() {
     const mobileLayoutAudit = await mobilePage.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
+      onboardingBannerCount: document.querySelectorAll('[data-testid="mobile-onboarding-banner"]').length,
       chapterReadBtnCount: document.querySelectorAll('[data-testid="chapter-read-btn"]').length,
       readerBarCount: document.querySelectorAll('[data-testid="theater-reader-bar"]').length,
       winChromeCount: document.querySelectorAll(
@@ -4843,9 +4872,14 @@ async function runPlaywrightSandboxChecks() {
       `Mobile 390x844 must have 0 horizontal overflow, got: ${JSON.stringify(mobileLayoutAudit)}`,
     );
     assert.equal(
+      mobileLayoutAudit.onboardingBannerCount,
+      1,
+      `Unpaired fresh mobile runtime must show mobile-onboarding-banner, got: ${JSON.stringify(mobileLayoutAudit)}`,
+    );
+    assert.equal(
       mobileLayoutAudit.chapterReadBtnCount,
       0,
-      `Mobile runtime must hide TTS 朗读 button, got: ${JSON.stringify(mobileLayoutAudit)}`,
+      `Unpaired/offline mobile runtime must hide TTS 朗读 button, got: ${JSON.stringify(mobileLayoutAudit)}`,
     );
     assert.equal(
       mobileLayoutAudit.readerBarCount,
@@ -4902,6 +4936,32 @@ async function runPlaywrightSandboxChecks() {
       () => document.documentElement.scrollWidth <= window.innerWidth,
     );
     assert.equal(mobileOverflowWithModal, true, "TheaterSyncModal on 390x844 must not overflow horizontally");
+
+    // Close sync modal via post-sync CTA and verify PC online status dot + remote-backed TTS activate
+    await mobileSyncModal.locator('[data-testid="sync-enter-theater-btn"]').click();
+    await mobileSyncModal.waitFor({ state: "hidden", timeout: 5000 });
+    await mobilePage.locator('[data-testid="topbar-pc-status-dot"]').waitFor({ state: "visible", timeout: 5000 });
+    await mobilePage.locator('[data-testid="chapter-read-btn"]').first().waitFor({ state: "visible", timeout: 5000 });
+    const mobilePostSyncAudit = await mobilePage.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      onboardingBannerCount: document.querySelectorAll('[data-testid="mobile-onboarding-banner"]').length,
+      pcStatusDotCount: document.querySelectorAll('[data-testid="topbar-pc-status-dot"]').length,
+      chapterReadBtnCount: document.querySelectorAll('[data-testid="chapter-read-btn"]').length,
+    }));
+    assert.ok(
+      mobilePostSyncAudit.scrollWidth <= mobilePostSyncAudit.innerWidth,
+      `Mobile 390x844 post-sync with PC TTS enabled must have 0 horizontal overflow, got: ${JSON.stringify(mobilePostSyncAudit)}`,
+    );
+    assert.equal(
+      mobilePostSyncAudit.onboardingBannerCount,
+      0,
+      `Post-sync paired mobile runtime must hide mobile-onboarding-banner, got: ${JSON.stringify(mobilePostSyncAudit)}`,
+    );
+    assert.ok(
+      mobilePostSyncAudit.pcStatusDotCount >= 1 && mobilePostSyncAudit.chapterReadBtnCount >= 1,
+      `Paired online mobile runtime must surface topbar-pc-status-dot and chapter-read-btn, got: ${JSON.stringify(mobilePostSyncAudit)}`,
+    );
     assert.deepEqual(
       mobilePageErrors,
       [],
