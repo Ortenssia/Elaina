@@ -9,8 +9,7 @@ import type {
 import type { ClassifiedOpeningGreeting } from "./openingGreetings";
 import { theaterFoley } from "./theaterFoley";
 import type { TheaterChapterIndexEntry } from "./TheaterInteractionOverlays";
-import { SparklesIcon } from "./TheaterIcons";
-import { ReaderWaveformIcon } from "./TheaterReaderBar";
+import { ReaderWaveformIcon, SparklesIcon } from "./TheaterIcons";
 import type { TheaterReaderStatus } from "./hooks/useTheaterReader";
 import { toRomanNumeral } from "./theaterReadingHelpers";
 import {

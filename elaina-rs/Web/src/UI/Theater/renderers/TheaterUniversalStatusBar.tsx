@@ -34,7 +34,9 @@ import {
   UsersIcon,
   XIcon,
 } from "../TheaterIcons";
-import { TheaterUniversalMap } from "./TheaterUniversalMap";
+const TheaterUniversalMap = React.lazy(() =>
+  import("./TheaterUniversalMap").then((m) => ({ default: m.TheaterUniversalMap })),
+);
 
 export interface TheaterUniversalStatusBarHostProps {
   config: TheaterUniversalStatusConfig;
@@ -1780,15 +1782,17 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
 
           {/* TAB 5: TWO-LEVEL INTERACTIVE SVG MAP */}
           {activeTab === "map" && (
-            <TheaterUniversalMap
-              theme={resolvedTheme}
-              isDarkSurface={isDarkSurface}
-              locations={locations}
-              characters={characters}
-              currentLocationId={scene?.currentLocationId}
-              currentLocationName={scene?.currentLocationName}
-              customMapImagePath={config.customMapImagePath}
-            />
+            <React.Suspense fallback={null}>
+              <TheaterUniversalMap
+                theme={resolvedTheme}
+                isDarkSurface={isDarkSurface}
+                locations={locations}
+                characters={characters}
+                currentLocationId={scene?.currentLocationId}
+                currentLocationName={scene?.currentLocationName}
+                customMapImagePath={config.customMapImagePath}
+              />
+            </React.Suspense>
           )}
         </div>
       )}

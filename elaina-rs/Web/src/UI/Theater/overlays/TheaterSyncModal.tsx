@@ -6,28 +6,10 @@ import {
 } from "../../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
 import { theaterFoley } from "../theaterFoley";
+import { SyncArrowsIcon } from "../TheaterIcons";
 import { buildQrSvgPath, encodeQrMatrix } from "../utils/miniQrSvg";
 
-export const SyncArrowsIcon: React.FC<{ className?: string; spinning?: boolean }> = ({
-  className = "h-3.5 w-3.5",
-  spinning = false,
-}) => (
-  <svg
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    className={`${className} ${spinning ? "animate-spin" : ""}`}
-  >
-    <path d="M13 6.25A5.25 5.25 0 0 0 3.9 4.5" />
-    <polyline points="13 3.25 13 6.25 10 6.25" />
-    <path d="M3 9.75A5.25 5.25 0 0 0 12.1 11.5" />
-    <polyline points="3 12.75 3 9.75 6 9.75" />
-  </svg>
-);
+export { SyncArrowsIcon };
 
 const WifiServerIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
   <svg

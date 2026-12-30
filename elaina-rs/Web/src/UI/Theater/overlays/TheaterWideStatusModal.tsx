@@ -15,8 +15,9 @@ import {
 import { TheaterStatusDossierCollection } from "../renderers/theaterRenderPrimitives";
 import { theaterFoley } from "../theaterFoley";
 import { resolveSmartThemeTokens } from "../../../Sandbox/themeTokens";
+import { TheaterSharedStylesContext } from "../TheaterSharedStylesContext";
 
-export const TheaterSharedStylesContext = React.createContext<string[] | undefined>(undefined);
+export { TheaterSharedStylesContext };
 
 export interface TheaterWideStatusModalProps {
   sessionId: string | null;

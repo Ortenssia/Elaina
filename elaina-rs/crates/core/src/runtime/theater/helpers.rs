@@ -1083,6 +1083,50 @@ pub(crate) fn detect_card_native_user_profile_for_opening(
     None
 }
 
+fn cached_opening_regex(
+    pattern: &str,
+    case_insensitive: bool,
+    multi_line: bool,
+    dot_matches_new_line: bool,
+) -> Option<regex::Regex> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    const MAX_CACHED_OPENING_REGEXES: usize = 256;
+    static CACHE: OnceLock<Mutex<HashMap<(String, u8), Option<regex::Regex>>>> = OnceLock::new();
+    let flags_mask = (u8::from(case_insensitive))
+        | (u8::from(multi_line) << 1)
+        | (u8::from(dot_matches_new_line) << 2);
+    let key = (pattern.to_string(), flags_mask);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+
+    let mut builder = regex::RegexBuilder::new(pattern);
+    if case_insensitive {
+        builder.case_insensitive(true);
+    }
+    if multi_line {
+        builder.multi_line(true);
+    }
+    if dot_matches_new_line {
+        builder.dot_matches_new_line(true);
+    }
+    let compiled = builder.build().ok();
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_OPENING_REGEXES {
+            guard.clear();
+        }
+        guard.insert(key, compiled.clone());
+    }
+    compiled
+}
+
 fn regex_script_matches_raw_opening(find_regex: &str, raw_opening: &str) -> bool {
     let trimmed = find_regex.trim();
     if trimmed.is_empty() || raw_opening.is_empty() {
@@ -1094,29 +1138,21 @@ fn regex_script_matches_raw_opening(find_regex: &str, raw_opening: &str) -> bool
             let flags = &rest[last_slash + 1..];
             if !pattern.is_empty() && flags.chars().all(|c| matches!(c, 'i' | 'g' | 'm' | 'u' | 's'))
             {
-                let mut builder = regex::RegexBuilder::new(pattern);
-                if flags.contains('i') {
-                    builder.case_insensitive(true);
-                }
-                if flags.contains('m') {
-                    builder.multi_line(true);
-                }
-                if flags.contains('s') {
-                    builder.dot_matches_new_line(true);
-                }
-                return builder
-                    .build()
-                    .map(|re| re.is_match(raw_opening))
-                    .unwrap_or(false);
+                return cached_opening_regex(
+                    pattern,
+                    flags.contains('i'),
+                    flags.contains('m'),
+                    flags.contains('s'),
+                )
+                .map(|re| re.is_match(raw_opening))
+                .unwrap_or(false);
             }
         }
     }
     if raw_opening.contains(trimmed) {
         return true;
     }
-    regex::RegexBuilder::new(trimmed)
-        .case_insensitive(true)
-        .build()
+    cached_opening_regex(trimmed, true, false, false)
         .map(|re| re.is_match(raw_opening))
         .unwrap_or(false)
 }
@@ -2954,13 +2990,6 @@ pub(super) fn serialize_card_for_ipc(
             obj.insert("sourceUpdateUrl".into(), json!(url));
         }
         obj.insert("description".into(), json!(""));
-        obj.insert("personality".into(), json!(""));
-        obj.insert("scenario".into(), json!(""));
-        obj.insert("firstMes".into(), json!(""));
-        obj.insert("mesExample".into(), json!(""));
-        obj.insert("systemPrompt".into(), json!(""));
-        obj.insert("creatorNotes".into(), json!(""));
-        obj.insert("postHistoryInstructions".into(), json!(""));
         obj.insert("alternateGreetings".into(), json!([]));
         obj.insert("tags".into(), json!(card.tags));
         obj.insert("visualKind".into(), json!(card.visual_kind));

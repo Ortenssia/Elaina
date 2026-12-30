@@ -348,3 +348,48 @@ export const EditIcon: React.FC<TheaterIconProps> = (props) => (
     <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
   </svg>
 );
+
+export const SyncArrowsIcon: React.FC<{ className?: string; spinning?: boolean }> = ({
+  className = "h-3.5 w-3.5",
+  spinning = false,
+}) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={`${className} ${spinning ? "animate-spin" : ""}`}
+  >
+    <path d="M13 6.25A5.25 5.25 0 0 0 3.9 4.5" />
+    <polyline points="13 3.25 13 6.25 10 6.25" />
+    <path d="M3 9.75A5.25 5.25 0 0 0 12.1 11.5" />
+    <polyline points="3 12.75 3 9.75 6 9.75" />
+  </svg>
+);
+
+/**
+ * Bespoke 1.5px stroke 3-bar linear waveform SVG.
+ * Gently animates bar heights when `active` is true.
+ */
+export const ReaderWaveformIcon: React.FC<{
+  active?: boolean;
+  className?: string;
+}> = ({ active = false, className = "h-3.5 w-3.5" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={`${className} ${active ? "theater-reader-wave-active" : ""}`}
+  >
+    <line className="theater-wave-bar-1" x1="3.5" y1="5.5" x2="3.5" y2="10.5" />
+    <line className="theater-wave-bar-2" x1="8" y1="2.75" x2="8" y2="13.25" />
+    <line className="theater-wave-bar-3" x1="12.5" y1="4.75" x2="12.5" y2="11.25" />
+  </svg>
+);

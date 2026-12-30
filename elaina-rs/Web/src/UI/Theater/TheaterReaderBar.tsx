@@ -8,31 +8,10 @@ import type {
   TheaterReaderEngineMode,
 } from "./hooks/useTheaterReader";
 import { theaterFoley } from "./theaterFoley";
+import { ReaderWaveformIcon } from "./TheaterIcons";
 import { Select, type SelectGroup } from "../ui/select";
 
-/**
- * Bespoke 1.5px stroke 3-bar linear waveform SVG.
- * Gently animates bar heights when `active` is true.
- */
-export const ReaderWaveformIcon: React.FC<{
-  active?: boolean;
-  className?: string;
-}> = ({ active = false, className = "h-3.5 w-3.5" }) => (
-  <svg
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    className={`${className} ${active ? "theater-reader-wave-active" : ""}`}
-  >
-    <line className="theater-wave-bar-1" x1="3.5" y1="5.5" x2="3.5" y2="10.5" />
-    <line className="theater-wave-bar-2" x1="8" y1="2.75" x2="8" y2="13.25" />
-    <line className="theater-wave-bar-3" x1="12.5" y1="4.75" x2="12.5" y2="11.25" />
-  </svg>
-);
+export { ReaderWaveformIcon };
 
 const ReaderPlayIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
   <svg

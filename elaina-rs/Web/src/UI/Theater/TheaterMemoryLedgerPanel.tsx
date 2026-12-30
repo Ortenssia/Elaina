@@ -5,14 +5,12 @@ import type {
 } from "../../Service/theaterApi";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import { theaterFoley } from "./theaterFoley";
+import type {
+  LedgerFieldDisplayItem,
+  LedgerFieldPillTone,
+} from "./TheaterLedgerFieldParser";
 
-export type LedgerFieldPillTone = "info" | "warn" | "rose" | "ok" | "neutral";
-
-export interface LedgerFieldDisplayItem {
-  tag?: string;
-  tone?: LedgerFieldPillTone;
-  text: string;
-}
+export type { LedgerFieldDisplayItem, LedgerFieldPillTone };
 
 const LEDGER_OK_TAGS = new Set([
   "已承认",
@@ -116,6 +114,8 @@ function classifyLedgerPrefixTone(tag: string): LedgerFieldPillTone {
 /**
  * Pure display formatter that splits dense semicolon/newline-joined memory ledger cell values
  * into structured clauses with optional semantic prefix tags (without mutating underlying data).
+ * Kept self-contained here (mirrored in `TheaterLedgerFieldParser.ts`) so standalone transpiler
+ * checks on `TheaterMemoryLedgerPanel.tsx` resolve with zero extra runtime imports.
  */
 export function parseLedgerFieldDisplayItems(rawValue: string): LedgerFieldDisplayItem[] {
   const normalized = String(rawValue ?? "").trim();

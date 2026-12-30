@@ -1455,6 +1455,7 @@ impl TheaterSession {
             if self.turns.is_empty() {
                 self.turns = self.turns_for_node_path(self.active_leaf_id.as_deref());
             }
+            self.compact_redundant_node_chat_metadata();
             return;
         }
         if self.turns.is_empty() {
@@ -1756,6 +1757,60 @@ impl TheaterSession {
             return serde_json::Map::new();
         }
         self.chat_metadata.clone()
+    }
+
+    /// Elide redundant per-node `chat_metadata` snapshots that are value-identical to their
+    /// nearest ancestor node's `chat_metadata` snapshot.
+    ///
+    /// Because `resolve_branch_chat_metadata` and `rebuild_active_turns` walk up the ancestor
+    /// chain to the nearest `Some(chat_metadata)`, clearing unchanged descendant copies is 100%
+    /// lossless for every node and sibling fork while eliminating repeated multi-KB SPreset
+    /// metadata snapshots (e.g., `catgod_oracle.ledger`) from RAM, clones, and disk JSON.
+    /// Root / first-set nodes along any branch are never cleared so branch-isolation invariants
+    /// (`story_nodes.iter().any(|n| n.chat_metadata.is_some())`) remain intact.
+    pub(crate) fn compact_redundant_node_chat_metadata(&mut self) -> usize {
+        if self.story_nodes.len() < 2 {
+            return 0;
+        }
+        let id_to_idx: std::collections::HashMap<&str, usize> = self
+            .story_nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let mut to_clear: Vec<usize> = Vec::new();
+        let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for (idx, node) in self.story_nodes.iter().enumerate() {
+            let Some(node_meta) = node.chat_metadata.as_ref() else {
+                continue;
+            };
+            let Some(mut cursor_id) = node.parent_id.as_deref() else {
+                continue;
+            };
+            visited.clear();
+            visited.insert(idx);
+            while let Some(&parent_idx) = id_to_idx.get(cursor_id) {
+                if !visited.insert(parent_idx) {
+                    break;
+                }
+                let parent = &self.story_nodes[parent_idx];
+                if let Some(parent_meta) = parent.chat_metadata.as_ref() {
+                    if parent_meta == node_meta {
+                        to_clear.push(idx);
+                    }
+                    break;
+                }
+                match parent.parent_id.as_deref() {
+                    Some(next_id) => cursor_id = next_id,
+                    None => break,
+                }
+            }
+        }
+        let cleared = to_clear.len();
+        for idx in to_clear {
+            self.story_nodes[idx].chat_metadata = None;
+        }
+        cleared
     }
 
     /// Resolve the active branch's dynamic persona dossier state by walking ancestry from
@@ -5234,6 +5289,119 @@ mod disk_persistence_tests {
         assert_eq!(t1.snapshot("s1", "n1"), None);
         assert_eq!(t1.snapshot("s1", "n2"), Some(2));
         assert_eq!(t1.snapshot("s1", "n3"), Some(3));
+    }
+
+    #[test]
+    fn compact_redundant_node_chat_metadata_preserves_chain_and_divergent_forks() {
+        let now = Utc::now().to_rfc3339();
+        let mk_node = |id: &str,
+                       parent_id: Option<&str>,
+                       meta: Option<serde_json::Map<String, Value>>| {
+            TheaterStoryNode {
+                id: id.into(),
+                parent_id: parent_id.map(ToOwned::to_owned),
+                user_input: parent_id.map(|_| format!("input_{id}")),
+                user_attachments: Vec::new(),
+                stage_turn: TheaterTurn {
+                    id: id.into(),
+                    role: "stage".into(),
+                    user_input: None,
+                    user_attachments: Vec::new(),
+                    beats: Vec::new(),
+                    suggested_actions: Vec::new(),
+                    background_path: None,
+                    cg_path: None,
+                    cg_prompt: None,
+                    inline_illustrations: Vec::new(),
+                    thinking_text: None,
+                    metrics: None,
+                    stat_data: None,
+                    raw_output: Some(format!("reply_{id}")),
+                    extra: serde_json::Map::new(),
+                    created_at: now.clone(),
+                },
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: meta,
+                extra: serde_json::Map::new(),
+                content_revision: 0,
+                created_at: now.clone(),
+            }
+        };
+
+        let mut meta_v1 = serde_json::Map::new();
+        meta_v1.insert("catgod_oracle".into(), json!({ "ledger": { "rev": 1 } }));
+        meta_v1.insert("flag".into(), json!("a"));
+
+        let mut meta_v2 = serde_json::Map::new();
+        meta_v2.insert("catgod_oracle".into(), json!({ "ledger": { "rev": 2 } }));
+        meta_v2.insert("flag".into(), json!("a"));
+
+        let meta_empty = serde_json::Map::new();
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_compact_meta_{}",
+            new_protocol_id("dir")
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Compact Test"), None)
+            .unwrap();
+        sess.story_nodes = vec![
+            mk_node("root", None, None),
+            mk_node("n1", Some("root"), Some(meta_v1.clone())),
+            mk_node("n2", Some("n1"), Some(meta_v1.clone())),
+            mk_node("n3", Some("n2"), Some(meta_v2.clone())),
+            mk_node("n4", Some("n3"), Some(meta_v2.clone())),
+            mk_node("f1", Some("n1"), Some(meta_v1.clone())),
+            mk_node("f2", Some("f1"), Some(meta_empty.clone())),
+            mk_node("alt_root", None, None),
+        ];
+        sess.active_leaf_id = Some("n4".into());
+        sess.chat_metadata = meta_v2.clone();
+
+        let all_ids = ["root", "n1", "n2", "n3", "n4", "f1", "f2", "alt_root"];
+        let before: Vec<_> = all_ids
+            .iter()
+            .map(|id| (*id, sess.resolve_branch_chat_metadata(Some(id))))
+            .collect();
+
+        let cleared = sess.compact_redundant_node_chat_metadata();
+        assert_eq!(cleared, 3, "n2, n4, and f1 should be elided");
+        assert_eq!(
+            sess.compact_redundant_node_chat_metadata(),
+            0,
+            "compaction must be idempotent"
+        );
+
+        let by_id = |id: &str| {
+            sess.story_nodes
+                .iter()
+                .find(|n| n.id == id)
+                .unwrap()
+                .chat_metadata
+                .is_some()
+        };
+        assert!(!by_id("root"));
+        assert!(by_id("n1"), "first-set node along branch must remain Some");
+        assert!(!by_id("n2"), "duplicate child n2 must be elided");
+        assert!(by_id("n3"), "diverging child n3 must remain Some");
+        assert!(!by_id("n4"), "duplicate child n4 must be elided");
+        assert!(!by_id("f1"), "duplicate sibling fork f1 must be elided");
+        assert!(by_id("f2"), "empty-map override f2 must remain Some");
+        assert!(!by_id("alt_root"));
+
+        for (id, expected) in before {
+            assert_eq!(
+                sess.resolve_branch_chat_metadata(Some(id)),
+                expected,
+                "resolved branch chat_metadata must be identical for node '{id}'"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

@@ -22,10 +22,11 @@ import {
   TheaterReaderParagraphShell,
   TheaterStatusDossierFooter,
 } from "./theaterTurnBlocks";
-import {
-  TheaterUniversalStatusBar,
-  type TheaterUniversalStatusBarHostProps,
-} from "./TheaterUniversalStatusBar";
+import type { TheaterUniversalStatusBarHostProps } from "./TheaterUniversalStatusBar";
+
+const TheaterUniversalStatusBar = React.lazy(() =>
+  import("./TheaterUniversalStatusBar").then((m) => ({ default: m.TheaterUniversalStatusBar })),
+);
 import {
   stripUnclosedStreamingBlocks,
   unwrapCustomXmlWrapperTags,
@@ -78,6 +79,8 @@ export interface TavernCompatRendererProps {
   turnId: string;
   rawSource: string;
   streamingPreviewText: string;
+  /** Optional already-stripped streaming prose from `TheaterLiveStreamSection` to avoid duplicate per-frame regex work. */
+  precomputedStreamingProse?: string | null;
   isLiveStreamingTurn: boolean;
   revealNonce: number;
   onBeatRevealDone: (done: boolean) => void;
@@ -266,6 +269,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   turnId,
   rawSource,
   streamingPreviewText,
+  precomputedStreamingProse = null,
   isLiveStreamingTurn,
   revealNonce,
   onBeatRevealDone,
@@ -380,11 +384,14 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
 
   const streamingCleanPreview = useMemo(() => {
     if (!isLiveStreamingTurn) return "";
-    const split = extractTheaterThinkingBlocks(streamingPreviewText);
+    const proseSource =
+      typeof precomputedStreamingProse === "string"
+        ? precomputedStreamingProse
+        : extractTheaterThinkingBlocks(streamingPreviewText, { isStreaming: true }).prose;
     return expandLegacyAngleMacros(
       unwrapCustomXmlWrapperTags(
         stripUnclosedStreamingBlocks(
-          stripRawVariableUpdateBlocks(split.prose)
+          stripRawVariableUpdateBlocks(proseSource)
             .replace(/<!--[\s\S]*?-->/g, "")
             .replace(
               /<(option_list|options_list|choice_list|action_list|action_options|options|choices|sparks|suggestions|ta_choices|tw_choices|status_bar|status_panel)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
@@ -401,6 +408,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
       .replace(/\n{3,}/g, "\n\n");
   }, [
     isLiveStreamingTurn,
+    precomputedStreamingProse,
     streamingPreviewText,
     widgetSeedContext.personaName,
     widgetSeedContext.charData?.name,
@@ -1378,12 +1386,14 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         universalStatusBar &&
         (effectiveStatusWidgets.length === 0 ||
           (universalStatusExplicitOptIn ?? Boolean(universalStatusBar.config?.enabled))) && (
-          <TheaterUniversalStatusBar
-            {...universalStatusBar}
-            isDarkSurface={isDarkStage}
-            isModernSurface={isModernSurface}
-            className="tavern-prose-column mt-3 mb-2"
-          />
+          <React.Suspense fallback={null}>
+            <TheaterUniversalStatusBar
+              {...universalStatusBar}
+              isDarkSurface={isDarkStage}
+              isModernSurface={isModernSurface}
+              className="tavern-prose-column mt-3 mb-2"
+            />
+          </React.Suspense>
         )}
 
       {/* Frameless, Default-Expanded Inline Card Status Panel (TavernCompat native parity) */}

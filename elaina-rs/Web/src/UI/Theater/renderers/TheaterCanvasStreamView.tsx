@@ -340,6 +340,20 @@ interface TheaterCanvasStreamHistoryProps {
 const INITIAL_STREAM_HISTORY_LIMIT = 6;
 const LOAD_MORE_STREAM_HISTORY_STEP = 10;
 
+function computeMaxConfiguredRegexDepth(scripts: readonly TheaterRegexScript[]): number | null {
+  let maxDepth: number | null = null;
+  for (const s of scripts) {
+    if (!s || s.enabled === false) continue;
+    if (typeof s.minDepth === "number" && Number.isFinite(s.minDepth) && s.minDepth >= 0) {
+      maxDepth = maxDepth === null ? s.minDepth : Math.max(maxDepth, s.minDepth);
+    }
+    if (typeof s.maxDepth === "number" && Number.isFinite(s.maxDepth) && s.maxDepth >= 0) {
+      maxDepth = maxDepth === null ? s.maxDepth : Math.max(maxDepth, s.maxDepth);
+    }
+  }
+  return maxDepth;
+}
+
 /**
  * Virtualized/frozen continuous floor stream for prior chapters in Tavern Canvas Stream mode:
  * - Renders the most recent 6 historical turns initially (with an explicit "加载更早 N 幕"
@@ -371,6 +385,11 @@ export const TheaterCanvasStreamHistory: React.FC<TheaterCanvasStreamHistoryProp
       setVisibleLimit(INITIAL_STREAM_HISTORY_LIMIT);
     }, [sessionKey]);
 
+    const maxRegexDepth = useMemo(
+      () => computeMaxConfiguredRegexDepth(mergedDisplayRegexScripts),
+      [mergedDisplayRegexScripts],
+    );
+
     const recentPages = useMemo(() => {
       return pages.length > visibleLimit ? pages.slice(pages.length - visibleLimit) : pages;
     }, [pages, visibleLimit]);
@@ -397,21 +416,26 @@ export const TheaterCanvasStreamHistory: React.FC<TheaterCanvasStreamHistoryProp
             </button>
           </div>
         )}
-        {recentPages.map((pg) => (
-          <TheaterCanvasStreamFloorCard
-            key={pg.stageTurn.id}
-            page={pg}
-            floorDepth={Math.max(1, activePageIndex - pg.index)}
-            mergedDisplayRegexScripts={mergedDisplayRegexScripts}
-            typography={typography}
-            worldbookTerms={worldbookTerms}
-            stageTheme={stageTheme}
-            cardAccent={cardAccent}
-            charName={charName}
-            userName={userName}
-            onJumpToPage={onJumpToPage}
-          />
-        ))}
+        {recentPages.map((pg) => {
+          const rawDepth = Math.max(1, activePageIndex - pg.index);
+          const effectiveFloorDepth =
+            maxRegexDepth === null ? 1 : Math.min(rawDepth, maxRegexDepth + 1);
+          return (
+            <TheaterCanvasStreamFloorCard
+              key={pg.stageTurn.id}
+              page={pg}
+              floorDepth={effectiveFloorDepth}
+              mergedDisplayRegexScripts={mergedDisplayRegexScripts}
+              typography={typography}
+              worldbookTerms={worldbookTerms}
+              stageTheme={stageTheme}
+              cardAccent={cardAccent}
+              charName={charName}
+              userName={userName}
+              onJumpToPage={onJumpToPage}
+            />
+          );
+        })}
         <div
           className={`flex items-center gap-3 font-sans text-[10.5px] ${
             isModernSurface

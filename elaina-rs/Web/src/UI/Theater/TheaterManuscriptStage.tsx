@@ -25,6 +25,7 @@ import {
 import { theaterReaderStore } from "./stores/theaterReaderStore";
 import {
   extractTheaterNativeSparks,
+  extractTheaterThinkingBlocks,
   type TheaterStatusBlock,
   type TheaterStatusExtractMode,
   type TheaterWorldbookGlossTerm,
@@ -307,8 +308,16 @@ const TheaterLiveStreamSection: React.FC<{
     }
   }, [stream.revision, stream.active, p.isViewingHistory, p.onStreamAutoScroll]);
 
+  // In `tavern_compat` streaming, avoid calling `buildCanonicalTheaterTurn` on every frame (its
+  // prose/widget output was discarded because `<TavernCompatRenderer>` renders the streaming preview
+  // itself); split inline `<think>` once here and pass the stripped prose directly.
+  const liveTavernStreamSplit = useMemo(() => {
+    if (!liveHasBeats || p.effectiveRenderPipeline !== "tavern_compat") return null;
+    return extractTheaterThinkingBlocks(liveText, { isStreaming: true });
+  }, [liveHasBeats, p.effectiveRenderPipeline, liveText]);
+
   const liveCanonicalStream = useMemo(() => {
-    if (!liveHasBeats) return null;
+    if (!liveHasBeats || p.effectiveRenderPipeline === "tavern_compat") return null;
     const beats: TheaterStageBeat[] =
       stream.active && stream.beats.length > 0
         ? stream.beats
@@ -333,10 +342,7 @@ const TheaterLiveStreamSection: React.FC<{
       rawSource: beats.length === 1 ? beats[0].displayText : liveText,
       beats,
       externalThinkingText: effectiveThinking || null,
-      scripts:
-        p.effectiveRenderPipeline === "tavern_compat"
-          ? p.tavernDisplayRegexScripts
-          : p.mergedDisplayRegexScripts,
+      scripts: p.mergedDisplayRegexScripts,
       statData: p.activeNodeStatData,
       statusExtractMode: p.statusExtractMode,
       floorDepth: p.activeFloorDepth,
@@ -352,7 +358,6 @@ const TheaterLiveStreamSection: React.FC<{
     stream.speakerId,
     liveText,
     effectiveThinking,
-    p.tavernDisplayRegexScripts,
     p.mergedDisplayRegexScripts,
     p.activeNodeStatData,
     p.statusExtractMode,
@@ -373,7 +378,23 @@ const TheaterLiveStreamSection: React.FC<{
     }));
   }, [p.effectiveRenderPipeline, liveCanonicalStream]);
 
-  const resolvedLiveThinking = liveCanonicalStream?.canonical.thinkingText || effectiveThinking;
+  const resolvedLiveThinking = useMemo(() => {
+    if (p.effectiveRenderPipeline !== "tavern_compat") {
+      return liveCanonicalStream?.canonical.thinkingText || effectiveThinking;
+    }
+    const ext = effectiveThinking.trim();
+    const inline = liveTavernStreamSplit?.thinkingText?.trim() ?? "";
+    if (!ext) return inline;
+    if (!inline) return ext;
+    if (ext === inline || ext.includes(inline)) return ext;
+    if (inline.includes(ext)) return inline;
+    return `${ext}\n\n${inline}`;
+  }, [
+    p.effectiveRenderPipeline,
+    liveCanonicalStream?.canonical.thinkingText,
+    liveTavernStreamSplit?.thinkingText,
+    effectiveThinking,
+  ]);
 
   const turnId = stream.turnId ?? p.displayedStageTurn?.id ?? "streaming_turn";
 
@@ -531,6 +552,7 @@ const TheaterLiveStreamSection: React.FC<{
             turnId={turnId}
             rawSource={liveText}
             streamingPreviewText={liveText}
+            precomputedStreamingProse={liveTavernStreamSplit?.prose ?? null}
             isLiveStreamingTurn={true}
             revealNonce={p.revealNonce}
             onBeatRevealDone={p.onBeatRevealDone}

@@ -39,7 +39,7 @@ This table is the authoritative list. A plan not listed here is historical.
 | [THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md](./programs/THEATER_DUAL_TRACK_CONVERGENCE_PLAN.md) | Phases 1–3 dual-track infrastructure convergence beneath TavernCompat & Grimoire (Completed): single `--th-*` token layer, in-stage portal root & z-index ladder, unified chrome primitives, and shared Markdown/paragraph/selection core. |
 | [THEATER_ILLUSTRATED_NOVEL_MODE_PLAN.md](./programs/THEATER_ILLUSTRATED_NOVEL_MODE_PLAN.md) | Pure-frontend Illustrated Novel Reading Mode v1: alternating desktop float-wrapped illustrations, wide banner/spread layouts, 7 theme-adaptive frame styles + auto genre matching, CLS-safe aspect reservation, and 1-click pure-text toggle. |
 | [THEATER_EPISODIC_CONTINUITY_PLAN.md](./programs/THEATER_EPISODIC_CONTINUITY_PLAN.md) | Phase 5.2 (5.2A–5.2C): character subject/perspective binding & contamination firewall, zero-LLM branch-local episodic/directive tracking, pinned scene constraints, `@D1` continuity cues, tier RAG, dossier staleness/monotonicity guards, and Inspector memory audit. |
-| [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) | Tracks 1–11 remediation & polish (Docs, Rust, Web, CI/Android, sidecar cancel/breaker, Phase 5.1 closure, bubble chime, image zoom, MVU macro expansion, light-HTML/parchment Markdown, card bio viewer, and toolbar polish). |
+| [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) | Completed audit remediation & polish tracks (Tracks 1–25 across Docs, Rust, Web, CI/Android, sidecar cancel/breaker, Phase 5.1 closure, MVU/Markdown/toolbar polish) alongside completed Consciousness Increments A–I (Batch A+B, sidecar routing/framing, composer history), Android one-scan sync + remote PC TTS, and Pre-Release Performance Optimization Sprint. |
 | [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Main product route (Phases 0–6.32 completed & history archived): pure desktop companion + unified StageBeat/voice/visual core + Multimodal VN RP Theater. |
 | [THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md) | Theater performance baseline, IPC lightweighting, story-tree indexing, cross-platform sandbox consolidation, and Codex/Window architecture governance (Steps 1–9 completed; history archived). |
 | [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS macros, regex scripts, branch memory/RAG, Codex UI, and Updates Center (Phases 1–47 history archived). |
@@ -87,7 +87,7 @@ This table is the authoritative list. A plan not listed here is historical.
   with independent topics and reliable Workbench handoff).
 - **Code ablation**: eleven passes (15 batches) are complete; Batches 13–15 (plus Wave 1 dead UI wrapper cleanup) removed `Data/*.html` prototypes, `social-connector/`, Social Account & Mobile Control Plane (`axum`), post-Stardust dead modules, and all 5 runtime Python subprocess paths (local E5 worker, runtime PSD→PNG conversion, managed local Python TTS servers/mode-probes/exporters), reducing first-party source/prototypes by `~20,500` lines (`elaina-core --lib` at `0` warnings, `0` runtime Python spawns) while keeping remote APIs and native ONNX (`elaina-tts-native`) intact.
   See the [ablation record](./programs/CODE_ABLATION_PLAN.md).
-- **Next**: Execute [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md) Waves 1–3 (documentation governance, Rust sidecar/SSRF/Android/cleanup hardening, Web drift/store/modularization fixes, and CI/Android packaging gates), followed by live acceptance of Phase 5/5.1 Theater World & Consciousness tracks.
+- **Next**: Complete live interactive acceptance of [THEATER_CONSCIOUSNESS_PLAN.md](./programs/THEATER_CONSCIOUSNESS_PLAN.md) Increments H–I (Batch A+B four-domain semantics, sidecar routing/multi-turn framing, composer history) and on-device Android APK testing ([THEATER_ANDROID_AND_SYNC_PLAN.md](./programs/THEATER_ANDROID_AND_SYNC_PLAN.md)), followed by Consciousness Batches C–E (typed Event confirmation, directed per-target Eros, and blind live evaluation).
 
 ## Paused
 
@@ -125,13 +125,10 @@ Open items from archived plans that are not on the current route.
 
 - Visual layout, animation quality, audible output and live-provider quality
   are judged by the user; background verification does not prove them.
-- In `Web/dist/assets/`, the main entry chunk (`index-*.js`) is about 374 KB
-  while the lazy `TheaterWindow-*.js` chunk is about 1,111 KB; further Theater
-  bundle modularization is tracked in
-  [THEATER_AUDIT_REMEDIATION_PLAN.md](./programs/THEATER_AUDIT_REMEDIATION_PLAN.md).
+- In `Web/dist/assets/`, the lazy `TheaterWindow-*.js` main chunk is about 1,013 kB (317 kB gzip) after splitting 8 conditional panels/drawers into lazy chunks; further Theater performance governance is tracked in
+  [THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md).
 - All remaining Playwright rendered checks share
-  `Web/scripts/lib/playwright-browser.mjs`; pure-Node Theater checks are being
-  wired into `Web/package.json` and CI workflows under Wave 2 remediation.
+  `Web/scripts/lib/playwright-browser.mjs`; pure-Node Theater unit and contract checks are wired and active in `Web/package.json` (`npm run build` / `check:theater-unit`) alongside `npm run check:theater-compat`.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.
 - Headless Edge prints no DOM while its own update waits for a restart; run

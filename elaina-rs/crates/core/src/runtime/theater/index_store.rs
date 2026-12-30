@@ -127,13 +127,6 @@ impl CardSummary {
             obj.insert("sourceUpdateUrl".into(), json!(url));
         }
         obj.insert("description".into(), json!(""));
-        obj.insert("personality".into(), json!(""));
-        obj.insert("scenario".into(), json!(""));
-        obj.insert("firstMes".into(), json!(""));
-        obj.insert("mesExample".into(), json!(""));
-        obj.insert("systemPrompt".into(), json!(""));
-        obj.insert("creatorNotes".into(), json!(""));
-        obj.insert("postHistoryInstructions".into(), json!(""));
         obj.insert("alternateGreetings".into(), json!([]));
         obj.insert("tags".into(), json!(self.tags));
         obj.insert("visualKind".into(), json!(self.visual_kind));
@@ -236,7 +229,26 @@ impl SessionSummary {
         opening_preview: Option<String>,
         turn_count: usize,
     ) -> Self {
-        let disk_view = TheaterSessionDiskRef::from_session(session);
+        Self::from_session_with_sha256(
+            session,
+            resolved_greeting_index,
+            opening_preview,
+            turn_count,
+            None,
+        )
+    }
+
+    pub(super) fn from_session_with_sha256(
+        session: &TheaterSession,
+        resolved_greeting_index: Option<usize>,
+        opening_preview: Option<String>,
+        turn_count: usize,
+        precomputed_disk_sha256: Option<String>,
+    ) -> Self {
+        let disk_sha256 = precomputed_disk_sha256.unwrap_or_else(|| {
+            let disk_view = TheaterSessionDiskRef::from_session(session);
+            sha256_json(&disk_view)
+        });
         Self {
             id: session.id.clone(),
             title: session.title.clone(),
@@ -259,7 +271,7 @@ impl SessionSummary {
             updated_at: session.updated_at.clone(),
             active_leaf_id: session.active_leaf_id.clone(),
             node_count: session.story_nodes.len(),
-            disk_sha256: sha256_json(&disk_view),
+            disk_sha256,
             has_drawing_provider: session
                 .drawing
                 .provider
@@ -970,20 +982,33 @@ impl SessionStore {
         file_name: String,
         card_hint: Option<&CharacterCard>,
         expected_dirty_gen: Option<u64>,
+        precomputed_disk_sha256: Option<String>,
     ) {
         self.file_names.insert(id.to_string(), file_name);
         self.pending_catgod_invalidations.remove(id);
         let prev_greeting = self.summaries.get(id).and_then(|s| s.greeting_index);
         if let Some(entry) = self.hot.get_mut(id) {
-            let resolved_g =
-                infer_session_greeting_index(&entry.value, card_hint).or(prev_greeting);
-            let preview = extract_session_opening_preview(&entry.value);
-            let summary = SessionSummary::from_session(&entry.value, resolved_g, preview);
-            self.summaries.insert(id.to_string(), summary);
             let should_clear = match expected_dirty_gen {
                 Some(gen) => entry.dirty_gen == gen,
                 None => true,
             };
+            let resolved_g =
+                infer_session_greeting_index(&entry.value, card_hint).or(prev_greeting);
+            let preview = extract_session_opening_preview(&entry.value);
+            // Reuse precomputed SHA-256 only when the hot session still matches the flushed generation.
+            let sha_opt = if should_clear {
+                precomputed_disk_sha256.filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            let summary = SessionSummary::from_session_with_sha256(
+                &entry.value,
+                resolved_g,
+                preview,
+                entry.value.turns.len(),
+                sha_opt,
+            );
+            self.summaries.insert(id.to_string(), summary);
             if should_clear {
                 entry.dirty_gen = 0;
             }

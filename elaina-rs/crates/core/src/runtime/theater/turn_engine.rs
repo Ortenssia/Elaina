@@ -786,11 +786,35 @@ impl TheaterManager {
         }
 
         // Build real SillyTavern-compatible chat / chatMetadata / chatCompletionSettings / variables
-        // context so SPreset scripts (e.g. Meowssiah CatGod Oracle) see live conversation history,
-        // the pending current user turn, persisted per-message `extra`, KV-cache ledgers, prompt
-        // switches, and MVU variables instead of empty stubs.
+        // context for `prepare_turn` consumers. When the active preset has no request-side SPreset
+        // hooks enabled, skip cloning backend-only `extra.catgod_oracle` blobs (up to ~8.5 MiB on
+        // long sessions) and `st_lorebook_entries` while keeping lightweight `st_chat` turns,
+        // non-oracle `extra`, and `__pending_user__` intact for contract callers.
         let active_stat_data =
             resolve_branch_stat_data_with_macros(&context_turns, &card, &persona.name);
+        let spreset_request_active = preset.spreset_enabled
+            && preset.spreset.as_ref().is_some_and(|sp| {
+                (sp.final_request_processing.enabled
+                    && !sp.final_request_processing.script.trim().is_empty())
+                    || sp.chat_squash.enabled
+                    || sp.forced_post_processing.enabled
+                    || sp.tool_bindings.values().any(|t| t.enabled)
+            });
+        let build_st_chat_extra = |extra: &serde_json::Map<String, Value>| -> Value {
+            if extra.is_empty() {
+                return Value::Object(serde_json::Map::new());
+            }
+            if spreset_request_active || !extra.contains_key("catgod_oracle") {
+                return Value::Object(extra.clone());
+            }
+            let mut filtered = serde_json::Map::with_capacity(extra.len().saturating_sub(1));
+            for (k, v) in extra {
+                if k != "catgod_oracle" {
+                    filtered.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Object(filtered)
+        };
         let mut st_chat: Vec<Value> = context_turns
             .iter()
             .enumerate()
@@ -807,8 +831,14 @@ impl TheaterManager {
                             .join("\n\n")
                     })
                 };
-                let mut turn_stat = t.stat_data.clone().unwrap_or_else(|| json!({}));
-                expand_stat_data_macros(&mut turn_stat, &card.name, &persona.name);
+                let turn_stat = match t.stat_data.as_ref() {
+                    Some(raw_stat) => {
+                        let mut expanded = raw_stat.clone();
+                        expand_stat_data_macros(&mut expanded, &card.name, &persona.name);
+                        expanded
+                    }
+                    None => json!({}),
+                };
                 json!({
                     "message_id": floor_idx,
                     "turn_id": t.id,
@@ -821,7 +851,7 @@ impl TheaterManager {
                     "variables": [
                         { "stat_data": turn_stat }
                     ],
-                    "extra": Value::Object(t.extra.clone()),
+                    "extra": build_st_chat_extra(&t.extra),
                 })
             })
             .collect();
@@ -841,7 +871,7 @@ impl TheaterManager {
                         "variables": [
                             { "stat_data": active_stat_data.clone().unwrap_or_else(|| json!({})) }
                         ],
-                        "extra": Value::Object(target_node.extra.clone()),
+                        "extra": build_st_chat_extra(&target_node.extra),
                     }));
                 }
                 let stage_mes = target_node
@@ -854,9 +884,9 @@ impl TheaterManager {
                     && target_node.user_input.is_none()
                     && !target_node.extra.is_empty()
                 {
-                    target_node.extra.clone()
+                    build_st_chat_extra(&target_node.extra)
                 } else {
-                    target_node.stage_turn.extra.clone()
+                    build_st_chat_extra(&target_node.stage_turn.extra)
                 };
                 st_chat.push(json!({
                     "message_id": floor_idx,
@@ -870,7 +900,7 @@ impl TheaterManager {
                     "variables": [
                         { "stat_data": target_node.stage_turn.stat_data.clone().unwrap_or_else(|| json!({})) }
                     ],
-                    "extra": Value::Object(stage_extra),
+                    "extra": stage_extra,
                 }));
             }
         } else if !effective_user_text.is_empty() || !current_attachment_data_urls.is_empty() {
@@ -923,24 +953,28 @@ impl TheaterManager {
                 })
             })
             .collect();
-
-        let mut st_lorebook_entries: Vec<Value> = Vec::new();
-        for entry in &card.lorebook {
-            st_lorebook_entries.push(json!({
-                "book": card.name,
-                "name": entry.name,
-                "content": entry.content,
-            }));
-        }
-        for wb in &worldbooks {
-            for entry in &wb.entries {
-                st_lorebook_entries.push(json!({
-                    "book": wb.name,
+        let st_lorebook_entries: Vec<Value> = if spreset_request_active {
+            let mut lorebook_entries: Vec<Value> = Vec::new();
+            for entry in &card.lorebook {
+                lorebook_entries.push(json!({
+                    "book": card.name,
                     "name": entry.name,
                     "content": entry.content,
                 }));
             }
-        }
+            for wb in &worldbooks {
+                for entry in &wb.entries {
+                    lorebook_entries.push(json!({
+                        "book": wb.name,
+                        "name": entry.name,
+                        "content": entry.content,
+                    }));
+                }
+            }
+            lorebook_entries
+        } else {
+            Vec::new()
+        };
 
         let mut effective_chat_metadata = session.resolve_branch_chat_metadata(state_seed_node_id);
         let stale_catgod_d0_ledger = if has_stale_empty_d0_catgod_ledger(&effective_chat_metadata) {
@@ -3299,10 +3333,6 @@ impl TheaterManager {
             }
             story_node.variables = Some(merged_local_vars.clone());
             target.variables = merged_local_vars;
-            let has_ancestor_chat_meta = target
-                .path_node_refs(story_node_parent_id.as_deref())
-                .iter()
-                .any(|n| n.chat_metadata.is_some());
             target.chat_metadata = match state.chat_metadata_update {
                 Some(meta_patch) => meta_patch,
                 None => target.resolve_branch_chat_metadata(story_node_parent_id.as_deref()),
@@ -3324,11 +3354,16 @@ impl TheaterManager {
                     invalidate_session_catgod_oracle_ledger(target);
                 }
             }
-            story_node.chat_metadata = if !target.chat_metadata.is_empty() || has_ancestor_chat_meta
-            {
-                Some(target.chat_metadata.clone())
-            } else {
-                None
+            let effective_ancestor_chat_meta = target
+                .path_node_refs(story_node_parent_id.as_deref())
+                .into_iter()
+                .rev()
+                .find_map(|n| n.chat_metadata.as_ref());
+            story_node.chat_metadata = match effective_ancestor_chat_meta {
+                Some(anc_meta) if *anc_meta == target.chat_metadata => None,
+                Some(_) => Some(target.chat_metadata.clone()),
+                None if !target.chat_metadata.is_empty() => Some(target.chat_metadata.clone()),
+                None => None,
             };
             if let Some(updated_tables) = next_memory_tables {
                 target.memory_tables = updated_tables;
@@ -3383,6 +3418,7 @@ impl TheaterManager {
                     &state.turn_id,
                 );
             }
+            target.compact_redundant_node_chat_metadata();
             target.rebuild_active_turns();
             if target.current_background_path.is_none() {
                 target.current_background_path = state.next_bg_path;
@@ -4703,10 +4739,11 @@ impl TheaterManager {
                     merged_local_vars.remove(k);
                 }
             }
-            let has_branch_chat_meta = target
-                .path_node_refs(Some(state.turn_id.as_str()))
+            let continue_parent_id = target
+                .story_nodes
                 .iter()
-                .any(|n| n.chat_metadata.is_some());
+                .find(|n| n.id == state.turn_id)
+                .and_then(|n| n.parent_id.clone());
             target.chat_metadata = match state.chat_metadata_update {
                 Some(meta_patch) => meta_patch,
                 None => target.resolve_branch_chat_metadata(Some(state.turn_id.as_str())),
@@ -4733,12 +4770,17 @@ impl TheaterManager {
                     invalidate_session_catgod_oracle_ledger(target);
                 }
             }
-            let next_node_chat_meta =
-                if !target.chat_metadata.is_empty() || has_branch_chat_meta {
-                    Some(target.chat_metadata.clone())
-                } else {
-                    None
-                };
+            let effective_parent_chat_meta = target
+                .path_node_refs(continue_parent_id.as_deref())
+                .into_iter()
+                .rev()
+                .find_map(|n| n.chat_metadata.as_ref());
+            let next_node_chat_meta = match effective_parent_chat_meta {
+                Some(anc_meta) if *anc_meta == target.chat_metadata => None,
+                Some(_) => Some(target.chat_metadata.clone()),
+                None if !target.chat_metadata.is_empty() => Some(target.chat_metadata.clone()),
+                None => None,
+            };
             let mut prev_node_stat_data: Option<Value> = None;
             if let Some(node) = target.story_nodes.iter_mut().find(|n| n.id == state.turn_id) {
                 prev_node_stat_data = node
@@ -4781,6 +4823,7 @@ impl TheaterManager {
                     prev_node_stat_data.as_ref(),
                 );
             }
+            target.compact_redundant_node_chat_metadata();
             target.rebuild_active_turns();
             target.updated_at = now;
             let cloned = target.clone();
@@ -5087,6 +5130,23 @@ fn invalidate_chat_metadata_catgod_oracle(chat_metadata: &mut serde_json::Map<St
 /// Strip `catgod_oracle` / `activeD0Chunks` snapshots from `root_node_id` and all of its
 /// descendant nodes in `session.story_nodes`.
 fn strip_catgod_oracle_from_subtree(session: &mut TheaterSession, root_node_id: &str) {
+    // If `root_node_id` has an elided (`None`) `chat_metadata` that inherits `catgod_oracle`
+    // from an unedited strict ancestor, materialize a stripped copy onto `root_node_id` so
+    // this edited subtree cannot inherit stale oracle state while unedited sibling branches
+    // preserve their valid ancestor oracle state.
+    let inherited_root_meta_needing_override: Option<serde_json::Map<String, Value>> = {
+        let root_node = session.story_nodes.iter().find(|n| n.id == root_node_id);
+        match root_node {
+            Some(node) if node.chat_metadata.is_none() => session
+                .path_node_refs(node.parent_id.as_deref())
+                .into_iter()
+                .rev()
+                .find_map(|anc| anc.chat_metadata.as_ref())
+                .filter(|anc_meta| anc_meta.contains_key("catgod_oracle"))
+                .cloned(),
+            _ => None,
+        }
+    };
     let mut affected = std::collections::HashSet::new();
     affected.insert(root_node_id.to_string());
     loop {
@@ -5109,6 +5169,12 @@ fn strip_catgod_oracle_from_subtree(session: &mut TheaterSession, root_node_id: 
         if affected.contains(&n.id) {
             strip_catgod_oracle_extra_from_map(&mut n.extra);
             strip_catgod_oracle_extra_from_map(&mut n.stage_turn.extra);
+            if n.id == root_node_id {
+                if let Some(mut stripped) = inherited_root_meta_needing_override.clone() {
+                    invalidate_chat_metadata_catgod_oracle(&mut stripped);
+                    n.chat_metadata = Some(stripped);
+                }
+            }
             if let Some(ref mut meta) = n.chat_metadata {
                 invalidate_chat_metadata_catgod_oracle(meta);
             }
@@ -6230,6 +6296,23 @@ mod turn_engine_wave_tests {
                 .all(|p| p["injection_position"] == json!(0) || p["injection_position"] == json!(1)),
             "all st_prompts must use numeric 0/1 injection_position"
         );
+        // 4. Non-SPreset `prepare_turn` skips cloning `lorebookEntries` and omits `catgod_oracle`
+        //    from `st_chat[*].extra` while preserving `st_chat` turns.
+        assert!(
+            prepared["context"]["lorebookEntries"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "non-SPreset prepare_turn must skip cloning st_lorebook_entries"
+        );
+        assert!(
+            prepared["context"]["chat"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["extra"].get("catgod_oracle").is_none()),
+            "non-SPreset prepare_turn must omit backend-only catgod_oracle from st_chat extra"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -6354,6 +6437,87 @@ mod turn_engine_wave_tests {
         }
         let after_rewind_0 = mgr.rewind_to_turn(&sess.id, 0).unwrap();
         assert!(after_rewind_0.chat_metadata.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edit_compacted_descendant_strips_inherited_catgod_oracle_without_affecting_sibling() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_catgod_compacted_edit_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        let root_node_id = sess.active_leaf_id.clone().unwrap();
+        let now = Utc::now().to_rfc3339();
+        let mut shared_meta = serde_json::Map::new();
+        shared_meta.insert("catgod_oracle".into(), json!({ "ledger": { "schema": 4 } }));
+        shared_meta.insert("custom_flag".into(), json!("keep"));
+
+        let mk_node = |id: &str, parent_id: &str, meta: Option<serde_json::Map<String, Value>>| {
+            TheaterStoryNode {
+                id: id.into(),
+                parent_id: Some(parent_id.into()),
+                user_input: Some(format!("input {id}")),
+                user_attachments: Vec::new(),
+                stage_turn: TheaterTurn {
+                    id: id.into(),
+                    role: "stage".into(),
+                    user_input: None,
+                    user_attachments: Vec::new(),
+                    beats: Vec::new(),
+                    suggested_actions: Vec::new(),
+                    background_path: None,
+                    cg_path: None,
+                    cg_prompt: None,
+                    inline_illustrations: Vec::new(),
+                    thinking_text: None,
+                    metrics: None,
+                    stat_data: None,
+                    raw_output: Some(format!("reply {id}")),
+                    extra: serde_json::Map::new(),
+                    created_at: now.clone(),
+                },
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: meta,
+                extra: serde_json::Map::new(),
+                content_revision: 0,
+                created_at: now.clone(),
+            }
+        };
+
+        {
+            let mut cat = mgr.lock_catalog();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
+            s.story_nodes
+                .push(mk_node("n_base", &root_node_id, Some(shared_meta.clone())));
+            s.story_nodes
+                .push(mk_node("n_a1", "n_base", Some(shared_meta.clone())));
+            s.story_nodes
+                .push(mk_node("n_b1", "n_base", Some(shared_meta.clone())));
+            s.active_leaf_id = Some("n_a1".into());
+            let cleared = s.compact_redundant_node_chat_metadata();
+            assert_eq!(cleared, 2, "n_a1 and n_b1 should be compacted to None");
+            s.rebuild_active_turns();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
+        }
+
+        // Editing compacted child n_a1 must materialize a catgod-stripped override on n_a1
+        // while keeping `custom_flag` and keeping sibling `n_b1` untouched.
+        let after_edit = mgr
+            .edit_node(&sess.id, "n_a1", None, Some("Edited A1".into()), None)
+            .unwrap();
+        let resolved_a1 = after_edit.resolve_branch_chat_metadata(Some("n_a1"));
+        assert!(resolved_a1.get("catgod_oracle").is_none());
+        assert_eq!(resolved_a1.get("custom_flag"), Some(&json!("keep")));
+
+        let resolved_b1 = after_edit.resolve_branch_chat_metadata(Some("n_b1"));
+        assert!(resolved_b1.get("catgod_oracle").is_some());
+        assert_eq!(resolved_b1.get("custom_flag"), Some(&json!("keep")));
 
         let _ = std::fs::remove_dir_all(&root);
     }

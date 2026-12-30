@@ -720,6 +720,35 @@ struct GroundingCandidate {
     bucket: LoreSectionBucket,
 }
 
+fn cached_lore_key_regex(pattern: &str, case_insensitive: bool) -> Option<regex::Regex> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    const MAX_CACHED_LORE_REGEXES: usize = 256;
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool), Option<regex::Regex>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (pattern.to_string(), case_insensitive);
+
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+
+    let compiled = regex::RegexBuilder::new(pattern)
+        .case_insensitive(case_insensitive)
+        .build()
+        .ok();
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_LORE_REGEXES {
+            guard.clear();
+        }
+        guard.insert(key, compiled.clone());
+    }
+    compiled
+}
+
 fn lore_key_matches_text(key: &str, text_lc: &str, use_regex: bool) -> bool {
     let k = key.trim();
     if k.is_empty() || text_lc.is_empty() {
@@ -731,10 +760,7 @@ fn lore_key_matches_text(key: &str, text_lc: &str, use_regex: bool) -> bool {
         } else {
             k
         };
-        if let Ok(re) = regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-        {
+        if let Some(re) = cached_lore_key_regex(pattern, true) {
             return re.is_match(text_lc);
         }
     }

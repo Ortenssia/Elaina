@@ -67,7 +67,10 @@ import {
   type TheaterStatusExtractMode,
   type TheaterWorldbookGlossTerm,
 } from "./theaterRichText";
-import { buildWidgetSeedContext } from "./TheaterHtmlWidget";
+import {
+  buildWidgetSeedChatMessages,
+  buildWidgetSeedContext,
+} from "./TheaterHtmlWidget";
 import {
   buildHostMountSlotWidgetHtml,
   findMatchingInteractiveMountScripts,
@@ -97,7 +100,6 @@ import { buildTheaterResumeSnapshot } from "./theaterResumeSnapshot";
 import { TheaterQuillComposer } from "./TheaterQuillComposer";
 import { TheaterBookmarkRail } from "./TheaterBookmarkRail";
 import { TheaterTopBar } from "./TheaterTopBar";
-import { TheaterLeftFolio } from "./TheaterLeftFolio";
 import { TheaterChapterBar } from "./TheaterChapterBar";
 import { worldbookMatchesCardLinks } from "./theaterAssetBadges";
 import { TheaterComposerToolbar } from "./TheaterComposerToolbar";
@@ -107,7 +109,6 @@ import {
   TheaterQuickReplyBar,
   type QuickReplyEntry,
 } from "./TheaterQuickReplyBar";
-import { TheaterStatusDockWing } from "./TheaterStatusDockWing";
 import { TheaterManuscriptStage } from "./TheaterManuscriptStage";
 import {
   buildHostOpeningScriptWidgetHtml,
@@ -115,9 +116,25 @@ import {
   type TheaterFragmentHydrator,
   type TheaterScriptShortcutItem,
 } from "./TheaterSessionScriptHost";
-import { TheaterReaderBar } from "./TheaterReaderBar";
+import type { TheaterReaderBarProps } from "./TheaterReaderBar";
 import { TheaterStageOverlays } from "./TheaterStageOverlays";
-import { TheaterSharedStylesContext } from "./overlays/TheaterWideStatusModal";
+import { TheaterSharedStylesContext } from "./TheaterSharedStylesContext";
+
+const TheaterLeftFolio = React.lazy(() =>
+  import("./TheaterLeftFolio").then((m) => ({ default: m.TheaterLeftFolio })),
+);
+const TheaterStatusDockWing = React.lazy(() =>
+  import("./TheaterStatusDockWing").then((m) => ({ default: m.TheaterStatusDockWing })),
+);
+const TheaterReaderBarLazy = React.lazy(() =>
+  import("./TheaterReaderBar").then((m) => ({ default: m.TheaterReaderBar })),
+);
+const TheaterReaderBar: React.FC<TheaterReaderBarProps> = (props) =>
+  props.reader.status === "idle" ? null : (
+    <React.Suspense fallback={null}>
+      <TheaterReaderBarLazy {...props} />
+    </React.Suspense>
+  );
 import { useTheaterEventStream } from "./hooks/useTheaterEventStream";
 import { theaterStreamStore } from "./hooks/theaterStreamStore";
 import { useTheaterGalleryCache } from "./hooks/useTheaterGalleryCache";
@@ -2071,6 +2088,29 @@ export default function TheaterWindow() {
     };
   }, [activeCard?.id, theaterSnapshot?.cardVars, charVarsOverridesByCardId]);
 
+  const latestBranchStatData = useMemo(
+    () => stagePages[stagePages.length - 1]?.stageTurn.statData ?? activeNodeStatData,
+    [stagePages, activeNodeStatData],
+  );
+
+  const widgetSeedChatMessages = useMemo(
+    () =>
+      buildWidgetSeedChatMessages({
+        turns: activeSession?.turns ?? [],
+        storyNodes: activeSession?.storyNodes,
+        personaName: activePersonaName,
+        card: activeCard,
+        fallbackStatData: latestBranchStatData,
+      }),
+    [
+      activeSession?.turns,
+      activeSession?.storyNodes,
+      activePersonaName,
+      activeCard,
+      latestBranchStatData,
+    ],
+  );
+
   const widgetSeedContext = useMemo(
     () =>
       buildWidgetSeedContext({
@@ -2081,6 +2121,7 @@ export default function TheaterWindow() {
         charVars: activeCardCharVars,
         turns: activeSession?.turns ?? [],
         storyNodes: activeSession?.storyNodes,
+        precomputedChatMessages: widgetSeedChatMessages,
         currentPageIndex: activePageIndex,
         personaName: activePersonaName,
         stageTheme: activeStageTheme,
@@ -2102,6 +2143,7 @@ export default function TheaterWindow() {
       activeCardCharVars,
       activeSession?.turns,
       activeSession?.storyNodes,
+      widgetSeedChatMessages,
       activePageIndex,
       activePersonaName,
       activeStageTheme,
@@ -3600,6 +3642,20 @@ export default function TheaterWindow() {
     [mergedDisplayRegexScripts],
   );
 
+  const chapterIndexMaxRegexDepth = useMemo(() => {
+    let maxDepth: number | null = null;
+    for (const s of mergedDisplayRegexScripts) {
+      if (!s || s.enabled === false) continue;
+      if (typeof s.minDepth === "number" && Number.isFinite(s.minDepth) && s.minDepth >= 0) {
+        maxDepth = maxDepth === null ? s.minDepth : Math.max(maxDepth, s.minDepth);
+      }
+      if (typeof s.maxDepth === "number" && Number.isFinite(s.maxDepth) && s.maxDepth >= 0) {
+        maxDepth = maxDepth === null ? s.maxDepth : Math.max(maxDepth, s.maxDepth);
+      }
+    }
+    return maxDepth;
+  }, [mergedDisplayRegexScripts]);
+
   const buildChapterIndexEntry = useMemo(() => {
     const byParent = new Map<string, TheaterStoryNode[]>();
     const nodeById = new Map<string, TheaterStoryNode>();
@@ -3622,8 +3678,12 @@ export default function TheaterWindow() {
         page.stageTurn.beats.length === 1 && page.stageTurn.rawOutput?.trim()
           ? page.stageTurn.rawOutput
           : (firstBeat?.displayText ?? "");
-      const floorDepth = Math.max(0, stagePages.length - 1 - idx);
-      const cacheKey = `${nodeId}|${sourceText.length}|${sourceText.slice(0, 24)}|${chapterIndexRegexSig}|${activePersonaName}|${activeCard?.name ?? ""}|${floorDepth}`;
+      const rawFloorDepth = Math.max(0, stagePages.length - 1 - idx);
+      const effectiveFloorDepth =
+        chapterIndexMaxRegexDepth === null
+          ? 0
+          : Math.min(rawFloorDepth, chapterIndexMaxRegexDepth + 1);
+      const cacheKey = `${nodeId}|${sourceText.length}|${sourceText.slice(0, 24)}|${chapterIndexRegexSig}|${activePersonaName}|${activeCard?.name ?? ""}|${effectiveFloorDepth}`;
       let preview = cache.get(cacheKey);
       if (preview === undefined) {
         preview =
@@ -3633,7 +3693,7 @@ export default function TheaterWindow() {
             false,
             mergedDisplayRegexScripts,
             macroNames,
-            { floorDepth },
+            { floorDepth: effectiveFloorDepth },
           )
             .prose.replace(/@@ELAINA_(?:HTML|FOLD|BANNER)_BLOCK_\d+@@/g, " ")
             .replace(/\s+/g, " ")
@@ -3658,6 +3718,7 @@ export default function TheaterWindow() {
   }, [
     storyNodes,
     stagePages.length,
+    chapterIndexMaxRegexDepth,
     chapterIndexRegexSig,
     mergedDisplayRegexScripts,
     activePersonaName,
@@ -6460,7 +6521,8 @@ export default function TheaterWindow() {
       >
         {/* LEFT FOLIO PAGE: Shown in Grimoire mode (collapsible) and optionally in Tavern Compat via View menu */}
         {showLeftFolio && (
-          <TheaterLeftFolio
+          <React.Suspense fallback={null}>
+            <TheaterLeftFolio
             activeCard={activeCard}
             activeSession={activeSession}
             theaterSnapshot={theaterSnapshot}
@@ -6527,6 +6589,7 @@ export default function TheaterWindow() {
               }
             }}
           />
+          </React.Suspense>
         )}
 
         {/* RIGHT FOLIO PAGE: Expanded Reading Surface + Compact Single-Line Rubric + End-of-Page Choices */}
@@ -6935,7 +6998,8 @@ export default function TheaterWindow() {
 
         {/* Layer 3: Right Dockable World Ledger / Card HUD / Status Wing */}
         {effectiveStatusDockOpen && (
-          <TheaterStatusDockWing
+          <React.Suspense fallback={null}>
+            <TheaterStatusDockWing
             activeSession={activeSession}
             displayedStageTurn={displayedStageTurn}
             resolvedDockTab={resolvedDockTab}
@@ -6976,6 +7040,7 @@ export default function TheaterWindow() {
             onGlobalVarsUpdated={handleWidgetGlobalVarsUpdatedStable}
             onTriggerContinue={handleWidgetTriggerContinueStable}
           />
+          </React.Suspense>
         )}
       </div>
         );

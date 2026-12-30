@@ -18,10 +18,11 @@ import {
   TheaterReaderParagraphShell,
   type TheaterEmptyOpeningGuardConfig,
 } from "./theaterTurnBlocks";
-import {
-  TheaterUniversalStatusBar,
-  type TheaterUniversalStatusBarHostProps,
-} from "./TheaterUniversalStatusBar";
+import type { TheaterUniversalStatusBarHostProps } from "./TheaterUniversalStatusBar";
+
+const TheaterUniversalStatusBar = React.lazy(() =>
+  import("./TheaterUniversalStatusBar").then((m) => ({ default: m.TheaterUniversalStatusBar })),
+);
 import type {
   ExtractedTheaterContent,
   TheaterPresetMetaNote,
@@ -547,12 +548,14 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
 
       {/* Universal Fallback Status Bar directly below prose */}
       {!isLiveStreamingTurn && showUniversalStatusBar && universalStatusBar && (
-        <TheaterUniversalStatusBar
-          {...universalStatusBar}
-          isDarkSurface={isNocturneDark}
-          isModernSurface={false}
-          className="mt-3 mb-2"
-        />
+        <React.Suspense fallback={null}>
+          <TheaterUniversalStatusBar
+            {...universalStatusBar}
+            isDarkSurface={isNocturneDark}
+            isModernSurface={false}
+            className="mt-3 mb-2"
+          />
+        </React.Suspense>
       )}
     </>
   );

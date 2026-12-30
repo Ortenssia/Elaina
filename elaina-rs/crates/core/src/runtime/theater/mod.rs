@@ -833,14 +833,21 @@ impl TheaterManager {
                     .get(&session_id)
                     .map(|(f, _)| f.clone())
                     .unwrap_or_else(|| safe_entity_filename(&session_id));
-                write_atomic_compact_json(&sessions_dir.join(&file_name), &disk_view)?;
+                let (written_h, disk_sha256) = Self::write_atomic_compact_json_with_hashes(
+                    &sessions_dir.join(&file_name),
+                    &disk_view,
+                )?;
                 tracker
                     .session_files
-                    .insert(session_id.clone(), (file_name.clone(), h));
+                    .insert(session_id.clone(), (file_name.clone(), written_h));
                 let card_hint = catalog.cards.get_hot(&card_id).cloned();
-                catalog
-                    .sessions
-                    .mark_persisted(&session_id, file_name.clone(), card_hint.as_ref(), None);
+                catalog.sessions.mark_persisted(
+                    &session_id,
+                    file_name.clone(),
+                    card_hint.as_ref(),
+                    None,
+                    Some(disk_sha256),
+                );
                 if let Some(summary) = catalog.sessions.summary(&session_id).cloned() {
                     index_batch
                         .session_upserts
@@ -848,9 +855,18 @@ impl TheaterManager {
                 }
             } else if let Some((file_name, _)) = tracker.session_files.get(&session_id).cloned() {
                 let card_hint = catalog.cards.get_hot(&card_id).cloned();
-                catalog
+                let existing_sha = catalog
                     .sessions
-                    .mark_persisted(&session_id, file_name, card_hint.as_ref(), None);
+                    .summary(&session_id)
+                    .map(|s| s.disk_sha256.clone())
+                    .filter(|s| !s.is_empty());
+                catalog.sessions.mark_persisted(
+                    &session_id,
+                    file_name,
+                    card_hint.as_ref(),
+                    None,
+                    existing_sha,
+                );
             }
         }
 
@@ -968,7 +984,7 @@ impl TheaterManager {
                         .unwrap_or_else(|| safe_entity_filename(session_id));
                     let disk_view = TheaterSessionDiskRef::from_session(session);
                     let card_id = session.card_id.clone();
-                    let h = write_atomic_compact_json_hashed(
+                    let (h, disk_sha256) = Self::write_atomic_compact_json_with_hashes(
                         &sessions_dir.join(&file_name),
                         &disk_view,
                     )?;
@@ -981,6 +997,7 @@ impl TheaterManager {
                         file_name.clone(),
                         card_hint.as_ref(),
                         None,
+                        Some(disk_sha256),
                     );
                     if let Some(summary) = catalog.sessions.summary(session_id).cloned() {
                         index_batch
@@ -1037,18 +1054,96 @@ impl TheaterManager {
         Ok(())
     }
 
+    /// Serialize `value` to compact JSON bytes once, compute both FNV-1a (`u64`) and
+    /// SHA-256 hex digests in a single pass over those bytes, and persist atomically.
+    fn write_atomic_compact_json_with_hashes<T: Serialize>(
+        path: &Path,
+        value: &T,
+    ) -> Result<(u64, String)> {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::AtomicU64;
+
+        static HASHED_ATOMIC_NONCE: AtomicU64 = AtomicU64::new(1);
+
+        let bytes = serde_json::to_vec(value)?;
+        let fnv = fnv1a_bytes(&bytes);
+        let sha_hex = {
+            let digest = Sha256::digest(&bytes);
+            let mut out = String::with_capacity(64);
+            for b in digest {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "{b:02x}");
+            }
+            out
+        };
+
+        let pid = std::process::id();
+        let nonce = HASHED_ATOMIC_NONCE.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_name = path
+            .file_name()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| std::ffi::OsString::from("data.json"));
+        tmp_name.push(format!(".{pid}.h{nonce}.tmp"));
+        let tmp = path.with_file_name(tmp_name);
+
+        let write_res: std::io::Result<()> = (|| {
+            let mut file = std::fs::File::create(&tmp)?;
+            std::io::Write::write_all(&mut file, &bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+
+        const RENAME_BACKOFF_MS: [u64; 5] = [15, 20, 30, 40, 50];
+        let mut last_err = None;
+        for (attempt, delay_ms) in std::iter::once(0u64)
+            .chain(RENAME_BACKOFF_MS.iter().copied())
+            .enumerate()
+        {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok((fnv, sha_hex)),
+                Err(err) => {
+                    #[cfg(windows)]
+                    let retryable = matches!(err.raw_os_error(), Some(5 | 32));
+                    #[cfg(not(windows))]
+                    let retryable = false;
+                    if attempt < RENAME_BACKOFF_MS.len() && retryable {
+                        last_err = Some(err);
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        Err(last_err
+            .unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::Other, "atomic rename failed")
+            })
+            .into())
+    }
+
     fn write_dirty_snapshot(
         theater_dir: &Path,
         mut snapshot: DirtyCatalogSnapshot,
         tracker: &mut SplitStorageTracker,
-    ) -> Result<FlushedEntityVersions> {
+    ) -> Result<(FlushedEntityVersions, std::collections::HashMap<String, String>)> {
         let mut flushed = FlushedEntityVersions {
             cards: Vec::new(),
             sessions: Vec::new(),
         };
+        let mut session_shas: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         if let Some(ref mut full_catalog) = snapshot.full_catalog {
             Self::write_catalog_split_full(theater_dir, full_catalog, tracker)?;
-            return Ok(flushed);
+            return Ok((flushed, session_shas));
         }
 
         let mut index_batch = IndexBatchUpdate::new();
@@ -1082,23 +1177,25 @@ impl TheaterManager {
             let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
             std::fs::create_dir_all(&sessions_dir)?;
             for (session_id, session_opt) in snapshot.sessions {
-                if let Some((session, dirty_gen, summary)) = session_opt {
+                if let Some((session, dirty_gen, mut summary)) = session_opt {
                     let file_name = tracker
                         .session_files
                         .get(&session_id)
                         .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| safe_entity_filename(&session_id));
                     let disk_view = TheaterSessionDiskRef::from_session(&session);
-                    let h = write_atomic_compact_json_hashed(
+                    let (h, disk_sha256) = Self::write_atomic_compact_json_with_hashes(
                         &sessions_dir.join(&file_name),
                         &disk_view,
                     )?;
+                    summary.disk_sha256 = disk_sha256.clone();
                     tracker
                         .session_files
                         .insert(session_id.clone(), (file_name.clone(), h));
                     index_batch
                         .session_upserts
                         .push((session_id.clone(), file_name.clone(), summary));
+                    session_shas.insert(session_id.clone(), disk_sha256);
                     flushed.sessions.push((session_id, file_name, dirty_gen));
                 } else if let Some((file_name, _)) = tracker.session_files.remove(&session_id) {
                     let _ = std::fs::remove_file(sessions_dir.join(file_name));
@@ -1135,7 +1232,7 @@ impl TheaterManager {
         }
 
         apply_index_batch(theater_dir, &index_batch);
-        Ok(flushed)
+        Ok((flushed, session_shas))
     }
 
     fn get_preset_storage_unlocked(&self, preset_id: &str) -> Result<BTreeMap<String, String>> {
@@ -1610,7 +1707,15 @@ impl TheaterManager {
                     let resolved_g =
                         infer_session_greeting_index(&e.value, card_hint).or(prev_g);
                     let preview = extract_session_opening_preview(&e.value);
-                    let summary = SessionSummary::from_session(&e.value, resolved_g, preview);
+                    // Defer SHA-256 computation to `write_dirty_snapshot` where the session is
+                    // serialized once on the blocking writer thread (avoids 27 MB serialize under lock).
+                    let summary = SessionSummary::from_session_with_sha256(
+                        &e.value,
+                        resolved_g,
+                        preview,
+                        e.value.turns.len(),
+                        Some(String::new()),
+                    );
                     Some((id.clone(), Some((e.value.clone(), e.dirty_gen, summary))))
                 } else if !guard.sessions.contains_id(id) {
                     Some((id.clone(), None))
@@ -1702,8 +1807,8 @@ impl TheaterManager {
                         let in_flight_clone = Arc::clone(&in_flight_dirty);
                         let dirty_clone = Arc::clone(&dirty);
                         let flushed_clone = Arc::clone(&flushed);
-                        let write_res =
-                            tokio::task::spawn_blocking(move || -> Result<Option<FlushedEntityVersions>> {
+                        let write_res = tokio::task::spawn_blocking(
+                            move || -> Result<Option<(FlushedEntityVersions, std::collections::HashMap<String, String>)>> {
                                 let mut guard =
                                     tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
                                 // Abort stale snapshot write if a newer synchronous save or mutation advanced dirty_version.
@@ -1712,7 +1817,7 @@ impl TheaterManager {
                                 {
                                     return Ok(None);
                                 }
-                                let flushed_vers =
+                                let flushed_pair =
                                     Self::write_dirty_snapshot(&dir_clone, snapshot, &mut guard)?;
                                 // Clear in_flight_dirty only after durable write succeeds under storage_tracker.
                                 in_flight_clone
@@ -1720,11 +1825,12 @@ impl TheaterManager {
                                     .unwrap_or_else(|p| p.into_inner())
                                     .clear();
                                 flushed_clone.store(latest, Ordering::SeqCst);
-                                Ok(Some(flushed_vers))
-                            })
-                            .await;
+                                Ok(Some(flushed_pair))
+                            },
+                        )
+                        .await;
                         match write_res {
-                            Ok(Ok(Some(flushed_vers))) => {
+                            Ok(Ok(Some((flushed_vers, mut flushed_session_shas)))) => {
                                 writes.fetch_add(1, Ordering::SeqCst);
                                 if !flushed_vers.cards.is_empty()
                                     || !flushed_vers.sessions.is_empty()
@@ -1740,11 +1846,13 @@ impl TheaterManager {
                                             .get_hot(&sid)
                                             .and_then(|s| cat_guard.cards.get_hot(&s.card_id))
                                             .cloned();
+                                        let precomputed_sha = flushed_session_shas.remove(&sid);
                                         cat_guard.sessions.mark_persisted(
                                             &sid,
                                             fname,
                                             card_hint.as_ref(),
                                             Some(gen),
+                                            precomputed_sha,
                                         );
                                     }
                                 }
@@ -2446,6 +2554,56 @@ impl TheaterManager {
             .map(|wb| serialize_worldbook_for_ipc(wb, slim))
             .collect();
 
+        let card_consciousness_prefs_val = if slim {
+            let mut m = serde_json::Map::new();
+            for (cid, pref) in &catalog.card_consciousness_prefs {
+                if active_card_id == Some(cid.as_str()) {
+                    m.insert(cid.clone(), json!(pref));
+                } else {
+                    m.insert(cid.clone(), json!({ "enabled": pref.enabled }));
+                }
+            }
+            Value::Object(m)
+        } else {
+            json!(&catalog.card_consciousness_prefs)
+        };
+
+        let card_universal_status_prefs_val = if slim {
+            let mut m = serde_json::Map::new();
+            if let Some(aid) = active_card_id {
+                if let Some(pref) = catalog.card_universal_status_prefs.get(aid) {
+                    m.insert(aid.to_string(), json!(pref));
+                }
+            }
+            Value::Object(m)
+        } else {
+            json!(&catalog.card_universal_status_prefs)
+        };
+
+        let card_world_inference_rules_val = if slim {
+            let mut m = serde_json::Map::new();
+            if let Some(aid) = active_card_id {
+                if let Some(rules) = catalog.card_world_inference_rules.get(aid) {
+                    m.insert(aid.to_string(), json!(rules));
+                }
+            }
+            Value::Object(m)
+        } else {
+            json!(&catalog.card_world_inference_rules)
+        };
+
+        let card_world_laws_val = if slim {
+            let mut m = serde_json::Map::new();
+            if let Some(aid) = active_card_id {
+                if let Some(laws) = catalog.card_world_laws.get(aid) {
+                    m.insert(aid.to_string(), json!(laws));
+                }
+            }
+            Value::Object(m)
+        } else {
+            json!(&catalog.card_world_laws)
+        };
+
         Ok(json!({
             "cards": cards,
             "sessions": sessions,
@@ -2461,10 +2619,10 @@ impl TheaterManager {
             "cardPresetPrefs": &catalog.card_preset_prefs,
             "cardPersonaPrefs": &catalog.card_persona_prefs,
             "cardRenderModePrefs": catalog.card_render_mode_prefs,
-            "cardConsciousnessPrefs": &catalog.card_consciousness_prefs,
-            "cardUniversalStatusPrefs": &catalog.card_universal_status_prefs,
-            "cardWorldInferenceRules": &catalog.card_world_inference_rules,
-            "cardWorldLaws": &catalog.card_world_laws,
+            "cardConsciousnessPrefs": card_consciousness_prefs_val,
+            "cardUniversalStatusPrefs": card_universal_status_prefs_val,
+            "cardWorldInferenceRules": card_world_inference_rules_val,
+            "cardWorldLaws": card_world_laws_val,
             "cardPlayModePrefs": &catalog.card_play_mode_prefs,
             "cardBudgetTierPrefs": &catalog.card_budget_tier_prefs,
             "injectTypographyGuide": catalog.inject_typography_guide,

@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { TheaterInlineIllustration } from "../../../Service/theaterApi";
 import { theaterFoley } from "../theaterFoley";
-import { ReaderWaveformIcon } from "../TheaterReaderBar";
+import { ReaderWaveformIcon } from "../TheaterIcons";
 import {
   sanitizePresetMetaLightHtml,
   type TheaterPresetMetaNote,

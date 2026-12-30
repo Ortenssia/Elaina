@@ -2322,13 +2322,17 @@ export function buildCanonicalTheaterTurn(
       ? Math.floor(input.floorDepth)
       : 0;
 
-  const effectiveStatData =
-    expandStatDataMacroStrings(input.statData, charName, userName) ?? input.statData;
+  // Skip deep MVU `statData` macro expansion & dossier conversion while streaming tokens at 30-60 FPS
+  // (status dossier bars are hidden during live streaming and recomputed once on turn completion).
+  const effectiveStatData = isStreaming
+    ? input.statData
+    : (expandStatDataMacroStrings(input.statData, charName, userName) ?? input.statData);
   const hasMvuStatData = Boolean(
-    effectiveStatData && Object.keys(effectiveStatData).length > 0,
+    !isStreaming && effectiveStatData && Object.keys(effectiveStatData).length > 0,
   );
   const mvuBlocks = hasMvuStatData ? convertStatDataToStatusBlocks(effectiveStatData) : [];
   const staleMvu =
+    !isStreaming &&
     (input.currentMessageId ?? 0) > 0 &&
     hasMvuStatData &&
     !/<UpdateVariable[\s\S]*?<\/UpdateVariable>/i.test(input.rawSource ?? "");

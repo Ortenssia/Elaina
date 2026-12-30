@@ -18,7 +18,7 @@ import type { TheaterTypographyConfig } from "./theaterTypography";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import { Select } from "../ui/select";
-import { SyncArrowsIcon } from "./overlays/TheaterSyncModal";
+import { SyncArrowsIcon } from "./TheaterIcons";
 import { TheaterPopoverSurface } from "./components/TheaterPopoverSurface";
 import type { TheaterPcPeerStatus } from "./stores";
 import {
