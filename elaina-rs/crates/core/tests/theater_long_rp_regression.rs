@@ -5542,3 +5542,697 @@ async fn consciousness_bc_t08_t10_guarded_single_call_ipc_bounds_and_disabled_pa
         "disabling consciousness MUST produce byte-identical prompt to baseline"
     );
 }
+
+#[tokio::test]
+async fn batch_ab_m03_m05_m12_prompt_assembly_preserves_legacy_claims_round_robin_negation_and_d1_invitation() {
+    use elaina_core::domain::stage::living_mind::{
+        project_living_mind_prompt_cues_with_budgets, TheaterIdeologyMotion, TheaterIdeologyPole,
+        TheaterIdeologyTension, TheaterMindActorRef, TheaterMindAxis, TheaterMindDelta,
+        TheaterMindDeltaOp, TheaterMindEvidenceRef, TheaterMindJournal, TheaterMindStabilityKind,
+        THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+    };
+    use elaina_core::domain::stage::{
+        living_mind_four_persona_analyzer_config, TheaterBudgetTier, UserPersona,
+    };
+
+    let ws = TempWorkspaceGuard::new("batch_ab_m03_m05_m12");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let persona = mgr
+        .save_persona(UserPersona {
+            id: "persona_shenzhou".into(),
+            name: "沈舟".into(),
+            description: "港口商行代表".into(),
+            avatar_path: None,
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .expect("save user persona");
+    mgr.set_default_persona(&persona.id)
+        .expect("set default user persona");
+
+    let card = mgr
+        .save_authored_card(
+            make_card(
+                "card_m03_m12",
+                "林晚",
+                "临港茶楼掌柜林晚与助手苏禾共同掌管商行往来账册。",
+                Vec::new(),
+            ),
+            None,
+        )
+        .expect("save card");
+
+    let mut sess = mgr
+        .create_session(&card.id, Some("Batch A+B M03 M05 M12".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+
+    let n1 = make_story_node(
+        "n1",
+        Some(&root_id),
+        Some("我们核对完第一批账单。"),
+        "林晚与苏禾在茶楼前厅核对港口契约。",
+        None,
+        "2026-01-01T00:01:00Z",
+    );
+    let n2 = make_story_node(
+        "n2",
+        Some("n1"),
+        Some("我拆开茶楼送来的请柬。"),
+        "茶盏轻碰，灯火微亮。\n<summary>林晚主动邀请沈舟今晚八点去二楼茶室详谈合作。</summary>",
+        None,
+        "2026-01-01T00:02:00Z",
+    );
+    let n3 = make_story_node(
+        "n3",
+        Some("n2"),
+        Some("我与苏禾一同来到二楼茶室门外赴约。"),
+        "门轴轻响。\n<summary>林晚推门迎上来，催促沈舟与苏禾快进二楼茶室入座。</summary>",
+        None,
+        "2026-01-01T00:03:00Z",
+    );
+    sess.story_nodes.extend([n1, n2, n3]);
+    sess.active_leaf_id = Some("n3".into());
+    sess.turns = sess.turns_for_node_path(Some("n3"));
+    sess.budget_tier = TheaterBudgetTier::Light;
+    sess.persona_analyzer_enabled = true;
+    sess.persona_analyzer_config = Some(living_mind_four_persona_analyzer_config());
+
+    // Build a journal with:
+    // - actor_lin ("林晚"): surviving legacy Field & Ontology claims (incl. negation/condition `除非`/`绝不`)
+    //   PLUS a single dynamic `eros` entry (M03: single `eros` MUST NOT drop surviving legacy claims!)
+    // - actor_su ("苏禾"): dynamic Ontology domain with negation/condition (`绝不`/`除非`) + extra clauses
+    //   to exercise multi-actor round-robin fairness & negation-safe whole-clause projection (M12).
+    let mut journal = TheaterMindJournal {
+        schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        revision: 2,
+        actors: vec![
+            TheaterMindActorRef {
+                actor_id: "actor_lin".into(),
+                canonical_name: "林晚".into(),
+                aliases: vec!["林掌柜".into()],
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+                ..Default::default()
+            },
+            TheaterMindActorRef {
+                actor_id: "actor_su".into(),
+                canonical_name: "苏禾".into(),
+                aliases: Vec::new(),
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+                ..Default::default()
+            },
+        ],
+        evidence: vec![
+            TheaterMindEvidenceRef {
+                id: "ev_card_bio".into(),
+                kind: "card".into(),
+                source_id: "card".into(),
+                node_id: None,
+                excerpt: "林晚与苏禾共同掌管茶楼账册。".into(),
+                ..Default::default()
+            },
+            TheaterMindEvidenceRef {
+                id: "ev_node_n2".into(),
+                kind: "scene".into(),
+                source_id: "n2".into(),
+                node_id: Some("n2".into()),
+                excerpt: "林晚邀请沈舟今晚八点去二楼茶室详谈合作。".into(),
+                ..Default::default()
+            },
+        ],
+        deltas: vec![
+            TheaterMindDelta {
+                id: "d_lin_mixed".into(),
+                actor_id: "actor_lin".into(),
+                node_id: "n2".into(),
+                base_revision: 0,
+                revision: 1,
+                origin: "analyzer".into(),
+                request_id: "req_m03_lin".into(),
+                source_fingerprint: None,
+                ops: vec![
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_lin_contract".into(),
+                        axis: TheaterMindAxis::Field,
+                        target_id: None,
+                        conditions: None,
+                        text: "绝不接受无凭证的口头许诺，除非对方亲自签字担保".into(),
+                        basis: "card".into(),
+                        evidence_ids: vec!["ev_card_bio".into()],
+                        stability: TheaterMindStabilityKind::IdentityBound,
+                        resistance_factors: Vec::new(),
+                    },
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_lin_ledger".into(),
+                        axis: TheaterMindAxis::Ontology,
+                        target_id: None,
+                        conditions: None,
+                        text: "把港口总账视为不可置换的立足根基".into(),
+                        basis: "card".into(),
+                        evidence_ids: vec!["ev_card_bio".into()],
+                        stability: TheaterMindStabilityKind::IdentityBound,
+                        resistance_factors: Vec::new(),
+                    },
+                    TheaterMindDeltaOp::UpdateErosAxis {
+                        tension: TheaterIdeologyTension {
+                            primary: TheaterIdeologyPole::Center,
+                            pulling: None,
+                            motion: TheaterIdeologyMotion::Anchored,
+                        },
+                        tension_patch: None,
+                        love_vs_lust_split: "只对特定一人破例并守住真心边界".into(),
+                        desire_vs_jouissance: String::new(),
+                        intimacy_taboo_and_trigger: String::new(),
+                        failing_premise: None,
+                        shift_summary: None,
+                        evidence_ids: vec!["ev_node_n2".into()],
+                    },
+                ],
+                created_at: 100,
+            },
+            TheaterMindDelta {
+                id: "d_su_onto".into(),
+                actor_id: "actor_su".into(),
+                node_id: "n2".into(),
+                base_revision: 0,
+                revision: 1,
+                origin: "analyzer".into(),
+                request_id: "req_m12_su".into(),
+                source_fingerprint: None,
+                ops: vec![
+                    TheaterMindDeltaOp::UpdateIdeologyDomain {
+                        axis: TheaterMindAxis::Ontology,
+                        tension: TheaterIdeologyTension {
+                            primary: TheaterIdeologyPole::Order,
+                            pulling: Some(TheaterIdeologyPole::Conflict),
+                            motion: TheaterIdeologyMotion::Oscillating,
+                        },
+                        tension_patch: None,
+                        foundation: "绝不背弃同盟底线，除非账房当众违约".into(),
+                        anchor_or_boundary: "手头账册核验与契约信誉".into(),
+                        fissure_or_tension: "对外部商行的试探保持高度戒备".into(),
+                        causal_loop: None,
+                        failing_premise: None,
+                        shift_summary: None,
+                        evidence_ids: vec!["ev_node_n2".into()],
+                    },
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_su_extra".into(),
+                        axis: TheaterMindAxis::Teleology,
+                        target_id: None,
+                        conditions: None,
+                        text: "绝不交出密库钥匙，除非掌柜亲笔盖印放行".into(),
+                        basis: "scene".into(),
+                        evidence_ids: vec!["ev_node_n2".into()],
+                        stability: TheaterMindStabilityKind::Habitual,
+                        resistance_factors: Vec::new(),
+                    },
+                ],
+                created_at: 101,
+            },
+        ],
+        ..Default::default()
+    };
+
+    // 1. Direct tight-budget projection check on the same journal: round-robin fairness +
+    //    never clipping `除非`/`绝不` mid-sentence under extreme budget pressure!
+    let path = vec![root_id.clone(), "n1".into(), "n2".into(), "n3".into()];
+    let tight_cues = project_living_mind_prompt_cues_with_budgets(
+        &journal,
+        &path,
+        false,
+        &[],
+        false,
+        240,
+        180,
+    );
+    assert_eq!(
+        tight_cues.len(),
+        2,
+        "tight budget round-robin projection must give BOTH visible actors a turn, got: {tight_cues:?}"
+    );
+    for (actor_name, cue) in &tight_cues {
+        if cue.contains("除非") {
+            assert!(
+                cue.contains("除非对方亲自签字担保")
+                    || cue.contains("除非账房当众违约")
+                    || cue.contains("除非掌柜亲笔盖印放行"),
+                "negation/condition clause for {actor_name} was clipped mid-sentence: {cue}"
+            );
+        }
+        assert!(
+            !cue.ends_with("除非…") && !cue.ends_with("绝不…"),
+            "cue for {actor_name} must never end with clipped negation/condition: {cue}"
+        );
+    }
+
+    // 2. Full end-to-end TheaterManager::preview_prompt check on the final assembled RP messages!
+    sess.mind_journal = Some(std::mem::take(&mut journal));
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+
+    let trace = mgr
+        .preview_prompt(&sid, "我迈步进入二楼茶室落座。", &config, local_e5, &repo)
+        .await
+        .expect("preview_prompt for M03/M05/M12");
+
+    let all_prompt = trace
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // M05 / Phase 5.2: @D1 invitation facts preserved intact alongside @D2 consciousness cues.
+    assert!(
+        trace
+            .messages
+            .iter()
+            .any(|m| m.source.contains("情节连续性锚点 (@D1)")
+                && m.content.contains("发起者：林晚")
+                && m.content.contains("二楼茶室")),
+        "assembled RP prompt must preserve @D1 invitation facts, messages={:?}",
+        trace
+            .messages
+            .iter()
+            .map(|m| &m.source)
+            .collect::<Vec<_>>()
+    );
+
+    // M03: actor_lin has both `eros` AND surviving legacy Field/Ontology commitments in final prompt.
+    assert!(
+        all_prompt.contains("只对特定一人破例并守住真心边界"),
+        "assembled RP prompt must include actor_lin Eros axis"
+    );
+    assert!(
+        all_prompt.contains("绝不接受无凭证的口头许诺，除非对方亲自签字担保"),
+        "M03: single Eros entry MUST NOT drop actor_lin's surviving legacy core commitment in assembled prompt"
+    );
+    assert!(
+        all_prompt.contains("把港口总账视为不可置换的立足根基"),
+        "M03: surviving legacy Ontology claim must remain visible in assembled prompt"
+    );
+
+    // M12: both visible actors (`林晚` and `苏禾`) receive @D2 cues and intact negation/condition clauses.
+    let mind_cue_hits: Vec<_> = trace
+        .lorebook_hits
+        .iter()
+        .filter(|h| h.entry_id.starts_with("__elaina_living_mind_cue_"))
+        .collect();
+    assert!(
+        mind_cue_hits.iter().any(|h| h.entry_name.contains("林晚"))
+            && mind_cue_hits.iter().any(|h| h.entry_name.contains("苏禾")),
+        "M12: both visible actors must receive round-robin @D2 representation, got hits={mind_cue_hits:?}"
+    );
+    assert!(
+        all_prompt.contains("绝不背弃同盟底线，除非账房当众违约"),
+        "M12: negation/condition clause for 苏禾 must remain unclipped in final RP prompt"
+    );
+}
+
+#[tokio::test]
+async fn batch_ab_m01_m02_m06_m11_analyzer_delta_and_reload_integrity() {
+    use elaina_core::domain::stage::living_mind::{
+        apply_director_review_action, replay_mind_journal_for_path, TheaterIdeologyMotion,
+        TheaterIdeologyPole, TheaterMindActorRef, TheaterMindEvidenceRef, TheaterMindJournal,
+        TheaterMindReviewAction, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+    };
+    use elaina_core::domain::stage::living_mind_four_persona_analyzer_config;
+
+    let ws = TempWorkspaceGuard::new("batch_ab_m01_m02_m06_m11");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let (bus, _rx) = EventBus::new(256);
+
+    // Script 1 (n1): Establish actor_lin's Ontology domain + causalLoop; non-intimate actor_zhou emits noOp.
+    let run1_json = json!({
+        "schemaVersion": 1,
+        "actors": [
+            {
+                "actorId": "actor_lin",
+                "baseRevision": 0,
+                "ops": [{
+                    "op": "updateIdeologyDomain",
+                    "axis": "ontology",
+                    "tension": { "primary": "center", "pulling": "conflict", "motion": "oscillating" },
+                    "foundation": "唯一契约不可置换",
+                    "anchorOrBoundary": "自尊与信誉支点",
+                    "fissureOrTension": "初次试探引发警觉",
+                    "causalLoop": "先稳住自身中心，再核对对方诚意",
+                    "evidenceIds": ["ev_node_n1"]
+                }]
+            },
+            {
+                "actorId": "actor_zhou",
+                "baseRevision": 0,
+                "ops": [{ "op": "noOp", "reason": "本幕老周仅按例端茶，无实质意识变化" }]
+            }
+        ]
+    })
+    .to_string();
+
+    // Script 2 (n2 — M01 + M11): Partial patch for actor_lin (rev 1 -> 3) omits foundation/anchor/primary/pulling,
+    // updates only fissureOrTension & motion; non-intimate actor_zhou (rev 2) emits `"ops": []`.
+    let run2_json = json!({
+        "schemaVersion": 1,
+        "actors": [
+            {
+                "actorId": "actor_lin",
+                "baseRevision": 1,
+                "ops": [{
+                    "op": "updateIdeologyDomain",
+                    "axis": "ontology",
+                    "tension": { "motion": "sliding" },
+                    "fissureOrTension": "雨夜失约让裂隙加深",
+                    "evidenceIds": ["ev_node_n2"]
+                }]
+            },
+            {
+                "actorId": "actor_zhou",
+                "baseRevision": 2,
+                "ops": []
+            }
+        ]
+    })
+    .to_string();
+
+    // Script 3 (n3 — M06): Ordinary analyzer attempts to flip primary -> void & overwrite foundation
+    // with no valid local delta -> MUST be rejected (even with up-to-date baseRevision 3)!
+    let run3_json = json!({
+        "schemaVersion": 1,
+        "actors": [
+            {
+                "actorId": "actor_lin",
+                "baseRevision": 3,
+                "ops": [{
+                    "op": "updateIdeologyDomain",
+                    "axis": "ontology",
+                    "tension": { "primary": "void" },
+                    "foundation": "试图强行推翻核心基底",
+                    "evidenceIds": ["ev_node_n3"]
+                }]
+            },
+            {
+                "actorId": "actor_zhou",
+                "baseRevision": 2,
+                "ops": []
+            }
+        ]
+    })
+    .to_string();
+
+    // Script 4 (n4 — M02): After director locks actor_lin's ontology domain (rev 3 -> 5), analyzer
+    // tries to overwrite causalLoop + fissureOrTension on locked domain -> MUST be rejected!
+    let run4_json = json!({
+        "schemaVersion": 1,
+        "actors": [
+            {
+                "actorId": "actor_lin",
+                "baseRevision": 5,
+                "ops": [{
+                    "op": "updateIdeologyDomain",
+                    "axis": "ontology",
+                    "fissureOrTension": "试图绕过锁改写裂隙",
+                    "causalLoop": "恶意覆写锁定的因果环",
+                    "evidenceIds": ["ev_node_n4"]
+                }]
+            }
+        ]
+    })
+    .to_string();
+
+    let server = LoopbackSseServer::start(vec![
+        vec![SseStep::Content(run1_json), SseStep::Done],
+        vec![SseStep::Content(run2_json), SseStep::Done],
+        vec![SseStep::Content(run3_json), SseStep::Done],
+        vec![SseStep::Content(run4_json), SseStep::Done],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let card = mgr
+        .save_authored_card(
+            make_card(
+                "card_m01_m02_m06_m11",
+                "林晚",
+                "林晚是临港茶楼掌柜，老周是茶楼老管家。",
+                Vec::new(),
+            ),
+            None,
+        )
+        .expect("save card");
+
+    let mut sess = mgr
+        .create_session(&card.id, Some("Batch A+B Delta Reload".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+    sess.story_nodes.push(make_story_node(
+        "n1",
+        Some(&root_id),
+        Some("我们坐下核对契约条款。"),
+        "林晚审视契约细节，老周在一旁端上清茶后安静退开。",
+        None,
+        "2026-01-01T00:01:00Z",
+    ));
+    sess.active_leaf_id = Some("n1".into());
+    sess.persona_analyzer_enabled = true;
+    let mut four_cfg = living_mind_four_persona_analyzer_config();
+    for t in &mut four_cfg.tasks {
+        t.manual_only = true;
+    }
+    sess.persona_analyzer_config = Some(four_cfg);
+    sess.mind_journal = Some(TheaterMindJournal {
+        schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        revision: 0,
+        actors: vec![
+            TheaterMindActorRef {
+                actor_id: "actor_lin".into(),
+                canonical_name: "林晚".into(),
+                aliases: Vec::new(),
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+                ..Default::default()
+            },
+            TheaterMindActorRef {
+                actor_id: "actor_zhou".into(),
+                canonical_name: "老周".into(),
+                aliases: Vec::new(),
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+                ..Default::default()
+            },
+        ],
+        evidence: vec![TheaterMindEvidenceRef {
+            id: "ev_card_bio".into(),
+            kind: "card".into(),
+            source_id: "card".into(),
+            node_id: None,
+            excerpt: "林晚是茶楼掌柜，老周是管家。".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+    disable_background_sidecars(&mgr, &sid);
+
+    // 1. Run 1 (n1): Establish baseline domain & noOp for non-intimate actor_zhou.
+    let res1 = mgr
+        .run_persona_analyzer(&sid, None, &config, &bus)
+        .await
+        .expect("run1 succeeds");
+    assert_eq!(server.captured().len(), 1, "run1 must issue strictly 1 LLM call");
+    assert_eq!(res1["ranCount"].as_u64(), Some(2));
+    assert_eq!(
+        res1["rejectedActors"].as_array().map(Vec::len),
+        Some(0),
+        "run1 must have zero rejected actors: {res1}"
+    );
+
+    // 2. Append n2 and run 2 (M01 partial patch + M11 empty ops).
+    {
+        let mut s = mgr.get_session(&sid).expect("load before n2");
+        s.story_nodes.push(make_story_node(
+            "n2",
+            Some("n1"),
+            Some("雨夜迟到半个时辰才赶到茶楼。"),
+            "林晚神色微沉，老周递来干帕后默默退回檐下。",
+            None,
+            "2026-01-01T00:02:00Z",
+        ));
+        s.active_leaf_id = Some("n2".into());
+        replace_seeded_session(&mgr, s);
+    }
+    let res2 = mgr
+        .run_persona_analyzer(&sid, None, &config, &bus)
+        .await
+        .expect("run2 partial patch succeeds");
+    assert_eq!(server.captured().len(), 2, "run2 must issue strictly 1 LLM call");
+    assert!(
+        res2["ranCount"].as_u64().is_some_and(|n| n >= 1),
+        "run2 must apply partial patch: {res2}"
+    );
+    assert_eq!(
+        res2["rejectedActors"].as_array().map(Vec::len),
+        Some(0),
+        "M01 partial patch + M11 empty ops must succeed cleanly: {res2}"
+    );
+
+    // Reload via a brand-new TheaterManager from disk and verify M01 & M11 persistence!
+    let mgr_reload1 = TheaterManager::new(&ws.root);
+    let sess_r1 = mgr_reload1.get_session(&sid).expect("reload after run2");
+    let j_r1 = sess_r1.mind_journal.as_ref().expect("journal persisted");
+    let p_n2 = vec![root_id.clone(), "n1".into(), "n2".into()];
+    let lin_r1 = replay_mind_journal_for_path(j_r1, &p_n2, Some("actor_lin"), true)
+        .into_iter()
+        .next()
+        .expect("actor_lin view");
+    let onto_r1 = lin_r1.ideology.ontology.as_ref().expect("ontology present");
+    assert_eq!(onto_r1.foundation, "唯一契约不可置换", "M01 must preserve foundation");
+    assert_eq!(onto_r1.anchor_or_boundary, "自尊与信誉支点", "M01 must preserve anchor");
+    assert_eq!(onto_r1.tension.primary, TheaterIdeologyPole::Center, "M01 must preserve primary");
+    assert_eq!(
+        onto_r1.tension.pulling,
+        Some(TheaterIdeologyPole::Conflict),
+        "M01 must preserve pulling"
+    );
+    assert_eq!(onto_r1.tension.motion, TheaterIdeologyMotion::Sliding, "M01 updates motion");
+    assert_eq!(
+        onto_r1.fissure_or_tension, "雨夜失约让裂隙加深",
+        "M01 updates fissureOrTension"
+    );
+    assert_eq!(lin_r1.ideology.causal_loop, "先稳住自身中心，再核对对方诚意");
+
+    let zhou_r1 = replay_mind_journal_for_path(j_r1, &p_n2, Some("actor_zhou"), true)
+        .into_iter()
+        .next()
+        .expect("actor_zhou view");
+    assert!(
+        zhou_r1.ideology.eros.is_none(),
+        "M11: non-intimate actor_zhou with noOp/empty ops must emit zero Eros"
+    );
+    assert!(
+        zhou_r1.events.is_empty(),
+        "M11: non-intimate actor_zhou with noOp/empty ops must emit zero forced Events"
+    );
+
+    // 3. Append n3 and run 3 (M06: ordinary analyzer attempts core primary flip + foundation overwrite).
+    {
+        let mut s = mgr.get_session(&sid).expect("load before n3");
+        s.story_nodes.push(make_story_node(
+            "n3",
+            Some("n2"),
+            Some("继续讨论航线分成。"),
+            "林晚保持克制，逐条核对货单数字。",
+            None,
+            "2026-01-01T00:03:00Z",
+        ));
+        s.active_leaf_id = Some("n3".into());
+        replace_seeded_session(&mgr, s);
+    }
+    let res3 = mgr
+        .run_persona_analyzer(&sid, None, &config, &bus)
+        .await
+        .expect("run3 returns cleanly with actor_lin rejected");
+    let rej3 = res3["rejectedActors"]
+        .as_array()
+        .expect("rejectedActors array");
+    assert!(
+        rej3.iter().any(|r| {
+            r.as_str()
+                .is_some_and(|s| s.contains("actor_lin") && s.contains("director/Event confirmation"))
+        }),
+        "M06: ordinary analyzer core rewrite MUST be rejected for actor_lin with non-core guard reason, got: {res3}"
+    );
+
+    // 4. Lock actor_lin's ontology domain via director action, append n4, and run 4 (M02).
+    {
+        let mut s = mgr.get_session(&sid).expect("load before n4");
+        s.story_nodes.push(make_story_node(
+            "n4",
+            Some("n3"),
+            Some("雨停之后我们起身告辞。"),
+            "林晚送至廊下，神色如常。",
+            None,
+            "2026-01-01T00:04:00Z",
+        ));
+        s.active_leaf_id = Some("n4".into());
+        let p_n3 = vec![root_id.clone(), "n1".into(), "n2".into(), "n3".into()];
+        let j = s.mind_journal.as_mut().expect("journal present");
+        let cur_rev = replay_mind_journal_for_path(j, &p_n3, Some("actor_lin"), true)[0].revision;
+        assert_eq!(cur_rev, 3);
+        let lock_res = apply_director_review_action(
+            j,
+            &p_n3,
+            "n3",
+            "actor_lin",
+            cur_rev,
+            "ontology",
+            TheaterMindReviewAction::LockIdeologyDomain,
+            None,
+            None,
+            true,
+            "living_mind_four",
+        );
+        assert!(lock_res.applied, "director domain lock must succeed");
+        assert_eq!(lock_res.actor_revision, 5);
+        replace_seeded_session(&mgr, s);
+    }
+
+    let res4 = mgr
+        .run_persona_analyzer(&sid, None, &config, &bus)
+        .await
+        .expect("run4 returns cleanly with locked actor_lin rejected");
+    let rej4 = res4["rejectedActors"]
+        .as_array()
+        .expect("rejectedActors array");
+    assert!(
+        rej4.iter().any(|r| {
+            r.as_str()
+                .is_some_and(|s| s.contains("actor_lin") && s.contains("manually locked"))
+        }),
+        "M02: locked ontology domain MUST reject causal_loop overwrite with manually locked reason, got: {res4}"
+    );
+
+    // Final disk reload verification across fresh TheaterManager!
+    let mgr_final = TheaterManager::new(&ws.root);
+    let sess_final = mgr_final.get_session(&sid).expect("final disk reload");
+    let j_final = sess_final.mind_journal.as_ref().expect("journal persisted");
+    let p_n4 = vec![
+        root_id.clone(),
+        "n1".into(),
+        "n2".into(),
+        "n3".into(),
+        "n4".into(),
+    ];
+    let lin_final = replay_mind_journal_for_path(j_final, &p_n4, Some("actor_lin"), true)
+        .into_iter()
+        .next()
+        .expect("actor_lin final view");
+    let onto_final = lin_final
+        .ideology
+        .ontology
+        .as_ref()
+        .expect("ontology intact");
+    assert_eq!(onto_final.foundation, "唯一契约不可置换");
+    assert_eq!(onto_final.tension.primary, TheaterIdeologyPole::Center);
+    assert_eq!(onto_final.fissure_or_tension, "雨夜失约让裂隙加深");
+    assert!(onto_final.manual_lock);
+    assert_eq!(
+        lin_final.ideology.causal_loop, "先稳住自身中心，再核对对方诚意",
+        "M02: locked domain must prevent causal_loop overwrite across reload"
+    );
+
+    let zhou_final = replay_mind_journal_for_path(j_final, &p_n4, Some("actor_zhou"), true)
+        .into_iter()
+        .next()
+        .expect("actor_zhou final view");
+    assert!(zhou_final.ideology.eros.is_none());
+    assert!(zhou_final.events.is_empty());
+}

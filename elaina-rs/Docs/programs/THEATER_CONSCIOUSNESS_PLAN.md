@@ -294,3 +294,56 @@ Track source, actor, target, condition, resistance, counterevidence and access i
 - Problems encountered: the sandboxed headless launch failed. The offline host run passed.
 - Remaining risks/follow-up: validate actual costs, non-flattening behavior, event replay and mixed-version saves during implementation.
 - Commit: `docs(theater): plan evidence-based four-domain consciousness, Event and directed Eros`.
+
+---
+
+### Increment H (Batch A + B) — Patch-Safe Ingestion, Evidence Quotas, Unified Mixed Projection & Four-Domain Semantics (Completed)
+
+- **Scope**:
+  - **Batch A (Patch-Safe Ingestion, Quotas & Unified Mixed Projection)**:
+    - Decode `UpdateIdeologyDomain` and `UpdateErosAxis` as partial patches before serde defaults so missing, `null`, or blank fields preserve existing ideology/eros state and never wipe fields or reset tension to `Order + Anchored` (director clears remain explicit).
+    - Enforce domain lock validation before mutating `causal_loop`, and add a non-core guard on ordinary `UpdateIdeologyDomain` updates that preserves established `foundation` and `primary` forms (direct core revisions remain gated on explicit director/Event confirmation).
+    - Require non-empty, post-trim, active-ancestry evidence IDs for analyzer mutations; replace naive append-order `.take(24)` selection with a quota-based 24-evidence selector (`8` new covered nodes / `8` anchors & relationships / `4` counterexamples or pending proposals / `4` author sources, redistributing spare slots).
+    - Unify legacy `claims` and dynamic `ideology`/`eros` into one effective view shared across director inspection, next-cycle analyzer readback, and RP prompt cues (preventing a single Eros or ideology entry from suppressing surviving legacy claims).
+    - Upgrade `@D2` cue projection (`project_living_mind_prompt_cues`) to round-robin whole-sentence, negation-safe selection enforcing both character and token ceilings.
+  - **Batch B (Four-Domain Prompt Semantics & Safe Template Recognition)**:
+    - Rewrite the built-in `living_mind_four` prompt around the four-domain questions with Fieldology high-inertia discipline (distinguishing local social-rule conflicts from ground-level world shifts), non-ladder shared forms (`order / conflict / center / void`), and optional evidence-driven Eros coverage (specificity, lack/fantasy, defense/safety valve, desire vs. jouissance positioning, and continuity/rupture conditions) mapped onto existing wire fields.
+    - Enforce strict Batch B/C boundary: keep `proposeEvent.changes` out of the built-in prompt and write path until Batch C.
+    - Replace fragile substring matching for stale snapshot auto-refresh with provenance/content-fingerprint recognition (`is_known_builtin_living_mind_four_prompt_snapshot`) so customized user prompts and RUBY templates are always preserved.
+  - **Sidecar Preset-Framing & Fictional-Analysis Unlock Hardening**:
+    - Wire missing `apply_sidecar_preset_framing` into all remaining non-main-turn LLM callers: `visual_ops.rs` (`draft_cg_prompt`, `plan_inline_illustrations_for_turn`, `extract_visual_dna_for_session`) and `workshop_ops.rs` (`card_copilot_chat`, resolving `card_preset_prefs -> active_preset_id`).
+    - Sanitize extracted preset framing in `helpers.rs` by stripping preset tool/COT/DM-tag directives (`soliumbra_reply`, `<think_nya>`, `<game>`, `<ta_zh>`) rather than leaking them into JSON sidecars or discarding whole unlock blocks, strengthen `SIDECAR_FRAMING_BOUNDARY_NOTE`, and emit a neutral non-roleplay fictional-analysis fallback unlock when the active preset (`!= "none"`) yields 0 blocks.
+    - Remove contradictory explicit-content refusal phrasing from `NEUTRAL_LITERARY_ANALYSIS_FRAMING` and trim framing before trailing JSON constraints under tight token budgets in `runtime/theater/persona_analyzer.rs`.
+  - Zero wire-format breaking changes and zero extra LLM calls.
+- **Affected surfaces**: `crates/core/src/domain/stage/{living_mind.rs, persona_analyzer.rs}`, `crates/core/src/runtime/theater/{persona_analyzer.rs, helpers.rs, visual_ops.rs, workshop_ops.rs}`, `crates/core/tests/{theater_long_rp_regression.rs, theater_preset_compat.rs}`, `Docs/programs/THEATER_CONSCIOUSNESS_PLAN.md`.
+- **Path/OS compatibility check**: Pure Rust portable domain/runtime logic with no hard-coded paths; shared identically across Windows, Linux, macOS, and Android.
+- **Implementation steps**:
+  1. Batch A domain layer (`domain/stage/living_mind.rs`): patch-before-default merge, lock-before-`causal_loop`, non-core `foundation`/`primary` guard, unified mixed effective view, and round-robin whole-sentence negation-safe D2 projection with char+token ceiling.
+  2. Batch B prompt layer (`domain/stage/persona_analyzer.rs`): four-domain + Fieldology high-inertia + optional Eros prompt rewrite (strictly excluding `proposeEvent.changes`) and provenance/content-fingerprint built-in snapshot recognition.
+  3. Runtime wiring (`runtime/theater/persona_analyzer.rs`): 24-evidence quota selector (`8/8/4/4`), post-trim active-ancestry citable ID enforcement, mixed legacy+dynamic readback, and safe built-in snapshot auto-refresh.
+  4. Offline acceptance regression tests (`M01`–`M06`, `M11`–`M13`) in `living_mind.rs`, `persona_analyzer.rs`, `theater_long_rp_regression.rs`, and `theater_preset_compat.rs`.
+- **Verification**:
+  - `cargo test -p elaina-core domain::stage::living_mind`
+  - `cargo test -p elaina-core persona_analyzer`
+  - `cargo test -p elaina-core --test theater_long_rp_regression`
+  - `cargo test -p elaina-core --test theater_preset_compat`
+  - `cargo check --workspace`
+  - `npm --prefix E:\Elaina\elaina-rs\Web run check:docs`
+- **Real-run plan**: Offline deterministic replay, prompt-assembly, and persistence checks plus Debug desktop build; live paid LLM blind A/B remains gated on separate user authorization.
+- **Startup sync plan**: Debug-only deploy to `Startup/elaina-tauri-debug.exe` after verification (Release `Startup/elaina-tauri.exe` untouched).
+- **Rollback/follow-up risks**: Wire format is unchanged so reverting code restores prior behavior cleanly; Batch C (`proposeEvent.changes` + director confirmation flow) and Batch D (directed per-target Eros) follow next.
+
+#### Result Record
+
+- **Changed**:
+  - `domain/stage/living_mind.rs`: patch-before-default decoding preserving omitted/null/blank slots and core+new evidence merge (`M01`), lock validation before `causal_loop` (`M02`), non-core guard preserving established `foundation` & `primary` on ordinary analyzer updates (`M06`), active-ancestry non-empty & post-trim citable evidence validation (`M04`), shared `surviving_legacy_claims_for_view` per-axis mixed view (`M03`), round-robin negation-safe dual char+token `@D2` projection (`M12`), and reasoning-XML (`<think*>`/`<think_nya>`) + JSON fence extraction hardening.
+  - `domain/stage/persona_analyzer.rs`: compact V3 `living_mind_four` prompt (`2,281` chars, `-25.3%` vs V2) with Fieldology high-inertia, non-ladder shared forms, optional evidence-driven 5-aspect Eros guidance, strict Batch B/C op boundary, and provenance+content-fingerprint built-in snapshot matcher (`is_known_builtin_living_mind_four_prompt_snapshot` / `should_refresh_builtin_living_mind_four_task`).
+  - `runtime/theater/persona_analyzer.rs`: dual char+token `@D2` cue projection, 24-evidence 4-bucket quota selector (`8/8/4/4`), post-trim citable ID enforcement, mixed legacy+dynamic readback, safe V1/V2->V3 built-in snapshot refresh preserving custom/RUBY prompts, non-refusal `NEUTRAL_LITERARY_ANALYSIS_FRAMING`, and framing-first Step 3 budget trim.
+  - `runtime/theater/{helpers.rs, visual_ops.rs, workshop_ops.rs}`: sanitized preset tool/COT/DM-tag leakage (`Meowssiah`/`TRANS-AM`/`Ny-Gemini`), strengthened `SIDECAR_FRAMING_BOUNDARY_NOTE`, neutral fallback unlock vs explicit `"none"` opt-out, and wired missing `apply_sidecar_preset_framing` into CG prompt, Chatu8 illustration planner, visual DNA, and workshop copilot.
+  - `tests/{theater_long_rp_regression.rs, theater_preset_compat.rs}`: synthetic end-to-end `M01`–`M06` and `M11`–`M13` regressions.
+- **Verified**: `living_mind` 13/13, `domain::persona_analyzer` 12/12, `runtime::persona_analyzer` 25/25, `helpers` 18/18, `visual_ops` 4/4, `workshop_ops` 2/2, `theater_long_rp_regression` 20/20, `theater_preset_compat` 11/11, `theater_perf_baseline` 4/4 synthetic PASS (1 pre-existing live `Data/Theater/` >300 KiB catalog assertion unrelated to Batch A+B), `cargo check --workspace` / `--no-default-features` / `elaina-theater-android` PASS (0 warnings in `elaina-core`), `check-core-boundaries` 12/12 PASS, `check:docs` 254/58 PASS, `git diff --check` PASS.
+- **Real-run result**: Deterministic unit, loopback SSE analyzer, prompt-assembly, persistence-reload, and Windows Debug build verified; live paid LLM blind A/B and live mature-card playtest under `Meowssiah`/`SPreset` await user verification.
+- **Startup sync result**: Debug-only atomic deploy completed to `Startup/elaina-tauri-debug.exe` (`81,180,672` bytes, SHA-256 `B944685CCB1E59E479773741F5A934FB88F2D9560E6B16204AA3FFA52F72FAF6`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: Live screenshot on prior Debug binary reproduced `Meowssiah` `<think_nya>` leakage + strict JSON rejection; resolved at both prompt-sanitization and parser reasoning-XML stripping layers.
+- **Remaining risks/follow-up**: Batch C (typed `proposeEvent.changes` + director confirmation flow), Batch D (directed per-target Eros), and Batch E (sync/cross-client/blind A/B evaluation) follow in subsequent increments.
+- **Commit**: `feat(theater): implement four-mind Batch A+B patch-safe ingestion, semantics, and sidecar preset framing`

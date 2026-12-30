@@ -699,11 +699,16 @@ impl TheaterManager {
             return (deterministic, false, None);
         };
 
-        let worldbooks = if session.drawing.use_visual_continuity {
+        let (worldbooks, preset_framing) = {
             let catalog = self.lock_catalog();
-            collect_active_worldbooks(&catalog, session, Some(card))
-        } else {
-            Vec::new()
+            let worldbooks = if session.drawing.use_visual_continuity {
+                collect_active_worldbooks(&catalog, session, Some(card))
+            } else {
+                Vec::new()
+            };
+            let persona = resolve_effective_persona(&catalog, Some(session));
+            let framing = resolve_sidecar_preset_framing(&catalog, session, card, &persona);
+            (worldbooks, framing)
         };
 
         let template = prompt_template_override
@@ -765,7 +770,7 @@ impl TheaterManager {
                 ),
             ),
         };
-        let messages = vec![
+        let mut messages = vec![
             json!({
                 "role": "system",
                 "content": system_prompt
@@ -775,6 +780,7 @@ impl TheaterManager {
                 "content": user_msg
             }),
         ];
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let sampling = crate::domain::stage::SamplingParams {
             max_tokens: Some(2048),
             temperature: Some(0.42),
@@ -1180,7 +1186,7 @@ impl TheaterManager {
         image_count_override: Option<u32>,
         user_requirement: Option<&str>,
     ) -> Result<Value> {
-        let (session, card, worldbooks, turn) = {
+        let (session, card, worldbooks, turn, preset_framing) = {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
@@ -1193,6 +1199,9 @@ impl TheaterManager {
                 .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let worldbooks = collect_active_worldbooks(&catalog, &session, Some(&card));
+            let persona = resolve_effective_persona(&catalog, Some(&session));
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session, &card, &persona);
             let turn = session
                 .turns
                 .iter()
@@ -1206,7 +1215,7 @@ impl TheaterManager {
                 })
                 .cloned()
                 .ok_or_else(|| AppError::NotFound("Theater turn not found".into()))?;
-            (session, card, worldbooks, turn)
+            (session, card, worldbooks, turn, preset_framing)
         };
 
         let preset_id = preset_id_override
@@ -1243,7 +1252,7 @@ impl TheaterManager {
         };
 
         let count_opt = image_count_override.or(session.drawing.chatu8_image_count);
-        let compiled = chatu8_preset::compile_chatu8_messages_with_context(
+        let mut compiled = chatu8_preset::compile_chatu8_messages_with_context(
             &preset,
             &prose,
             user_requirement.unwrap_or(""),
@@ -1251,6 +1260,7 @@ impl TheaterManager {
             visual_ctx.as_deref(),
             Some(&session.drawing.visual_dna_map),
         );
+        apply_sidecar_preset_framing(&mut compiled.messages, &preset_framing);
 
         let (client, llm_model) = Self::resolve_distill_client_and_model(&session, config)?;
 
@@ -1702,7 +1712,7 @@ impl TheaterManager {
         session_id: &str,
         config: &RuntimeConfig,
     ) -> Result<Value> {
-        let (session, card, worldbooks, recent_prose) = {
+        let (session, card, worldbooks, recent_prose, preset_framing) = {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
@@ -1715,6 +1725,9 @@ impl TheaterManager {
                 .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let worldbooks = collect_active_worldbooks(&catalog, &session, Some(&card));
+            let persona = resolve_effective_persona(&catalog, Some(&session));
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session, &card, &persona);
             let path = session.path_to_node(session.active_leaf_id.as_deref());
             let recent: String = path
                 .iter()
@@ -1725,7 +1738,7 @@ impl TheaterManager {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n---\n");
-            (session, card, worldbooks, recent)
+            (session, card, worldbooks, recent, preset_framing)
         };
 
         let (client, llm_model) = Self::resolve_distill_client_and_model(&session, config)?;
@@ -1785,10 +1798,11 @@ impl TheaterManager {
             corpus_sections.join("\n\n")
         );
 
-        let messages = vec![
+        let mut messages = vec![
             json!({ "role": "system", "content": system_prompt }),
             json!({ "role": "user", "content": user_prompt }),
         ];
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let sampling = crate::domain::stage::SamplingParams {
             max_tokens: Some(2048),
             temperature: Some(0.2),

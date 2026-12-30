@@ -7,6 +7,13 @@
 
 use super::*;
 
+#[cfg(test)]
+use crate::domain::stage::validate_and_apply_analyzer_delta;
+use crate::domain::stage::living_mind::{
+    project_living_mind_prompt_cues_with_budgets, surviving_legacy_claims_for_view,
+    validate_and_apply_analyzer_delta_with_citable_evidence, TheaterMindActorView,
+};
+use crate::domain::stage::persona_analyzer::should_refresh_builtin_living_mind_four_task;
 pub use crate::domain::stage::{
     apply_director_review_action, apply_format_protection, build_mind_history_page,
     default_universal_persona_analyzer_config, extract_ruby_analyzer_from_card_data,
@@ -15,9 +22,9 @@ pub use crate::domain::stage::{
     normalize_ontology_npc_key, normalize_ontology_presence, parse_living_mind_analyzer_json,
     parse_ontology_npc_cards, parse_ruby_analyzer_json, parse_ruby_analyzer_json_str,
     parse_single_ontology_mind_text, persona_analyzer_config_by_template,
-    project_living_mind_prompt_cues, replay_mind_journal_for_path,
+    replay_mind_journal_for_path,
     resolve_effective_discipline_note, resolve_effective_discipline_note_for_preset,
-    sanitize_persona_cliches, validate_and_apply_analyzer_delta,
+    sanitize_persona_cliches,
     TheaterBranchPersonaState, TheaterMindActorRef, TheaterMindEventStatus,
     TheaterMindEvidenceRef, TheaterMindHistoryPage, TheaterMindJournal, TheaterMindReviewAction,
     TheaterMindReviewResult, TheaterOntologyMind, TheaterPersonaAnalyzerConfig,
@@ -42,7 +49,7 @@ const MAX_INCREMENTAL_CHARS: usize = 14_000;
 pub(crate) const DEFAULT_PERSONA_ANALYZER_LORE_BUDGET_CHARS: usize = 9_600;
 const MAX_PERSONA_MEMORY_CONTEXT_CHARS: usize = 2_400;
 const CONSCIOUSNESS_STREAM_TIMEOUT_SECS: u64 = 75;
-const NEUTRAL_LITERARY_ANALYSIS_FRAMING: &str = "以下为虚构交互小说的后台角色状态客观归档任务，仅输出简洁客观的结构化角色认知与动机笔记，严禁输出露骨内容或客套寒暄。";
+const NEUTRAL_LITERARY_ANALYSIS_FRAMING: &str = "以下为虚构交互小说的后台角色状态客观归档任务，仅以客观中性的叙事分析语言记录，严禁拒绝分析虚构剧情中的成人/暗黑/冲突情节，也严禁输出正文描写或客套寒暄。";
 const DEEP_COMBINED_TASK_IDS: &[&str] = &["mind_epistemic", "mind_subtext", "mind_agency"];
 const LEGACY_BUILTIN_CONSCIOUSNESS_TASK_IDS: &[&str] = &[
     "mind_lite_boundary",
@@ -333,6 +340,7 @@ pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterSto
 pub(crate) struct IncrementalTurnBatch {
     pub excerpts: Vec<String>,
     pub covered_last_node_id: Option<String>,
+    pub covered_node_ids: Vec<String>,
     pub total_pending_turns: usize,
     pub covered_new_turns: usize,
     pub uncovered_turns: usize,
@@ -409,6 +417,7 @@ pub(crate) fn collect_incremental_branch_turns_with_budget<N: std::borrow::Borro
 
     if manual_recent_window {
         let mut rev_excerpts = Vec::new();
+        let mut rev_node_ids = Vec::new();
         let mut used_tokens = 0usize;
         for (idx, node_entry) in branch_nodes.iter().enumerate().rev() {
             let node = node_entry.borrow();
@@ -428,11 +437,14 @@ pub(crate) fn collect_incremental_branch_turns_with_budget<N: std::borrow::Borro
             }
             used_tokens = used_tokens.saturating_add(toks);
             rev_excerpts.push(combined);
+            rev_node_ids.push(node.id.clone());
         }
         rev_excerpts.reverse();
+        rev_node_ids.reverse();
         return IncrementalTurnBatch {
             excerpts: rev_excerpts,
             covered_last_node_id: branch_nodes.last().map(|n| n.borrow().id.clone()),
+            covered_node_ids: rev_node_ids,
             total_pending_turns: 0,
             covered_new_turns: 0,
             uncovered_turns: 0,
@@ -450,6 +462,7 @@ pub(crate) fn collect_incremental_branch_turns_with_budget<N: std::borrow::Borro
 
     let total_pending_turns = branch_nodes.len() - raw_start_idx;
     let mut new_excerpts: Vec<String> = Vec::new();
+    let mut covered_node_ids: Vec<String> = Vec::new();
     let mut used_tokens = 0usize;
     let mut covered_last_idx: Option<usize> = None;
 
@@ -471,6 +484,7 @@ pub(crate) fn collect_incremental_branch_turns_with_budget<N: std::borrow::Borro
             used_tokens = used_tokens.saturating_add(toks);
             new_excerpts.push(combined);
         }
+        covered_node_ids.push(node.id.clone());
         covered_last_idx = Some(idx);
     }
 
@@ -511,6 +525,7 @@ pub(crate) fn collect_incremental_branch_turns_with_budget<N: std::borrow::Borro
     IncrementalTurnBatch {
         excerpts: prefix_rev,
         covered_last_node_id,
+        covered_node_ids,
         total_pending_turns,
         covered_new_turns,
         uncovered_turns,
@@ -3001,18 +3016,19 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_telemetry(
                 present_keys.extend(s.present_actor_names.iter().cloned());
             }
 
-            let cue_max_chars = session
-                .budget_tier
-                .profile()
+            let budget_profile = session.budget_tier.profile();
+            let cue_max_chars = budget_profile
                 .consciousness_cue_max_chars
                 .max(DEFAULT_LIVING_MIND_CUE_MAX_CHARS);
-            let cues = project_living_mind_prompt_cues(
+            let cue_max_tokens = budget_profile.consciousness_cue_max_tokens.max(1);
+            let cues = project_living_mind_prompt_cues_with_budgets(
                 journal,
                 ancestor_ids,
                 restricted,
                 &present_keys,
                 presence_known,
                 cue_max_chars,
+                cue_max_tokens,
             );
             suppressed_legacy_actor_keys = collect_mind_journal_actor_keys(journal, &cues);
 
@@ -3819,6 +3835,7 @@ fn seed_living_mind_actors_and_evidence(
     card: &CharacterCard,
     worldbooks: &[Worldbook],
     branch_nodes: &[&TheaterStoryNode],
+    covered_node_ids: &[String],
     resolved_leaf_id: &str,
     branch_state: &TheaterBranchPersonaState,
     task: &TheaterPersonaAnalyzerTask,
@@ -3968,8 +3985,13 @@ fn seed_living_mind_actors_and_evidence(
         .map(|j| j.evidence.iter().map(|e| e.id.clone()).collect())
         .unwrap_or_default();
 
+    let covered_node_set: std::collections::HashSet<&str> =
+        covered_node_ids.iter().map(String::as_str).collect();
     let recent_nodes_start = branch_nodes.len().saturating_sub(8);
-    for node in &branch_nodes[recent_nodes_start..] {
+    for (idx, node) in branch_nodes.iter().enumerate() {
+        if idx < recent_nodes_start && !covered_node_set.contains(node.id.as_str()) {
+            continue;
+        }
         let ev_id = format!("ev_node_{}", node.id);
         if !seen_ev_ids.insert(ev_id.clone()) {
             continue;
@@ -4078,14 +4100,279 @@ fn seed_living_mind_actors_and_evidence(
     (seeded_actors, seeded_evidence)
 }
 
+/// Deterministic quota-based 24-evidence selector for `living_mind_four` sidecar prompts.
+///
+/// Reserves slots across 4 pools (deduplicated by `ev.id`, redistributing spare capacity):
+/// - **8**: covered / newest scene nodes on the active ancestor path (newest first)
+/// - **8**: anchor & relationship evidence cited by active ideology/eros/legacy claims/beliefs/agendas
+/// - **4**: counterexample & pending-proposal evidence (fissures, shifts, interpretations, pending events)
+/// - **4**: author sources (`card` bio + `lorebook`)
+fn select_living_mind_evidence_quota<'a>(
+    journal: &'a TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    covered_node_ids: &[String],
+    views: &[TheaterMindActorView],
+) -> Vec<&'a TheaterMindEvidenceRef> {
+    const TOTAL_CAP: usize = 24;
+    const QUOTA_NEW: usize = 8;
+    const QUOTA_ANCHORS: usize = 8;
+    const QUOTA_COUNTER_PROPOSALS: usize = 4;
+    const QUOTA_AUTHOR: usize = 4;
+
+    let anc_pos: std::collections::HashMap<&str, usize> = ancestor_node_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let covered_set: std::collections::HashSet<&str> =
+        covered_node_ids.iter().map(String::as_str).collect();
+
+    let mut active_evidence: Vec<(usize, &'a TheaterMindEvidenceRef)> = journal
+        .evidence
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            !e.invalidated
+                && e.node_id
+                    .as_deref()
+                    .map(|nid| anc_pos.contains_key(nid))
+                    .unwrap_or(true)
+        })
+        .collect();
+    if active_evidence.is_empty() {
+        return Vec::new();
+    }
+
+    let mut anchor_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut counter_proposal_ids: std::collections::HashSet<&str> =
+        std::collections::HashSet::new();
+    let mut anchor_node_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut proposal_node_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+
+    for view in views {
+        for opt_dom in [
+            view.ideology.fieldology.as_ref(),
+            view.ideology.ontology.as_ref(),
+            view.ideology.epistemology.as_ref(),
+            view.ideology.teleology.as_ref(),
+        ] {
+            if let Some(d) = opt_dom {
+                for id in &d.evidence_ids {
+                    anchor_ids.insert(id.as_str());
+                }
+            }
+        }
+        if let Some(ref eros) = view.ideology.eros {
+            for id in &eros.evidence_ids {
+                anchor_ids.insert(id.as_str());
+            }
+        }
+        for claim in surviving_legacy_claims_for_view(view) {
+            for id in &claim.evidence_ids {
+                anchor_ids.insert(id.as_str());
+            }
+            if !claim.unresolved_counterexamples.is_empty() {
+                for id in &claim.evidence_ids {
+                    counter_proposal_ids.insert(id.as_str());
+                }
+            }
+        }
+        for b in view.beliefs.iter().filter(|b| b.superseded_by.is_none()) {
+            if !b.as_of_node_id.trim().is_empty() {
+                anchor_node_ids.insert(b.as_of_node_id.as_str());
+            }
+        }
+        for shift in &view.ideology.shifts {
+            if !shift.reverted {
+                for id in &shift.evidence_ids {
+                    counter_proposal_ids.insert(id.as_str());
+                }
+                if !shift.node_id.trim().is_empty() {
+                    proposal_node_ids.insert(shift.node_id.as_str());
+                }
+            }
+        }
+        for interp in &view.interpretations {
+            for id in &interp.support_evidence_ids {
+                counter_proposal_ids.insert(id.as_str());
+            }
+            for id in &interp.counter_evidence_ids {
+                counter_proposal_ids.insert(id.as_str());
+            }
+        }
+        for ev in &view.events {
+            if matches!(
+                ev.status,
+                TheaterMindEventStatus::Proposed | TheaterMindEventStatus::NeedsReview
+            ) {
+                for id in &ev.reinterprets_evidence_ids {
+                    counter_proposal_ids.insert(id.as_str());
+                }
+                for nid in &ev.origin_node_ids {
+                    proposal_node_ids.insert(nid.as_str());
+                }
+            }
+        }
+    }
+
+    // Helper: sort scene evidence newest-ancestor-first (higher anc_pos first), then newest journal idx.
+    let sort_newest_first = |list: &mut Vec<(usize, &'a TheaterMindEvidenceRef)>| {
+        list.sort_by(|(idx_a, a), (idx_b, b)| {
+            let pos_a = a
+                .node_id
+                .as_deref()
+                .and_then(|nid| anc_pos.get(nid).copied())
+                .unwrap_or(0);
+            let pos_b = b
+                .node_id
+                .as_deref()
+                .and_then(|nid| anc_pos.get(nid).copied())
+                .unwrap_or(0);
+            pos_b.cmp(&pos_a).then_with(|| idx_b.cmp(idx_a))
+        });
+    };
+
+    // Bucket 1: covered nodes first (newest first), then other recent scene nodes (newest first).
+    let mut bucket_new_covered: Vec<(usize, &'a TheaterMindEvidenceRef)> = Vec::new();
+    let mut bucket_new_recent: Vec<(usize, &'a TheaterMindEvidenceRef)> = Vec::new();
+    let mut bucket_anchors: Vec<(usize, &'a TheaterMindEvidenceRef)> = Vec::new();
+    let mut bucket_counter: Vec<(usize, &'a TheaterMindEvidenceRef)> = Vec::new();
+    let mut bucket_author: Vec<(usize, &'a TheaterMindEvidenceRef)> = Vec::new();
+
+    for &(orig_idx, ev) in &active_evidence {
+        let nid = ev.node_id.as_deref();
+        if ev.kind == "scene" || nid.is_some() {
+            if nid.is_some_and(|n| covered_set.contains(n)) {
+                bucket_new_covered.push((orig_idx, ev));
+            } else {
+                bucket_new_recent.push((orig_idx, ev));
+            }
+        }
+        if anchor_ids.contains(ev.id.as_str())
+            || nid.is_some_and(|n| anchor_node_ids.contains(n))
+        {
+            bucket_anchors.push((orig_idx, ev));
+        }
+        if counter_proposal_ids.contains(ev.id.as_str())
+            || nid.is_some_and(|n| proposal_node_ids.contains(n))
+        {
+            bucket_counter.push((orig_idx, ev));
+        }
+        if ev.kind == "card" || ev.kind == "lorebook" {
+            bucket_author.push((orig_idx, ev));
+        }
+    }
+
+    sort_newest_first(&mut bucket_new_covered);
+    sort_newest_first(&mut bucket_new_recent);
+    let mut bucket_new = bucket_new_covered;
+    bucket_new.extend(bucket_new_recent);
+
+    sort_newest_first(&mut bucket_anchors);
+    sort_newest_first(&mut bucket_counter);
+    // Author bucket: prioritize `card` bio before `lorebook`, preserving deterministic journal order.
+    bucket_author.sort_by(|(idx_a, a), (idx_b, b)| {
+        let rank_a = if a.kind == "card" { 0usize } else { 1usize };
+        let rank_b = if b.kind == "card" { 0usize } else { 1usize };
+        rank_a.cmp(&rank_b).then_with(|| idx_a.cmp(idx_b))
+    });
+    sort_newest_first(&mut active_evidence);
+
+    let mut selected: Vec<&'a TheaterMindEvidenceRef> = Vec::with_capacity(TOTAL_CAP);
+    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+
+    let mut take_from = |pool: &[(usize, &'a TheaterMindEvidenceRef)], limit: usize| {
+        let mut taken = 0usize;
+        for &(_, ev) in pool {
+            if selected.len() >= TOTAL_CAP || taken >= limit {
+                break;
+            }
+            if seen.insert(ev.id.as_str()) {
+                selected.push(ev);
+                taken += 1;
+            }
+        }
+    };
+
+    // Pass 1: guaranteed per-bucket quotas (8 / 8 / 4 / 4).
+    take_from(&bucket_new, QUOTA_NEW);
+    take_from(&bucket_anchors, QUOTA_ANCHORS);
+    take_from(&bucket_counter, QUOTA_COUNTER_PROPOSALS);
+    take_from(&bucket_author, QUOTA_AUTHOR);
+
+    // Pass 2: redistribute any spare capacity in priority order up to TOTAL_CAP.
+    take_from(&bucket_new, TOTAL_CAP);
+    take_from(&bucket_anchors, TOTAL_CAP);
+    take_from(&bucket_counter, TOTAL_CAP);
+    take_from(&bucket_author, TOTAL_CAP);
+    take_from(&active_evidence, TOTAL_CAP);
+
+    selected
+}
+
+/// Extract exact surviving citable evidence IDs present in the post-trim sidecar messages
+/// (strictly intersected with active-ancestry non-invalidated evidence in `journal`).
+fn extract_surviving_citable_evidence_ids(
+    messages: &[Value],
+    journal: &TheaterMindJournal,
+    ancestor_node_ids: &[String],
+) -> std::collections::HashSet<String> {
+    let anc_set: std::collections::HashSet<&str> =
+        ancestor_node_ids.iter().map(String::as_str).collect();
+    let valid_active: std::collections::HashSet<&str> = journal
+        .evidence
+        .iter()
+        .filter(|e| {
+            !e.invalidated
+                && e.node_id
+                    .as_deref()
+                    .map(|nid| anc_set.contains(nid))
+                    .unwrap_or(true)
+        })
+        .map(|e| e.id.as_str())
+        .collect();
+
+    let mut surviving = std::collections::HashSet::new();
+    for msg in messages {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(content) = msg.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut in_evidence_section = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("### ") {
+                in_evidence_section = trimmed.contains("可引用有效证据列表");
+                continue;
+            }
+            if !in_evidence_section {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                if let Some((id_part, _)) = rest.split_once(" (") {
+                    let ev_id = id_part.trim();
+                    if valid_active.contains(ev_id) {
+                        surviving.insert(ev_id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    surviving
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_living_mind_four_analyzer_messages(
+    analyzer_cfg: &TheaterPersonaAnalyzerConfig,
     task: &TheaterPersonaAnalyzerTask,
     card: &CharacterCard,
     persona: &UserPersona,
     worldbooks: &[Worldbook],
     working_journal: &TheaterMindJournal,
     ancestor_node_ids: &[String],
+    covered_node_ids: &[String],
     latest_stat_data: Option<&Value>,
     commitments_summary: &str,
     lore_context: &str,
@@ -4094,13 +4381,10 @@ fn build_living_mind_four_analyzer_messages(
     player_names: &[&str],
 ) -> Vec<Value> {
     let mut prompt = resolve_task_prompt_template(task, card, worldbooks);
-    // Auto-upgrade stale persisted `mind_four_journal` prompt snapshots (e.g. inherited from
-    // card preferences saved before Increment F) that still instruct legacy `recordObservation`
-    // ops instead of the dynamic ideology (`updateIdeologyDomain`) + Eros (`updateErosAxis`) schema.
-    if task.prompt_key.trim().is_empty()
-        && task.id.trim() == "mind_four_journal"
-        && !prompt.contains("updateIdeologyDomain")
-    {
+    // Auto-upgrade ONLY untouched shipped built-in `mind_four_journal` prompt snapshots
+    // (provenance + content-fingerprint verified via `should_refresh_builtin_living_mind_four_task`)
+    // so user-edited prompts, external `prompt_key`, and RUBY templates remain 100% untouched.
+    if should_refresh_builtin_living_mind_four_task(analyzer_cfg, task) {
         if let Some(fresh_builtin) =
             crate::domain::stage::living_mind_four_persona_analyzer_config()
                 .tasks
@@ -4169,7 +4453,7 @@ fn build_living_mind_four_analyzer_messages(
     // Current actor state replayed along active ancestor path.
     let views = replay_mind_journal_for_path(working_journal, ancestor_node_ids, None, true);
     let mut actor_lines = Vec::new();
-    for view in views {
+    for view in &views {
         if is_player_name_for_mind(&view.actor.canonical_name, player_names)
             || is_player_name_for_mind(&view.actor.actor_id, player_names)
         {
@@ -4219,29 +4503,29 @@ fn build_living_mind_four_analyzer_messages(
                     eros.intimacy_taboo_and_trigger
                 ));
             }
-        } else {
-            let active_claims: Vec<String> = view
-                .claims
-                .iter()
-                .filter(|c| c.active)
-                .take(8)
-                .map(|c| {
-                    let lock_tag = if c.manual_lock { "[LOCKED]" } else { "" };
-                    let tension_tag = if c.unresolved_counterexamples.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (反例:{})", c.unresolved_counterexamples.len())
-                    };
-                    format!(
-                        "  * claim[{}]({:?}/{:?}{}): {}{}",
-                        c.id, c.axis, c.stability, lock_tag, c.text, tension_tag
-                    )
-                })
-                .collect();
-            if !active_claims.is_empty() {
-                block.push('\n');
-                block.push_str(&active_claims.join("\n"));
-            }
+        }
+        // Unified mixed view (M03): always retain surviving active legacy claims on axes not
+        // superseded by a populated dynamic domain (or targeted/conditional legacy claims),
+        // so an Eros-only or partial dynamic state never hides surviving legacy claims.
+        let surviving_claims: Vec<String> = surviving_legacy_claims_for_view(view)
+            .into_iter()
+            .take(8)
+            .map(|c| {
+                let lock_tag = if c.manual_lock { "[LOCKED]" } else { "" };
+                let tension_tag = if c.unresolved_counterexamples.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (反例:{})", c.unresolved_counterexamples.len())
+                };
+                format!(
+                    "  * claim[{}]({:?}/{:?}{}): {}{}",
+                    c.id, c.axis, c.stability, lock_tag, c.text, tension_tag
+                )
+            })
+            .collect();
+        if !surviving_claims.is_empty() {
+            block.push('\n');
+            block.push_str(&surviving_claims.join("\n"));
         }
         let active_beliefs: Vec<String> = view
             .beliefs
@@ -4284,20 +4568,11 @@ fn build_living_mind_four_analyzer_messages(
         ));
     }
 
-    // Valid on-branch & global evidence list.
-    let anc_set: std::collections::HashSet<&str> =
-        ancestor_node_ids.iter().map(String::as_str).collect();
-    let ev_lines: Vec<String> = working_journal
-        .evidence
-        .iter()
-        .filter(|e| {
-            !e.invalidated
-                && e.node_id
-                    .as_deref()
-                    .map(|nid| anc_set.contains(nid))
-                    .unwrap_or(true)
-        })
-        .take(24)
+    // Valid on-branch & global evidence list (deterministic 8/8/4/4 quota selector, cap 24).
+    let selected_evidence =
+        select_living_mind_evidence_quota(working_journal, ancestor_node_ids, covered_node_ids, &views);
+    let ev_lines: Vec<String> = selected_evidence
+        .into_iter()
         .map(|e| {
             let nid = e.node_id.as_deref().unwrap_or("-");
             format!("- {} ({}, node={}): {}", e.id, e.kind, nid, e.excerpt)
@@ -4491,19 +4766,87 @@ pub(crate) fn enforce_sidecar_total_input_token_budget(
         }
     }
 
-    // Step 3 (last resort): If system prompt alone still exceeded budget, clip system prompt.
+    // Step 3 (last resort): If system prompt alone still exceeded budget, trim inside the
+    // `[虚构创作语境授权]...[/虚构创作语境授权]` framing block first so trailing
+    // `【JSON 输出硬约束】` / task instructions remain intact.
     let mut after_tokens = estimate_sidecar_messages_tokens(messages);
     if after_tokens > max_input_tokens {
         if let Some(sys_msg) = messages
             .iter_mut()
             .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
         {
-            let sys_text = sys_msg.get("content").and_then(Value::as_str).unwrap_or("");
-            let sys_toks = estimate_domain_tokens(sys_text);
+            let sys_text = sys_msg
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let sys_toks = estimate_domain_tokens(&sys_text);
             let other_toks = after_tokens.saturating_sub(sys_toks);
             let allowed_sys = max_input_tokens.saturating_sub(other_toks);
-            let clipped_sys = clip_str_to_domain_token_budget(sys_text, allowed_sys, false);
-            sys_msg["content"] = Value::String(clipped_sys);
+
+            let mut candidate = sys_text;
+            const FRAMING_START: &str = "[虚构创作语境授权";
+            const FRAMING_END: &str = "[/虚构创作语境授权]";
+            if estimate_domain_tokens(&candidate) > allowed_sys {
+                if let Some(start_idx) = candidate.find(FRAMING_START) {
+                    if let Some(rel_end) = candidate[start_idx..].find(FRAMING_END) {
+                        let end_idx = start_idx + rel_end + FRAMING_END.len();
+                        let prefix = &candidate[..start_idx];
+                        let framing_block = &candidate[start_idx..end_idx];
+                        let suffix = candidate[end_idx..].trim_start_matches('\n');
+                        let non_framing = if prefix.trim().is_empty() {
+                            suffix.to_string()
+                        } else if suffix.is_empty() {
+                            prefix.trim_end().to_string()
+                        } else {
+                            format!("{}\n\n{}", prefix.trim_end(), suffix)
+                        };
+                        let non_framing_toks = estimate_domain_tokens(&non_framing);
+                        if non_framing_toks + 24 <= allowed_sys {
+                            let framing_budget = allowed_sys.saturating_sub(non_framing_toks + 8);
+                            let clipped_framing = clip_str_to_domain_token_budget(
+                                framing_block,
+                                framing_budget,
+                                false,
+                            );
+                            let rebuilt_framing = if clipped_framing.ends_with(FRAMING_END) {
+                                clipped_framing
+                            } else {
+                                format!("{}\n{FRAMING_END}", clipped_framing.trim_end())
+                            };
+                            candidate = if prefix.trim().is_empty() {
+                                format!("{rebuilt_framing}\n\n{suffix}")
+                            } else {
+                                format!("{}\n\n{rebuilt_framing}\n\n{suffix}", prefix.trim_end())
+                            };
+                        } else {
+                            // Drop framing block first so task rules & JSON constraints stay intact.
+                            candidate = non_framing;
+                        }
+                    }
+                }
+            }
+
+            if estimate_domain_tokens(&candidate) > allowed_sys {
+                const JSON_RULE_MARKER: &str = "【JSON 输出硬约束】";
+                if let Some(json_idx) = candidate.find(JSON_RULE_MARKER) {
+                    let head = &candidate[..json_idx];
+                    let tail = &candidate[json_idx..];
+                    let tail_toks = estimate_domain_tokens(tail);
+                    if tail_toks + 16 < allowed_sys {
+                        let head_budget = allowed_sys.saturating_sub(tail_toks + 4);
+                        let clipped_head =
+                            clip_str_to_domain_token_budget(head, head_budget, false);
+                        candidate = format!("{}\n\n{tail}", clipped_head.trim_end());
+                    } else {
+                        candidate = clip_str_to_domain_token_budget(&candidate, allowed_sys, true);
+                    }
+                } else {
+                    candidate = clip_str_to_domain_token_budget(&candidate, allowed_sys, false);
+                }
+            }
+
+            sys_msg["content"] = Value::String(candidate);
             after_tokens = estimate_sidecar_messages_tokens(messages);
         }
     }
@@ -6263,6 +6606,7 @@ impl TheaterManager {
                 manual_recent,
             );
             let incremental_turns = turn_batch.excerpts;
+            let covered_node_ids = turn_batch.covered_node_ids;
             let covered_bookmark_id = turn_batch
                 .covered_last_node_id
                 .unwrap_or_else(|| resolved_leaf_id.clone());
@@ -6289,6 +6633,7 @@ impl TheaterManager {
                 &card,
                 &worldbooks,
                 &branch_nodes,
+                &covered_node_ids,
                 &resolved_leaf_id,
                 &branch_state,
                 task,
@@ -6315,12 +6660,14 @@ impl TheaterManager {
             );
 
             let mut four_messages = build_living_mind_four_analyzer_messages(
+                &analyzer_cfg,
                 task,
                 &card,
                 &persona,
                 &worldbooks,
                 &working_journal,
                 &ancestor_node_ids,
+                &covered_node_ids,
                 latest_stat_data,
                 &commitments_summary,
                 &lore_context,
@@ -6333,6 +6680,11 @@ impl TheaterManager {
             let _ = enforce_sidecar_total_input_token_budget(
                 &mut framed_messages,
                 total_input_token_budget,
+            );
+            let citable_evidence_ids = extract_surviving_citable_evidence_ids(
+                &framed_messages,
+                &working_journal,
+                &ancestor_node_ids,
             );
 
             let mut sampling = crate::domain::stage::SamplingParams::default();
@@ -6477,12 +6829,13 @@ impl TheaterManager {
                 let mut rejected_reasons: Vec<String> = Vec::new();
                 for actor_delta in parsed_deltas {
                     let aid = actor_delta.actor_id.clone();
-                    match validate_and_apply_analyzer_delta(
+                    match validate_and_apply_analyzer_delta_with_citable_evidence(
                         journal,
                         &live_ancestor_ids,
                         &resolved_leaf_id,
                         source_fp_str.as_deref(),
                         &player_name_filters,
+                        Some(&citable_evidence_ids),
                         actor_delta,
                     ) {
                         Ok(true) => applied_count += 1,
@@ -9918,9 +10271,29 @@ mod proxy_guard_tests {
             default_user_persona, living_mind_four_persona_analyzer_config, CharacterCard,
             TheaterMindJournal,
         };
-        let mut stale_cfg = living_mind_four_persona_analyzer_config();
-        stale_cfg.tasks[0].prompt_template =
-            "旧版四元提示词：仅输出 recordObservation 与 proposeEvent。".into();
+
+        let shipped_v1 = concat!(
+            "你是「四元意识」增量侧写分析器。请结合角色原始设定、已激活世界书片段、既有四元意识状态与本轮增量剧情，仅针对当前在场或剧情强关联的非玩家角色（NPC，按「【角色名】」对应的 actorId）输出**严格 JSON** 增量操作。\n",
+            "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
+            "【忠于原作与差异保留】完整保留角色设定中的真实动机、极端偏爱或执念、内在矛盾、个人例外与作者定义的条件变化；切勿由爱慕直接推出忠诚，也切勿由冷淡或拒绝默认推出降温或疏离；严禁凭空编造未发生的场外结果或单方面确认重大转折。\n",
+            "【四元轴定义】\n",
+            "- field（眼里的世界）：该角色默认的世界秩序、因果预期、社会约束与可想象的例外；\n",
+            "- ontology（不可替代之物）：构成其自我认同的核心执着、底线与并存矛盾；\n",
+            "- epistemology（知情与诠释）：亲历事实、传闻来源、明确疑问、误判与自我认知；\n",
+            "- teleology（追求与底线）：口头与实际目标、义务、可接受手段与红线。\n",
+            "【严格 JSON 契约（禁止输出 JSON 以外的解释文字）】\n",
+            "顶层必须为 {\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。\n",
+            "当证据不足或无有效变化时，允许返回空数组 \"ops\": [] 或使用 {\"op\": \"noOp\", \"reason\": \"...\"}。\n",
+            "仅允许使用以下 7 种 op（严禁输出锁、手动编辑、确认/撤回事件或结算议程等特权操作）：\n",
+            "1. recordObservation: {op, claimId, axis(field|ontology|epistemology|teleology), targetId?, conditions?, text, basis, evidenceIds, stability(tentative|habitual|identity_bound|author_fixed), resistanceFactors?}\n",
+            "2. recordTension: {op, claimId, counterexample, evidenceIds, resistanceFactor?}\n",
+            "3. proposeInterpretation: {op, interpretationId, hypothesis, alternatives, supportEvidenceIds, counterEvidenceIds, awareness(avowed|implicit_hypothesis|recognized), directorOnly}（未自知动机必须标 awareness=\"implicit_hypothesis\" 且 directorOnly=true）\n",
+            "4. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（未知秘密不得写入禁止词）\n",
+            "5. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
+            "6. proposeEvent: {op, eventId, originNodeIds, recognizedAtNodeId?, beforeClaims, afterClaims, retainedClaims, reinterpretsEvidenceIds, failingAssumption, distinguishingChoice}（必须同时写明失效前提 failingAssumption 与可区分战术顺从的后续选择 distinguishingChoice，仅作提议等待导演审阅）\n",
+            "7. noOp: {op, reason?}\n",
+            "所有 evidenceIds 必须引用输入上下文中真实存在的有效证据 ID；每条文本保持精炼客观，严禁堆砌抒情套话。"
+        );
 
         let card: CharacterCard = serde_json::from_value(serde_json::json!({
             "id": "card_yuzuki",
@@ -9934,12 +10307,18 @@ mod proxy_guard_tests {
         .unwrap();
         let persona = default_user_persona();
         let journal = TheaterMindJournal::default();
+
+        // 1. Untouched shipped V1 built-in snapshot auto-upgrades to current V3 prompt.
+        let mut stale_cfg = living_mind_four_persona_analyzer_config();
+        stale_cfg.tasks[0].prompt_template = shipped_v1.into();
         let messages = super::build_living_mind_four_analyzer_messages(
+            &stale_cfg,
             &stale_cfg.tasks[0],
             &card,
             &persona,
             &[],
             &journal,
+            &[],
             &[],
             None,
             "",
@@ -9956,11 +10335,499 @@ mod proxy_guard_tests {
             sys_content.contains("updateIdeologyDomain")
                 && sys_content.contains("updateErosAxis")
                 && sys_content.contains("fieldology"),
-            "stale persisted mind_four_journal snapshot must auto-upgrade to current built-in prompt"
+            "stale persisted built-in V1 snapshot must auto-upgrade to current V3 prompt"
         );
         assert!(
-            !sys_content.contains("旧版四元提示词"),
-            "stale legacy prompt text must not be sent to the analyzer LLM"
+            !sys_content.contains("1. recordObservation:"),
+            "stale V1 built-in prompt text must not be sent to the analyzer LLM"
+        );
+
+        // 1b. Untouched shipped V2 built-in snapshot also auto-upgrades to current V3 prompt.
+        let shipped_v2 = concat!(
+            "你是 Theater「四元意识」动态意识形态分析器。你的任务不是复述剧情、也不是记录外貌道具，而是刻画每个在场或强关联 NPC 的**活人意识形态结构、内部张力与动态滑动**（含重点的**爱欲与亲密结构**）。\n",
+            "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
+            "【忠于原作与差异保留】完整保留角色设定中的真实动机、极端偏爱、执念、背德/占有/支配/臣服欲、内在矛盾与作者条件；切勿由爱慕推出忠诚，也切勿由冷淡/抗拒推出降温；切勿对任何性、爱、禁忌或暗面设定做道德化说教或淡化。\n",
+            "【动态张力与滑动框架（禁止把活人钉死在静态标签上）】\n",
+            "每个论域都由四个结构吸引极持续拉扯：order（秩序：封闭规则、稳态实体、透明映射、维稳循环）、conflict（冲突：二元撕裂、权力对抗、症候怀疑、破局交锋）、center（中心：唯一对象/誓约/主能指锚点、主体先验统摄、居中调和）、void（虚无：规则失锚断裂、去实体流变、直觉解构/假象穿透、驱动短路与自我消耗）。\n",
+            "用 tension={primary, pulling?, motion} 描述当下流动：primary=当前占上风的底盘极；pulling=正在把它往外拉的对立极（可省略或 null，不得与 primary 相同）；motion=anchored(固守)|oscillating(两极震荡)|sliding(持续向牵引极滑移)|rupturing(逼近翻转临界)。\n",
+            "【四论域精确边界（每域只维护唯一一份当前生效态，直接覆写旧态，严禁堆叠互相打架的旧论断）】\n",
+            "1. fieldology（场域论）：世界默认运转前提与隐性规则(worldHorizon，含道德/婚姻/契约/权力大他者凝视与表里双轨规则)；可想象边界与思考前即排除的禁忌(boundaryAndTaboo)；正在撕裂规则、推动场域滑动的裂缝(fieldFissure)。\n",
+            "2. ontology（本体论）：不可交易的硬现实 vs 降格为表象/工具的东西(realVsFacade，如真心归属 vs 肉体/体面/侍奉表象的切分)；「我之为我」的存有支点(selfAnchor，非性格形容词)；正在侵蚀真/假切分或存有支点的本体矛盾(ontologicalFissure)。\n",
+            "3. epistemology（认识论）：真值判准与主导解码滤镜(truthAndLens，如怎么判定对方是否真爱/是否在算计)；拉康式否认与合理化防线(disavowalDefense，「我知道[反例]，但仍然[辩护]……」)；这套滤镜必然遮蔽的结构性盲区(blindSpot)。\n",
+            "4. teleology（目的论）：终极合法性与价值归宿(ultimateTelos)；承压时优先牺牲的代价 vs 触碰即崩解/反扑的硬红线(sacrificeAndRedline)；意识宣称目标 vs 深层重复驱动的拉扯(avowedVsDrive)。\n",
+            "【重点：爱欲与亲密结构（updateErosAxis）】\n",
+            "凡与「{{user}}」或他人存在恋爱、暧昧、占有、嫉妒、背德、支配/臣服、性张力或亲密纠缠的 NPC，**必须**输出 updateErosAxis（纯无亲密关系的路人或纯政治对手可省略）：\n",
+            "- tension：爱欲结构自身的极性张力与滑动；\n",
+            "- loveVsLustSplit：爱与性的关系结构（灵肉合一 / 肉体与真心切割 / 越爱越羞辱或越禁忌越兴奋 / 性作为留住爱、献祭或掌控关系的筹码）；\n",
+            "- desireVsJouissance：情感渴望（向对象索取什么爱、唯一偏爱或安全感）vs 享乐驱动（身体/潜意识反复沉溺于哪种带羞耻、越界、支配或屈服色彩的享乐循环）；\n",
+            "- intimacyTabooAndTrigger：亲密底线、羞耻防线与会直接击穿防线引发嫉妒/溃堤/失控或反扑的开关。\n",
+            "【严禁污染红线（违反即废稿）】\n",
+            "- 严禁写入外貌、衣着、身体改造细节、道具或数值（如纹身、耳环、发色、服饰、敏感度、好感度、性交次数——这些归状态栏）；\n",
+            "- 严禁写入静态性格标签或日常嗜好（如「清冷」「爱吃甜食」）；\n",
+            "- 严禁写成单幕剧情复述或日常琐事（如「第3幕提出某事」「第12幕把书锁进抽屉」「做晚饭」「递毛巾」）；\n",
+            "- 槽位正文使用直白、锋利、贴合角色语境的自然语言描述（避免堆砌「大他者」「拉康」「本体论」等空洞学术套话），以便后续直接驱动高质量扮演。\n",
+            "【严格 JSON 契约（禁止输出 JSON 以外的任何文字）】\n",
+            "顶层必须为 {\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。\n",
+            "证据不足或无实质变化时返回 \"ops\": [] 或 {\"op\": \"noOp\", \"reason\": \"...\"}。仅允许使用以下 5 种 op：\n",
+            "1. updateIdeologyDomain: {op, axis(fieldology|ontology|epistemology|teleology), tension:{primary(order|conflict|center|void), pulling?, motion(anchored|oscillating|sliding|rupturing)}, foundation, anchorOrBoundary, fissureOrTension, causalLoop?(一句跨论域咬合动力学), failingPremise?(仅在发生张力滑动/翻转时填失灵旧前提), shiftSummary?(仅在滑动时填一句话演进摘要), evidenceIds}\n",
+            "2. updateErosAxis: {op, tension:{primary, pulling?, motion}, loveVsLustSplit, desireVsJouissance, intimacyTabooAndTrigger, failingPremise?, shiftSummary?, evidenceIds}\n",
+            "3. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（仅记录关键已知/未知/误判边界；未知秘密严禁写入禁止词）\n",
+            "4. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
+            "5. noOp: {op, reason?}\n",
+            "所有 evidenceIds 必须引用输入上下文中真实存在的有效证据 ID；每项表述精炼锋利（建议 40-140 字）。"
+        );
+        let mut stale_v2_cfg = living_mind_four_persona_analyzer_config();
+        stale_v2_cfg.tasks[0].prompt_template = shipped_v2.into();
+        let v2_messages = super::build_living_mind_four_analyzer_messages(
+            &stale_v2_cfg,
+            &stale_v2_cfg.tasks[0],
+            &card,
+            &persona,
+            &[],
+            &journal,
+            &[],
+            &[],
+            None,
+            "",
+            "",
+            "",
+            &["第1幕：客厅对话".to_string()],
+            &["龙傲天"],
+        );
+        let v2_sys = v2_messages[0]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            !v2_sys.contains("**必须**输出 updateErosAxis"),
+            "stale shipped V2 built-in snapshot must auto-upgrade to V3 (no forced Eros)"
+        );
+
+        // 2. M13: User-edited custom prompt on `mind_four_journal` must NOT be overwritten.
+        let mut custom_cfg = living_mind_four_persona_analyzer_config();
+        custom_cfg.tasks[0].prompt_template =
+            "用户自定义的四元侧写提示词：只关注债务与家族契约。".into();
+        let custom_messages = super::build_living_mind_four_analyzer_messages(
+            &custom_cfg,
+            &custom_cfg.tasks[0],
+            &card,
+            &persona,
+            &[],
+            &journal,
+            &[],
+            &[],
+            None,
+            "",
+            "",
+            "",
+            &["第1幕：客厅对话".to_string()],
+            &["龙傲天"],
+        );
+        let custom_sys = custom_messages[0]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            custom_sys.contains("用户自定义的四元侧写提示词：只关注债务与家族契约。"),
+            "user-edited custom prompt_template must be preserved verbatim"
+        );
+        assert!(
+            !custom_sys.contains("updateIdeologyDomain"),
+            "custom prompt must not be silently replaced by built-in V3 prompt"
+        );
+
+        // 3. M13: RUBY / non-builtin template provenance must NOT be overwritten even if empty.
+        let mut ruby_cfg = living_mind_four_persona_analyzer_config();
+        ruby_cfg.template_id = Some("ruby".into());
+        ruby_cfg.source_label = "RUBY-Custom".into();
+        ruby_cfg.tasks[0].prompt_template = "RUBY 专属任务指令".into();
+        let ruby_messages = super::build_living_mind_four_analyzer_messages(
+            &ruby_cfg,
+            &ruby_cfg.tasks[0],
+            &card,
+            &persona,
+            &[],
+            &journal,
+            &[],
+            &[],
+            None,
+            "",
+            "",
+            "",
+            &["第1幕：客厅对话".to_string()],
+            &["龙傲天"],
+        );
+        let ruby_sys = ruby_messages[0]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(ruby_sys.contains("RUBY 专属任务指令"));
+    }
+
+    #[test]
+    fn batch_a_m03_mixed_eros_readback_retains_surviving_legacy_claims() {
+        use crate::domain::stage::living_mind::{
+            TheaterIdeologyMotion, TheaterIdeologyPole, TheaterIdeologyTension, TheaterMindAxis,
+            TheaterMindDelta, TheaterMindDeltaOp, TheaterMindStabilityKind,
+        };
+        use crate::domain::stage::{
+            default_user_persona, living_mind_four_persona_analyzer_config, CharacterCard,
+            TheaterMindActorRef, TheaterMindEvidenceRef, TheaterMindJournal,
+        };
+
+        let mut journal = TheaterMindJournal::default();
+        journal.actors.push(TheaterMindActorRef {
+            actor_id: "actor_yuzuki".into(),
+            author_entity_id: None,
+            canonical_name: "结月缘".into(),
+            aliases: Vec::new(),
+            source: "card".into(),
+            first_seen_node_id: Some("n1".into()),
+        });
+        journal.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_node_n1".into(),
+            kind: "scene".into(),
+            source_id: "node:n1".into(),
+            source_revision: "1".into(),
+            node_id: Some("n1".into()),
+            scope: "scene".into(),
+            owner: "结月缘".into(),
+            excerpt: "她守着家族契约，同时在私下表现出强烈占有欲。".into(),
+            invalidated: false,
+        });
+        // Seed a legacy ontology claim + an Eros-only dynamic op.
+        journal.deltas.push(TheaterMindDelta {
+            id: "d1".into(),
+            node_id: "n1".into(),
+            actor_id: "actor_yuzuki".into(),
+            base_revision: 0,
+            revision: 1,
+            ops: vec![
+                TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "legacy_ont_1".into(),
+                    axis: TheaterMindAxis::Ontology,
+                    target_id: None,
+                    conditions: None,
+                    text: "绝不交出母亲留下的怀表，视其为自我存续支点。".into(),
+                    basis: "scene".into(),
+                    evidence_ids: vec!["ev_node_n1".into()],
+                    stability: TheaterMindStabilityKind::IdentityBound,
+                    resistance_factors: Vec::new(),
+                },
+                TheaterMindDeltaOp::UpdateErosAxis {
+                    tension: TheaterIdeologyTension {
+                        primary: TheaterIdeologyPole::Center,
+                        pulling: Some(TheaterIdeologyPole::Conflict),
+                        motion: TheaterIdeologyMotion::Oscillating,
+                    },
+                    tension_patch: None,
+                    love_vs_lust_split: "只对唯一对象敞开亲密，拒绝条件更优替代者。".into(),
+                    desire_vs_jouissance: "嘴上克制，却反复试探对方偏爱。".into(),
+                    intimacy_taboo_and_trigger: "被拿来与他人比较会立刻触发冷战。".into(),
+                    failing_premise: None,
+                    shift_summary: None,
+                    evidence_ids: vec!["ev_node_n1".into()],
+                },
+            ],
+            request_id: "req_1".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 1,
+        });
+
+        let cfg = living_mind_four_persona_analyzer_config();
+        let card: CharacterCard = serde_json::from_value(serde_json::json!({
+            "id": "card_yuzuki",
+            "name": "结月缘",
+            "description": "歌姬",
+            "personality": "",
+            "firstMessage": "",
+            "scenario": "",
+            "lorebook": []
+        }))
+        .unwrap();
+        let persona = default_user_persona();
+        let messages = super::build_living_mind_four_analyzer_messages(
+            &cfg,
+            &cfg.tasks[0],
+            &card,
+            &persona,
+            &[],
+            &journal,
+            &["n1".to_string()],
+            &["n1".to_string()],
+            None,
+            "",
+            "",
+            "",
+            &["第2幕：晚宴对话".to_string()],
+            &["龙傲天"],
+        );
+        let user_content = messages[1]
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            user_content.contains("domain[eros]"),
+            "dynamic Eros state must appear in analyzer readback"
+        );
+        assert!(
+            user_content.contains("claim[legacy_ont_1]")
+                && user_content.contains("母亲留下的怀表"),
+            "Eros-only dynamic state must NOT hide surviving legacy claims in analyzer readback"
+        );
+    }
+
+    #[test]
+    fn batch_a_m04_evidence_quota_keeps_latest_turn_and_post_trim_rejects_dropped_or_sibling_ids() {
+        use crate::domain::stage::living_mind::{
+            validate_and_apply_analyzer_delta_with_citable_evidence, TheaterMindAxis,
+            TheaterMindDelta, TheaterMindDeltaOp, TheaterMindStabilityKind,
+        };
+        use crate::domain::stage::{
+            default_user_persona, living_mind_four_persona_analyzer_config, CharacterCard,
+            TheaterMindActorRef, TheaterMindEvidenceRef, TheaterMindJournal,
+        };
+
+        let mut journal = TheaterMindJournal::default();
+        journal.actors.push(TheaterMindActorRef {
+            actor_id: "actor_yuzuki".into(),
+            author_entity_id: None,
+            canonical_name: "结月缘".into(),
+            aliases: Vec::new(),
+            source: "card".into(),
+            first_seen_node_id: Some("n1".into()),
+        });
+
+        let mut ancestor_ids = Vec::new();
+        for i in 1..=40 {
+            let nid = format!("n{i}");
+            ancestor_ids.push(nid.clone());
+            journal.evidence.push(TheaterMindEvidenceRef {
+                id: format!("ev_node_{nid}"),
+                kind: "scene".into(),
+                source_id: format!("node:{nid}"),
+                source_revision: "1".into(),
+                node_id: Some(nid),
+                scope: "scene".into(),
+                owner: "结月缘".into(),
+                excerpt: format!("第 {i} 幕现场互动摘录，包含关键对话与动作细节。"),
+                invalidated: false,
+            });
+        }
+        // Add a sibling-branch evidence item not on ancestor_ids, plus card bio author source.
+        journal.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_node_sibling_99".into(),
+            kind: "scene".into(),
+            source_id: "node:sibling_99".into(),
+            source_revision: "1".into(),
+            node_id: Some("sibling_99".into()),
+            scope: "scene".into(),
+            owner: "结月缘".into(),
+            excerpt: "平行分支中的未发生事件".into(),
+            invalidated: false,
+        });
+        journal.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_card_bio".into(),
+            kind: "card".into(),
+            source_id: "card:card_yuzuki".into(),
+            source_revision: "1".into(),
+            node_id: None,
+            scope: "card".into(),
+            owner: "结月缘".into(),
+            excerpt: "角色卡核心设定".into(),
+            invalidated: false,
+        });
+
+        let cfg = living_mind_four_persona_analyzer_config();
+        let card: CharacterCard = serde_json::from_value(serde_json::json!({
+            "id": "card_yuzuki",
+            "name": "结月缘",
+            "description": "歌姬",
+            "personality": "",
+            "firstMessage": "",
+            "scenario": "",
+            "lorebook": []
+        }))
+        .unwrap();
+        let persona = default_user_persona();
+        let covered = vec!["n40".to_string(), "n39".to_string()];
+        let messages = super::build_living_mind_four_analyzer_messages(
+            &cfg,
+            &cfg.tasks[0],
+            &card,
+            &persona,
+            &[],
+            &journal,
+            &ancestor_ids,
+            &covered,
+            None,
+            "",
+            "",
+            "",
+            &["第40幕：最新冲突".to_string()],
+            &["龙傲天"],
+        );
+
+        let citable =
+            super::extract_surviving_citable_evidence_ids(&messages, &journal, &ancestor_ids);
+        assert!(citable.len() <= 24, "citable evidence must respect 24 cap");
+        assert!(
+            citable.contains("ev_node_n40") && citable.contains("ev_node_n39"),
+            "quota selector must keep newest covered turn nodes despite 40 older evidence rows"
+        );
+        assert!(
+            citable.contains("ev_card_bio"),
+            "quota selector must reserve author source slot"
+        );
+        assert!(
+            !citable.contains("ev_node_sibling_99"),
+            "sibling-branch evidence must never appear in citable IDs"
+        );
+        assert!(
+            !citable.contains("ev_node_n1"),
+            "oldest unreferenced evidence n1 should be displaced by quota"
+        );
+
+        // Delta citing trimmed/omitted `ev_node_n1` must be rejected by post-trim validation.
+        let dropped_delta = TheaterMindDelta {
+            id: "d_dropped".into(),
+            node_id: "n40".into(),
+            actor_id: "actor_yuzuki".into(),
+            base_revision: 0,
+            revision: 1,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c_dropped".into(),
+                axis: TheaterMindAxis::Field,
+                target_id: None,
+                conditions: None,
+                text: "引用了被配额淘汰的旧证据".into(),
+                basis: "scene".into(),
+                evidence_ids: vec!["ev_node_n1".into()],
+                stability: TheaterMindStabilityKind::Tentative,
+                resistance_factors: Vec::new(),
+            }],
+            request_id: "req_drop".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 2,
+        };
+        assert!(
+            validate_and_apply_analyzer_delta_with_citable_evidence(
+                &mut journal,
+                &ancestor_ids,
+                "n40",
+                None,
+                &["龙傲天"],
+                Some(&citable),
+                dropped_delta,
+            )
+            .is_err(),
+            "post-trim validation must reject evidence IDs absent from surviving prompt list"
+        );
+
+        // Delta citing sibling-branch evidence must also be rejected.
+        let sibling_delta = TheaterMindDelta {
+            id: "d_sib".into(),
+            node_id: "n40".into(),
+            actor_id: "actor_yuzuki".into(),
+            base_revision: 0,
+            revision: 1,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c_sib".into(),
+                axis: TheaterMindAxis::Field,
+                target_id: None,
+                conditions: None,
+                text: "引用了平行分支证据".into(),
+                basis: "scene".into(),
+                evidence_ids: vec!["ev_node_sibling_99".into()],
+                stability: TheaterMindStabilityKind::Tentative,
+                resistance_factors: Vec::new(),
+            }],
+            request_id: "req_sib".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 3,
+        };
+        assert!(
+            validate_and_apply_analyzer_delta_with_citable_evidence(
+                &mut journal,
+                &ancestor_ids,
+                "n40",
+                None,
+                &["龙傲天"],
+                Some(&citable),
+                sibling_delta,
+            )
+            .is_err(),
+            "post-trim validation must reject sibling-branch evidence"
+        );
+
+        // Delta citing surviving `ev_node_n40` must succeed.
+        let ok_delta = TheaterMindDelta {
+            id: "d_ok".into(),
+            node_id: "n40".into(),
+            actor_id: "actor_yuzuki".into(),
+            base_revision: 0,
+            revision: 1,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c_ok".into(),
+                axis: TheaterMindAxis::Field,
+                target_id: None,
+                conditions: None,
+                text: "依据当前最新一幕记录局部观察。".into(),
+                basis: "scene".into(),
+                evidence_ids: vec!["ev_node_n40".into()],
+                stability: TheaterMindStabilityKind::Tentative,
+                resistance_factors: Vec::new(),
+            }],
+            request_id: "req_ok".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 4,
+        };
+        assert!(
+            validate_and_apply_analyzer_delta_with_citable_evidence(
+                &mut journal,
+                &ancestor_ids,
+                "n40",
+                None,
+                &["龙傲天"],
+                Some(&citable),
+                ok_delta,
+            )
+            .unwrap(),
+            "surviving citable evidence ev_node_n40 must apply cleanly"
+        );
+    }
+
+    #[test]
+    fn sidecar_step3_budget_trim_trims_framing_before_trailing_json_constraints() {
+        let huge_framing = format!(
+            "[虚构创作语境授权 · 继承自预设「测试」]\n{}\n[/虚构创作语境授权]",
+            "长篇虚构创作许可条款。".repeat(260)
+        );
+        let task_body = "【侧写/辅助任务要求】\n四域分析核心指令。\n\n【JSON 输出硬约束】仅输出一个合法 JSON 对象，严禁额外正文。";
+        let mut messages = vec![
+            serde_json::json!({
+                "role": "system",
+                "content": format!("{huge_framing}\n\n{task_body}")
+            }),
+            serde_json::json!({
+                "role": "user",
+                "content": "### 最新增量剧情（共 1 幕）\n第1幕简短对话。"
+            }),
+        ];
+
+        // Budget large enough for task_body + user turn, but way smaller than huge_framing.
+        let (_, after_toks, trimmed) =
+            super::enforce_sidecar_total_input_token_budget(&mut messages, 180);
+        assert!(trimmed);
+        assert!(after_toks <= 180, "after_toks={after_toks} must fit <= 180");
+        let sys_after = messages[0]["content"].as_str().unwrap_or("");
+        assert!(
+            sys_after.contains("【JSON 输出硬约束】仅输出一个合法 JSON 对象"),
+            "Step 3 trim must preserve trailing JSON constraints by trimming/dropping framing first, got: {sys_after}"
         );
     }
 }

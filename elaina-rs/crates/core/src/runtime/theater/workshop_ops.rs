@@ -238,7 +238,14 @@ impl TheaterManager {
             AppError::NotFound(format!("未找到已配置的模型供应商：{eff_provider}"))
         })?;
 
-        let messages = build_card_copilot_messages(card, history, user_message, material_excerpt);
+        let preset_framing = {
+            let catalog = self.lock_catalog();
+            let persona = resolve_effective_persona(&catalog, None);
+            resolve_sidecar_preset_framing_for_card(&catalog, card, &persona)
+        };
+        let mut messages =
+            build_card_copilot_messages(card, history, user_message, material_excerpt);
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.7),
             max_tokens: Some(4096),

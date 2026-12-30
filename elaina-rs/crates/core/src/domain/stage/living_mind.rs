@@ -2,16 +2,18 @@
 //! guarded analyzer validation, stability/fissure/transformative `MindEvent` engine,
 //! bounded prose cue projection, director review actions, and conflict-preserving sync merge.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::budget::estimate_domain_tokens;
 use super::persona_analyzer::normalize_ontology_npc_key;
 use super::universal_state::TheaterAwarenessLevel;
 
 pub const THEATER_MIND_JOURNAL_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_LIVING_MIND_CUE_MAX_CHARS: usize = 1_400;
+pub const DEFAULT_LIVING_MIND_CUE_MAX_TOKENS: usize = 2_048;
 
 const MAX_MIND_OPS_PER_DELTA: usize = 16;
 const MAX_MIND_TEXT_CHARS: usize = 360;
@@ -100,6 +102,66 @@ impl TheaterIdeologyMotion {
             Self::Oscillating => "震荡",
             Self::Sliding => "滑移",
             Self::Rupturing => "临界",
+        }
+    }
+}
+
+/// Partial tension patch decoded from analyzer JSON BEFORE serde defaults fire.
+/// Preserves exact field presence so omitted or null fields never silently reset
+/// an established domain/eros tension vector to `Order + Anchored`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TheaterIdeologyTensionPatch {
+    pub primary: Option<TheaterIdeologyPole>,
+    /// `None` = key omitted (preserve existing `pulling`);
+    /// `Some(None)` = explicit `null`/`"none"` (clear `pulling`);
+    /// `Some(Some(pole))` = set `pulling` to `pole`.
+    pub pulling: Option<Option<TheaterIdeologyPole>>,
+    pub motion: Option<TheaterIdeologyMotion>,
+}
+
+impl TheaterIdeologyTensionPatch {
+    pub fn apply_to(self, base: TheaterIdeologyTension) -> TheaterIdeologyTension {
+        let primary = self.primary.unwrap_or(base.primary);
+        let pulling = match self.pulling {
+            Some(explicit) => explicit,
+            None => base.pulling,
+        };
+        let motion = self.motion.unwrap_or(base.motion);
+        TheaterIdeologyTension {
+            primary,
+            pulling,
+            motion,
+        }
+        .normalized()
+    }
+}
+
+fn deserialize_optional_nullable_pole<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<TheaterIdeologyPole>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<TheaterIdeologyPole>::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTensionPatch {
+    #[serde(default)]
+    primary: Option<TheaterIdeologyPole>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_pole")]
+    pulling: Option<Option<TheaterIdeologyPole>>,
+    #[serde(default)]
+    motion: Option<TheaterIdeologyMotion>,
+}
+
+impl From<RawTensionPatch> for TheaterIdeologyTensionPatch {
+    fn from(raw: RawTensionPatch) -> Self {
+        Self {
+            primary: raw.primary,
+            pulling: raw.pulling,
+            motion: raw.motion,
         }
     }
 }
@@ -690,6 +752,8 @@ pub enum TheaterMindDeltaOp {
         axis: TheaterMindAxis,
         #[serde(default)]
         tension: TheaterIdeologyTension,
+        #[serde(skip)]
+        tension_patch: Option<TheaterIdeologyTensionPatch>,
         #[serde(
             default,
             alias = "worldHorizon",
@@ -727,6 +791,8 @@ pub enum TheaterMindDeltaOp {
     UpdateErosAxis {
         #[serde(default)]
         tension: TheaterIdeologyTension,
+        #[serde(skip)]
+        tension_patch: Option<TheaterIdeologyTensionPatch>,
         #[serde(default)]
         love_vs_lust_split: String,
         #[serde(default)]
@@ -1658,6 +1724,7 @@ pub fn replay_mind_journal_for_path(
                     TheaterMindDeltaOp::UpdateIdeologyDomain {
                         axis,
                         tension,
+                        tension_patch,
                         foundation,
                         anchor_or_boundary,
                         fissure_or_tension,
@@ -1666,19 +1733,89 @@ pub fn replay_mind_journal_for_path(
                         shift_summary,
                         evidence_ids,
                     } => {
-                        let norm_tension = tension.normalized();
+                        // Lock check MUST precede `causal_loop` and all state writes (M02).
+                        let prev_snapshot = ideology.domain_ref(*axis).cloned();
+                        if prev_snapshot.as_ref().is_some_and(|e| e.manual_lock) && !is_director {
+                            continue;
+                        }
+                        let is_analyzer_origin = delta.origin == "analyzer";
                         if let Some(loop_text) = causal_loop
                             .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
-                            ideology.causal_loop = loop_text.to_string();
-                        }
-                        let prev_snapshot = ideology.domain_ref(*axis).cloned();
-                        if let Some(ref existing) = prev_snapshot {
-                            if existing.manual_lock && !is_director {
-                                continue;
+                            // Prevent analyzer causal_loop updates from bypassing any actor-level domain lock.
+                            let locked_blocks_loop = !is_director
+                                && ideology.locked_domain_count() > 0
+                                && !ideology.causal_loop.trim().is_empty();
+                            if !locked_blocks_loop {
+                                ideology.causal_loop = loop_text.to_string();
                             }
+                        }
+
+                        // Patch-safe merge: preserve established slots on blank inputs, and for ordinary
+                        // analyzer updates preserve established core `foundation` & `primary` pole
+                        // BEFORE calling `.normalized()` so a rejected primary flip never clears `pulling`.
+                        let norm_tension = match (&prev_snapshot, tension_patch) {
+                            (Some(existing), Some(patch)) if is_analyzer_origin => {
+                                TheaterIdeologyTensionPatch {
+                                    primary: None,
+                                    pulling: patch.pulling,
+                                    motion: patch.motion,
+                                }
+                                .apply_to(existing.tension)
+                            }
+                            (Some(existing), Some(patch)) => patch.apply_to(existing.tension),
+                            (None, Some(patch)) => {
+                                patch.apply_to(TheaterIdeologyTension::default())
+                            }
+                            (Some(existing), None) if is_analyzer_origin => {
+                                TheaterIdeologyTension {
+                                    primary: existing.tension.primary,
+                                    pulling: tension.pulling,
+                                    motion: tension.motion,
+                                }
+                                .normalized()
+                            }
+                            (_, None) => tension.normalized(),
+                        };
+
+                        let merged_foundation = match &prev_snapshot {
+                            Some(existing)
+                                if is_analyzer_origin && !existing.foundation.trim().is_empty() =>
+                            {
+                                existing.foundation.clone()
+                            }
+                            Some(existing) if foundation.trim().is_empty() => {
+                                existing.foundation.clone()
+                            }
+                            _ => foundation.trim().to_string(),
+                        };
+                        let merged_anchor = match &prev_snapshot {
+                            Some(existing) if anchor_or_boundary.trim().is_empty() => {
+                                existing.anchor_or_boundary.clone()
+                            }
+                            _ => anchor_or_boundary.trim().to_string(),
+                        };
+                        let merged_fissure = match &prev_snapshot {
+                            Some(existing) if fissure_or_tension.trim().is_empty() => {
+                                existing.fissure_or_tension.clone()
+                            }
+                            _ => fissure_or_tension.trim().to_string(),
+                        };
+                        let mut merged_ev = prev_snapshot
+                            .as_ref()
+                            .map(|e| {
+                                e.evidence_ids
+                                    .iter()
+                                    .filter(|id| !invalidated_evidence.contains(id.as_str()))
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        merge_unique_strings(&mut merged_ev, evidence_ids);
+
+                        if let Some(ref existing) = prev_snapshot {
                             let tension_changed = existing.tension != norm_tension;
                             let has_explicit_shift = failing_premise
                                 .as_deref()
@@ -1730,10 +1867,10 @@ pub fn replay_mind_journal_for_path(
                         *ideology.domain_mut(*axis) = Some(TheaterIdeologyDomainState {
                             axis: *axis,
                             tension: norm_tension,
-                            foundation: foundation.trim().to_string(),
-                            anchor_or_boundary: anchor_or_boundary.trim().to_string(),
-                            fissure_or_tension: fissure_or_tension.trim().to_string(),
-                            evidence_ids: evidence_ids.clone(),
+                            foundation: merged_foundation,
+                            anchor_or_boundary: merged_anchor,
+                            fissure_or_tension: merged_fissure,
+                            evidence_ids: merged_ev,
                             manual_lock: preserved_lock,
                             locked_by: preserved_locked_by,
                             revision: delta.revision,
@@ -1742,6 +1879,7 @@ pub fn replay_mind_journal_for_path(
                     }
                     TheaterMindDeltaOp::UpdateErosAxis {
                         tension,
+                        tension_patch,
                         love_vs_lust_split,
                         desire_vs_jouissance,
                         intimacy_taboo_and_trigger,
@@ -1749,11 +1887,48 @@ pub fn replay_mind_journal_for_path(
                         shift_summary,
                         evidence_ids,
                     } => {
-                        let norm_tension = tension.normalized();
-                        if let Some(existing) = ideology.eros.as_ref() {
-                            if existing.manual_lock && !is_director {
-                                continue;
+                        let prev_eros = ideology.eros.clone();
+                        if prev_eros.as_ref().is_some_and(|e| e.manual_lock) && !is_director {
+                            continue;
+                        }
+                        let norm_tension = match (&prev_eros, tension_patch) {
+                            (Some(existing), Some(patch)) => patch.apply_to(existing.tension),
+                            (None, Some(patch)) => {
+                                patch.apply_to(TheaterIdeologyTension::default())
                             }
+                            (_, None) => tension.normalized(),
+                        };
+                        let merged_split = match &prev_eros {
+                            Some(existing) if love_vs_lust_split.trim().is_empty() => {
+                                existing.love_vs_lust_split.clone()
+                            }
+                            _ => love_vs_lust_split.trim().to_string(),
+                        };
+                        let merged_desire = match &prev_eros {
+                            Some(existing) if desire_vs_jouissance.trim().is_empty() => {
+                                existing.desire_vs_jouissance.clone()
+                            }
+                            _ => desire_vs_jouissance.trim().to_string(),
+                        };
+                        let merged_taboo = match &prev_eros {
+                            Some(existing) if intimacy_taboo_and_trigger.trim().is_empty() => {
+                                existing.intimacy_taboo_and_trigger.clone()
+                            }
+                            _ => intimacy_taboo_and_trigger.trim().to_string(),
+                        };
+                        let mut merged_ev = prev_eros
+                            .as_ref()
+                            .map(|e| {
+                                e.evidence_ids
+                                    .iter()
+                                    .filter(|id| !invalidated_evidence.contains(id.as_str()))
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        merge_unique_strings(&mut merged_ev, evidence_ids);
+
+                        if let Some(ref existing) = prev_eros {
                             let tension_changed = existing.tension != norm_tension;
                             let has_explicit_shift = failing_premise
                                 .as_deref()
@@ -1799,18 +1974,15 @@ pub fn replay_mind_journal_for_path(
                                 });
                             }
                         }
-                        let preserved_lock =
-                            ideology.eros.as_ref().is_some_and(|e| e.manual_lock);
+                        let preserved_lock = prev_eros.as_ref().is_some_and(|e| e.manual_lock);
                         let preserved_locked_by =
-                            ideology.eros.as_ref().and_then(|e| e.locked_by.clone());
+                            prev_eros.as_ref().and_then(|e| e.locked_by.clone());
                         ideology.eros = Some(TheaterMindErosAxis {
                             tension: norm_tension,
-                            love_vs_lust_split: love_vs_lust_split.trim().to_string(),
-                            desire_vs_jouissance: desire_vs_jouissance.trim().to_string(),
-                            intimacy_taboo_and_trigger: intimacy_taboo_and_trigger
-                                .trim()
-                                .to_string(),
-                            evidence_ids: evidence_ids.clone(),
+                            love_vs_lust_split: merged_split,
+                            desire_vs_jouissance: merged_desire,
+                            intimacy_taboo_and_trigger: merged_taboo,
+                            evidence_ids: merged_ev,
                             manual_lock: preserved_lock,
                             locked_by: preserved_locked_by,
                             revision: delta.revision,
@@ -2377,6 +2549,29 @@ pub fn validate_and_apply_analyzer_delta(
     expected_node_id: &str,
     expected_source_fingerprint: Option<&str>,
     player_names: &[&str],
+    delta: TheaterMindDelta,
+) -> Result<bool, String> {
+    validate_and_apply_analyzer_delta_with_citable_evidence(
+        journal,
+        ancestor_node_ids,
+        expected_node_id,
+        expected_source_fingerprint,
+        player_names,
+        None,
+        delta,
+    )
+}
+
+/// Validates and commits an analyzer (or non-director) `TheaterMindDelta` against active
+/// ancestry, optional post-trim citable evidence IDs, lock guards, non-core preservation,
+/// and patch-before-default normalization into complete stored deltas.
+pub fn validate_and_apply_analyzer_delta_with_citable_evidence(
+    journal: &mut TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    expected_node_id: &str,
+    expected_source_fingerprint: Option<&str>,
+    player_names: &[&str],
+    allowed_evidence_ids: Option<&HashSet<String>>,
     mut delta: TheaterMindDelta,
 ) -> Result<bool, String> {
     if delta.request_id.trim().is_empty() {
@@ -2441,7 +2636,7 @@ pub fn validate_and_apply_analyzer_delta(
         replay_mind_journal_for_path(journal, ancestor_node_ids, Some(&delta.actor_id), true)
             .into_iter()
             .next();
-    let current_actor_rev = current_view.map(|v| v.revision).unwrap_or(0);
+    let current_actor_rev = current_view.as_ref().map(|v| v.revision).unwrap_or(0);
     if delta.base_revision != current_actor_rev {
         return Err(format!(
             "stale base_revision for actor '{}': expected {}, got {}",
@@ -2449,7 +2644,7 @@ pub fn validate_and_apply_analyzer_delta(
         ));
     }
 
-    // 7. Evidence set & op count cap.
+    // 7. Evidence set (active ancestry + non-invalidated) & op count cap.
     if delta.ops.len() > MAX_MIND_OPS_PER_DELTA {
         return Err(format!(
             "delta ops count ({}) exceeds cap ({MAX_MIND_OPS_PER_DELTA})",
@@ -2461,29 +2656,57 @@ pub fn validate_and_apply_analyzer_delta(
     let valid_evidence_ids: HashSet<&str> = journal
         .evidence
         .iter()
-        .filter(|e| !e.invalidated && !invalidated.contains(&e.id))
+        .filter(|e| {
+            !e.invalidated
+                && !invalidated.contains(&e.id)
+                && e.node_id
+                    .as_deref()
+                    .map_or(true, |nid| ancestor_set.contains(nid))
+        })
         .map(|e| e.id.as_str())
         .collect();
 
-    let validate_evidence_refs = |refs: &[String]| -> Result<(), String> {
-        if refs.len() > MAX_MIND_LIST_ITEMS {
-            return Err(format!(
-                "evidenceIds count ({}) exceeds cap ({MAX_MIND_LIST_ITEMS})",
-                refs.len()
-            ));
-        }
-        for ev_id in refs {
-            if !valid_evidence_ids.contains(ev_id.as_str()) {
-                return Err(format!("unknown or invalidated evidence_id '{ev_id}'"));
-            }
-        }
-        Ok(())
-    };
-
     let is_analyzer = delta.origin == "analyzer";
 
-    // 8. Per-op authorization, schema, evidence, and length checks.
-    for op in &delta.ops {
+    let validate_evidence_refs =
+        |refs: &[String], require_non_empty: bool| -> Result<(), String> {
+            if require_non_empty && refs.is_empty() {
+                return Err("analyzer mutation requires at least one valid evidenceId".into());
+            }
+            if refs.len() > MAX_MIND_LIST_ITEMS {
+                return Err(format!(
+                    "evidenceIds count ({}) exceeds cap ({MAX_MIND_LIST_ITEMS})",
+                    refs.len()
+                ));
+            }
+            for ev_id in refs {
+                if !valid_evidence_ids.contains(ev_id.as_str()) {
+                    return Err(format!(
+                        "unknown, off-branch, or invalidated evidence_id '{ev_id}'"
+                    ));
+                }
+                if is_analyzer {
+                    if let Some(allowed) = allowed_evidence_ids {
+                        if !allowed.contains(ev_id.as_str()) {
+                            return Err(format!(
+                                "evidence_id '{ev_id}' is outside the active post-trim citable evidence list"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+
+    // Track evolving ideology state across multiple ops within the same delta so
+    // sequential patches normalize deterministically against active state.
+    let mut working_ideology = current_view
+        .as_ref()
+        .map(|v| v.ideology.clone())
+        .unwrap_or_default();
+
+    // 8. Per-op authorization, schema, evidence, lock, non-core, patch-merge, and length checks.
+    for op in &mut delta.ops {
         match op {
             TheaterMindDeltaOp::RecordObservation {
                 claim_id,
@@ -2504,7 +2727,7 @@ pub fn validate_and_apply_analyzer_delta(
                     check_text_len("claim conditions", cond, MAX_MIND_TEXT_CHARS)?;
                 }
                 check_list_caps("resistanceFactors", resistance_factors, MAX_MIND_TEXT_CHARS)?;
-                validate_evidence_refs(evidence_ids)?;
+                validate_evidence_refs(evidence_ids, is_analyzer)?;
             }
             TheaterMindDeltaOp::RecordTension {
                 claim_id,
@@ -2522,7 +2745,7 @@ pub fn validate_and_apply_analyzer_delta(
                 if let Some(rf) = resistance_factor {
                     check_text_len("resistanceFactor", rf, MAX_MIND_TEXT_CHARS)?;
                 }
-                validate_evidence_refs(evidence_ids)?;
+                validate_evidence_refs(evidence_ids, is_analyzer)?;
             }
             TheaterMindDeltaOp::ProposeInterpretation {
                 interpretation_id,
@@ -2545,12 +2768,13 @@ pub fn validate_and_apply_analyzer_delta(
                 )?;
                 check_text_len("hypothesis", hypothesis, MAX_MIND_TEXT_CHARS)?;
                 check_list_caps("alternatives", alternatives, MAX_MIND_TEXT_CHARS)?;
-                validate_evidence_refs(support_evidence_ids)?;
-                validate_evidence_refs(counter_evidence_ids)?;
+                validate_evidence_refs(support_evidence_ids, is_analyzer)?;
+                validate_evidence_refs(counter_evidence_ids, false)?;
             }
             TheaterMindDeltaOp::RecordBelief {
                 belief_id,
                 fact_ref,
+                level,
                 believed_detail,
                 open_question,
                 source,
@@ -2567,7 +2791,10 @@ pub fn validate_and_apply_analyzer_delta(
                     check_text_len("openQuestion", q, MAX_MIND_TEXT_CHARS)?;
                 }
                 check_text_len("belief source", source, MAX_MIND_TEXT_CHARS)?;
-                validate_evidence_refs(evidence_ids)?;
+                validate_evidence_refs(
+                    evidence_ids,
+                    is_analyzer && *level != TheaterAwarenessLevel::Unaware,
+                )?;
             }
             TheaterMindDeltaOp::SuggestAction {
                 agenda_id,
@@ -2607,7 +2834,7 @@ pub fn validate_and_apply_analyzer_delta(
                 check_list_caps("targetIds", target_ids, MAX_MIND_SHORT_TEXT_CHARS)?;
                 check_list_caps("preconditions", preconditions, MAX_MIND_TEXT_CHARS)?;
                 check_list_caps("disclosedTo", disclosed_to, MAX_MIND_SHORT_TEXT_CHARS)?;
-                validate_evidence_refs(evidence_ids)?;
+                validate_evidence_refs(evidence_ids, is_analyzer)?;
             }
             TheaterMindDeltaOp::ProposeEvent {
                 event_id,
@@ -2640,9 +2867,12 @@ pub fn validate_and_apply_analyzer_delta(
                 check_list_caps("beforeClaims", before_claims, MAX_MIND_TEXT_CHARS)?;
                 check_list_caps("afterClaims", after_claims, MAX_MIND_TEXT_CHARS)?;
                 check_list_caps("retainedClaims", retained_claims, MAX_MIND_TEXT_CHARS)?;
-                validate_evidence_refs(reinterprets_evidence_ids)?;
+                validate_evidence_refs(reinterprets_evidence_ids, is_analyzer)?;
             }
             TheaterMindDeltaOp::UpdateIdeologyDomain {
+                axis,
+                tension,
+                tension_patch,
                 foundation,
                 anchor_or_boundary,
                 fissure_or_tension,
@@ -2650,9 +2880,42 @@ pub fn validate_and_apply_analyzer_delta(
                 failing_premise,
                 shift_summary,
                 evidence_ids,
-                ..
             } => {
-                if foundation.trim().is_empty()
+                let existing = working_ideology.domain_ref(*axis).cloned();
+                let incoming_loop = causal_loop
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+
+                // M02: Block analyzer causal_loop mutation when target domain or actor-level
+                // lock forbids bypassing locked ideology state.
+                if is_analyzer {
+                    if let Some(ref loop_text) = incoming_loop {
+                        let target_locked = existing.as_ref().is_some_and(|e| e.manual_lock);
+                        let actor_locked_existing_loop = working_ideology.locked_domain_count() > 0
+                            && !working_ideology.causal_loop.trim().is_empty()
+                            && loop_text.as_str() != working_ideology.causal_loop.trim();
+                        if target_locked {
+                            return Err(format!(
+                                "cannot mutate causalLoop while ideology domain '{}' is manually locked",
+                                axis.as_key()
+                            ));
+                        }
+                        if actor_locked_existing_loop {
+                            return Err(
+                                "cannot overwrite causalLoop while an ideology domain is manually locked"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+
+                let has_tension_update = tension_patch.is_some_and(|p| {
+                    p.primary.is_some() || p.pulling.is_some() || p.motion.is_some()
+                });
+                if existing.is_none()
+                    && foundation.trim().is_empty()
                     && anchor_or_boundary.trim().is_empty()
                     && fissure_or_tension.trim().is_empty()
                 {
@@ -2660,6 +2923,29 @@ pub fn validate_and_apply_analyzer_delta(
                         "updateIdeologyDomain requires at least one non-empty domain slot".into(),
                     );
                 }
+                if existing.is_some()
+                    && !has_tension_update
+                    && foundation.trim().is_empty()
+                    && anchor_or_boundary.trim().is_empty()
+                    && fissure_or_tension.trim().is_empty()
+                    && incoming_loop.is_none()
+                    && failing_premise
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    && shift_summary
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                {
+                    return Err(
+                        "updateIdeologyDomain requires at least one non-empty domain slot or tension patch"
+                            .into(),
+                    );
+                }
+
                 check_text_len("ideology foundation", foundation, MAX_MIND_TEXT_CHARS)?;
                 check_text_len(
                     "ideology anchorOrBoundary",
@@ -2680,23 +2966,187 @@ pub fn validate_and_apply_analyzer_delta(
                 if let Some(ss) = shift_summary {
                     check_text_len("shiftSummary", ss, MAX_MIND_TEXT_CHARS)?;
                 }
-                validate_evidence_refs(evidence_ids)?;
+                validate_evidence_refs(evidence_ids, is_analyzer)?;
+
+                // Skip normalization/non-core rejection when target is locked (matches t12 lock-skip contract
+                // when no causal_loop bypass was attempted).
+                if let Some(ref ex) = existing {
+                    if ex.manual_lock && is_analyzer {
+                        *tension_patch = None;
+                        continue;
+                    }
+                }
+
+                // M01 + M06: Resolve partial patch against active state into a complete stored delta,
+                // enforcing non-core guard on established `foundation` & `primary` BEFORE applying
+                // `tension_patch` so a rejected `primary` flip equal to `existing.pulling` cannot
+                // accidentally clear `existing.pulling` during `.normalized()`.
+                let base_tension = existing.as_ref().map(|e| e.tension).unwrap_or_default();
+                let incoming_primary = match tension_patch {
+                    Some(patch) => patch.primary,
+                    None => Some(tension.primary),
+                };
+                let mut resolved_tension = match (&existing, *tension_patch) {
+                    (Some(_), Some(patch)) if is_analyzer => {
+                        let guarded_patch = TheaterIdeologyTensionPatch {
+                            primary: None,
+                            pulling: patch.pulling,
+                            motion: patch.motion,
+                        };
+                        guarded_patch.apply_to(base_tension)
+                    }
+                    (_, Some(patch)) => patch.apply_to(base_tension),
+                    (Some(ex), None) if is_analyzer => TheaterIdeologyTension {
+                        primary: ex.tension.primary,
+                        pulling: tension.pulling,
+                        motion: tension.motion,
+                    }
+                    .normalized(),
+                    (_, None) => tension.normalized(),
+                };
+
+                let mut resolved_foundation = foundation.trim().to_string();
+                let mut resolved_anchor = anchor_or_boundary.trim().to_string();
+                let mut resolved_fissure = fissure_or_tension.trim().to_string();
+
+                if let Some(ref ex) = existing {
+                    let has_established_foundation = !ex.foundation.trim().is_empty();
+                    let attempted_foundation_rewrite = is_analyzer
+                        && has_established_foundation
+                        && !resolved_foundation.is_empty()
+                        && resolved_foundation != ex.foundation.trim();
+                    let attempted_primary_flip = is_analyzer
+                        && incoming_primary.is_some_and(|p| p != ex.tension.primary);
+
+                    // Non-core guard: preserve established `foundation` & `primary` on ordinary analyzer updates.
+                    if is_analyzer {
+                        resolved_tension.primary = ex.tension.primary;
+                        resolved_tension = resolved_tension.normalized();
+                        if has_established_foundation {
+                            resolved_foundation = ex.foundation.clone();
+                        }
+                    } else if resolved_foundation.is_empty() {
+                        resolved_foundation = ex.foundation.clone();
+                    }
+
+                    if resolved_anchor.is_empty() {
+                        resolved_anchor = ex.anchor_or_boundary.clone();
+                    }
+                    if resolved_fissure.is_empty() {
+                        resolved_fissure = ex.fissure_or_tension.clone();
+                    }
+
+                    if attempted_foundation_rewrite || attempted_primary_flip {
+                        let local_changed = resolved_tension != ex.tension
+                            || resolved_anchor != ex.anchor_or_boundary
+                            || resolved_fissure != ex.fissure_or_tension
+                            || incoming_loop
+                                .as_deref()
+                                .is_some_and(|l| l != working_ideology.causal_loop.trim());
+                        if !local_changed {
+                            return Err(format!(
+                                "ordinary analyzer updateIdeologyDomain on '{}' cannot rewrite established foundation or flip primary pole without director/Event confirmation",
+                                axis.as_key()
+                            ));
+                        }
+                        let notice = "核心基底与主极已保留，需导演确认后方可改写";
+                        let updated_summary = match shift_summary
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(existing_sum) if !existing_sum.contains(notice) => {
+                                clamp_mind_prose(&format!("{existing_sum}（{notice}）"), MAX_MIND_TEXT_CHARS)
+                            }
+                            Some(existing_sum) => existing_sum.to_string(),
+                            None => notice.to_string(),
+                        };
+                        *shift_summary = Some(updated_summary);
+                    }
+
+                    // Merge core provenance with new evidence IDs without silently dropping core refs.
+                    let mut merged_ev: Vec<String> = ex
+                        .evidence_ids
+                        .iter()
+                        .filter(|id| valid_evidence_ids.contains(id.as_str()))
+                        .cloned()
+                        .collect();
+                    merge_unique_strings(&mut merged_ev, evidence_ids);
+                    if merged_ev.len() > MAX_MIND_LIST_ITEMS {
+                        return Err(format!(
+                            "merged core + new evidenceIds count ({}) for '{}' exceeds cap ({MAX_MIND_LIST_ITEMS}); core provenance cannot be dropped",
+                            merged_ev.len(),
+                            axis.as_key()
+                        ));
+                    }
+                    *evidence_ids = merged_ev;
+                }
+
+                // Store complete normalized delta so persisted logs remain self-contained for old readers.
+                *tension = resolved_tension;
+                *tension_patch = None;
+                *foundation = resolved_foundation.clone();
+                *anchor_or_boundary = resolved_anchor.clone();
+                *fissure_or_tension = resolved_fissure.clone();
+
+                if let Some(ref loop_text) = incoming_loop {
+                    working_ideology.causal_loop = loop_text.clone();
+                }
+                *working_ideology.domain_mut(*axis) = Some(TheaterIdeologyDomainState {
+                    axis: *axis,
+                    tension: resolved_tension,
+                    foundation: resolved_foundation,
+                    anchor_or_boundary: resolved_anchor,
+                    fissure_or_tension: resolved_fissure,
+                    evidence_ids: evidence_ids.clone(),
+                    manual_lock: existing.as_ref().is_some_and(|e| e.manual_lock),
+                    locked_by: existing.as_ref().and_then(|e| e.locked_by.clone()),
+                    revision: current_actor_rev + 1,
+                    updated_at_node_id: Some(delta.node_id.clone()),
+                });
             }
             TheaterMindDeltaOp::UpdateErosAxis {
+                tension,
+                tension_patch,
                 love_vs_lust_split,
                 desire_vs_jouissance,
                 intimacy_taboo_and_trigger,
                 failing_premise,
                 shift_summary,
                 evidence_ids,
-                ..
             } => {
-                if love_vs_lust_split.trim().is_empty()
+                let existing = working_ideology.eros.clone();
+                let has_tension_update = tension_patch.is_some_and(|p| {
+                    p.primary.is_some() || p.pulling.is_some() || p.motion.is_some()
+                });
+                if existing.is_none()
+                    && love_vs_lust_split.trim().is_empty()
                     && desire_vs_jouissance.trim().is_empty()
                     && intimacy_taboo_and_trigger.trim().is_empty()
                 {
                     return Err(
                         "updateErosAxis requires at least one non-empty eros slot".into(),
+                    );
+                }
+                if existing.is_some()
+                    && !has_tension_update
+                    && love_vs_lust_split.trim().is_empty()
+                    && desire_vs_jouissance.trim().is_empty()
+                    && intimacy_taboo_and_trigger.trim().is_empty()
+                    && failing_premise
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    && shift_summary
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                {
+                    return Err(
+                        "updateErosAxis requires at least one non-empty eros slot or tension patch"
+                            .into(),
                     );
                 }
                 check_text_len("loveVsLustSplit", love_vs_lust_split, MAX_MIND_TEXT_CHARS)?;
@@ -2716,7 +3166,67 @@ pub fn validate_and_apply_analyzer_delta(
                 if let Some(ss) = shift_summary {
                     check_text_len("shiftSummary", ss, MAX_MIND_TEXT_CHARS)?;
                 }
-                validate_evidence_refs(evidence_ids)?;
+                validate_evidence_refs(evidence_ids, is_analyzer)?;
+
+                if let Some(ref ex) = existing {
+                    if ex.manual_lock && is_analyzer {
+                        *tension_patch = None;
+                        continue;
+                    }
+                }
+
+                let base_tension = existing.as_ref().map(|e| e.tension).unwrap_or_default();
+                let resolved_tension = match tension_patch {
+                    Some(patch) => patch.apply_to(base_tension),
+                    None => tension.normalized(),
+                };
+                let mut resolved_split = love_vs_lust_split.trim().to_string();
+                let mut resolved_desire = desire_vs_jouissance.trim().to_string();
+                let mut resolved_taboo = intimacy_taboo_and_trigger.trim().to_string();
+
+                if let Some(ref ex) = existing {
+                    if resolved_split.is_empty() {
+                        resolved_split = ex.love_vs_lust_split.clone();
+                    }
+                    if resolved_desire.is_empty() {
+                        resolved_desire = ex.desire_vs_jouissance.clone();
+                    }
+                    if resolved_taboo.is_empty() {
+                        resolved_taboo = ex.intimacy_taboo_and_trigger.clone();
+                    }
+                    let mut merged_ev: Vec<String> = ex
+                        .evidence_ids
+                        .iter()
+                        .filter(|id| valid_evidence_ids.contains(id.as_str()))
+                        .cloned()
+                        .collect();
+                    merge_unique_strings(&mut merged_ev, evidence_ids);
+                    if merged_ev.len() > MAX_MIND_LIST_ITEMS {
+                        return Err(format!(
+                            "merged core + new evidenceIds count ({}) for 'eros' exceeds cap ({MAX_MIND_LIST_ITEMS}); core provenance cannot be dropped",
+                            merged_ev.len()
+                        ));
+                    }
+                    *evidence_ids = merged_ev;
+                }
+
+                *tension = resolved_tension;
+                *tension_patch = None;
+                *love_vs_lust_split = resolved_split.clone();
+                *desire_vs_jouissance = resolved_desire.clone();
+                *intimacy_taboo_and_trigger = resolved_taboo.clone();
+
+                working_ideology.eros = Some(TheaterMindErosAxis {
+                    tension: resolved_tension,
+                    love_vs_lust_split: resolved_split,
+                    desire_vs_jouissance: resolved_desire,
+                    intimacy_taboo_and_trigger: resolved_taboo,
+                    evidence_ids: evidence_ids.clone(),
+                    manual_lock: existing.as_ref().is_some_and(|e| e.manual_lock),
+                    locked_by: existing.as_ref().and_then(|e| e.locked_by.clone()),
+                    revision: current_actor_rev + 1,
+                    updated_at_node_id: Some(delta.node_id.clone()),
+                });
             }
             TheaterMindDeltaOp::ManualEditClaim { .. }
             | TheaterMindDeltaOp::DirectorConfirmEvent { .. }
@@ -3119,6 +3629,375 @@ pub fn apply_director_review_action(
     }
 }
 
+/// Returns active legacy `TheaterMindClaim`s that survive alongside dynamic `ideology` / `eros`
+/// domains (M03: unified mixed effective view shared across Director UI, analyzer readback,
+/// and `@D2` RP prompt projection).
+///
+/// A legacy claim survives if:
+/// 1. Its `axis` has no populated dynamic domain (so a single `eros` entry or partial dynamic
+///    domains NEVER suppress surviving legacy claims on uncovered axes), OR
+/// 2. The claim is targeted (`target_id`) or conditional (`conditions`), preserving object
+///    exceptions and situational rules even when an unscoped dynamic domain exists on that axis.
+pub fn surviving_legacy_claims_for_view(view: &TheaterMindActorView) -> Vec<&TheaterMindClaim> {
+    let domain_has_prose = |axis: TheaterMindAxis| -> bool {
+        view.ideology.domain_ref(axis).is_some_and(|d| {
+            !d.foundation.trim().is_empty()
+                || !d.anchor_or_boundary.trim().is_empty()
+                || !d.fissure_or_tension.trim().is_empty()
+        })
+    };
+    view.claims
+        .iter()
+        .filter(|c| {
+            if !c.active || c.text.trim().is_empty() {
+                return false;
+            }
+            let is_targeted_or_conditional = c
+                .target_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+                || c.conditions
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+            !domain_has_prose(c.axis) || is_targeted_or_conditional
+        })
+        .collect()
+}
+
+fn contains_negation_or_condition_marker(text: &str) -> bool {
+    const ZH_MARKERS: &[&str] = &[
+        "不", "非", "未", "无", "别", "绝", "禁", "除非", "但", "条件", "唯独", "除了", "仅当",
+        "只有", "切勿", "不能", "不可", "拒绝",
+    ];
+    if ZH_MARKERS.iter().any(|m| text.contains(m)) {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("only if") || lower.contains("can't") || lower.contains("won't") {
+        return true;
+    }
+    for token in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if matches!(
+            token,
+            "not" | "never" | "unless" | "except" | "without" | "cannot" | "forbid" | "refuse"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn dropped_suffix_qualifies_preceding(dropped: &str) -> bool {
+    let trimmed = dropped.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const QUALIFIERS: &[&str] = &[
+        "但", "除非", "不过", "然而", "条件", "（条件", "(条件", "唯独", "除了", "仅当", "只有",
+        "但是", "却", "反倒", "否则",
+    ];
+    if QUALIFIERS.iter().any(|q| trimmed.contains(q)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    ["unless", "except", "but ", "however", "only if", "not "]
+        .iter()
+        .any(|q| lower.contains(q))
+}
+
+fn split_complete_sentences(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    for (idx, ch) in text.char_indices() {
+        let is_zh_term = matches!(ch, '。' | '！' | '？' | '；');
+        let is_en_term = matches!(ch, '.' | '!' | '?' | ';')
+            && bytes
+                .get(idx + ch.len_utf8())
+                .map_or(true, |b| b.is_ascii_whitespace());
+        if is_zh_term || is_en_term {
+            let end = idx + ch.len_utf8();
+            let seg = text[start..end].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            start = end;
+        }
+    }
+    if start < text.len() {
+        let tail = text[start..].trim();
+        if !tail.is_empty() {
+            parts.push(tail);
+        }
+    }
+    parts
+}
+
+fn fit_cue_clause_negation_safe(
+    clause: &str,
+    budget_chars: usize,
+    budget_tokens: usize,
+    allow_plain_fallback: bool,
+) -> Option<String> {
+    if budget_chars < 4 || budget_tokens == 0 {
+        return None;
+    }
+    let fits = |s: &str| -> bool {
+        !s.is_empty()
+            && s.chars().count() <= budget_chars
+            && estimate_domain_tokens(s) <= budget_tokens
+    };
+    if fits(clause) {
+        return Some(clause.to_string());
+    }
+
+    // Try taking a prefix of complete sentences ONLY if the dropped suffix does NOT carry
+    // a contrastive/conditional qualifier that would alter or flip the retained prefix.
+    let sentences = split_complete_sentences(clause);
+    if sentences.len() > 1 {
+        let mut prefix = String::new();
+        let mut kept_count = 0usize;
+        for seg in &sentences {
+            let candidate = if prefix.is_empty() {
+                (*seg).to_string()
+            } else {
+                format!("{prefix}{seg}")
+            };
+            if fits(&candidate) {
+                prefix = candidate;
+                kept_count += 1;
+            } else {
+                break;
+            }
+        }
+        if kept_count > 0 && kept_count < sentences.len() {
+            let dropped = sentences[kept_count..].join("");
+            if !dropped_suffix_qualifies_preceding(&dropped) {
+                return Some(prefix);
+            }
+            // Dropped suffix qualifies/negates the prefix -> drop the entire clause!
+            return None;
+        }
+    }
+
+    // Never mid-sentence truncate any clause containing negation or condition markers.
+    if !allow_plain_fallback || contains_negation_or_condition_marker(clause) {
+        return None;
+    }
+
+    // Pure non-negated, unconditional fallback (only when actor has 0 cues emitted so far).
+    let mut cap = budget_chars;
+    while cap >= 4 {
+        let clipped = truncate_unicode_chars(clause, cap);
+        if !clipped.trim().is_empty() && fits(&clipped) {
+            return Some(clipped);
+        }
+        cap = cap.saturating_sub(8);
+    }
+    None
+}
+
+fn build_actor_priority_cue_clauses(view: &TheaterMindActorView) -> Vec<String> {
+    let mut priority_1: Vec<String> = Vec::new();
+    let mut priority_2: Vec<String> = Vec::new();
+    let mut priority_3: Vec<String> = Vec::new();
+
+    // Priority 1a: Scoped beliefs (omit `Unaware` unknown-unknowns so we never leak secrets).
+    for b in view.beliefs.iter().filter(|b| b.superseded_by.is_none()) {
+        let detail = b.believed_detail.trim();
+        let piece = match b.level {
+            TheaterAwarenessLevel::Known => (!detail.is_empty()).then(|| format!("已知：{detail}")),
+            TheaterAwarenessLevel::PartiallyInformed => {
+                let q = b
+                    .open_question
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match (detail.is_empty(), q) {
+                    (false, Some(q)) => Some(format!("线索：{detail}（疑问：{q}）")),
+                    (false, None) => Some(format!("部分得知：{detail}")),
+                    (true, Some(q)) => Some(format!("疑问：{q}")),
+                    (true, None) => None,
+                }
+            }
+            TheaterAwarenessLevel::Misled => {
+                (!detail.is_empty()).then(|| format!("误以为：{detail}"))
+            }
+            TheaterAwarenessLevel::Unaware => b
+                .open_question
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|q| format!("疑问：{q}")),
+        };
+        if let Some(p) = piece {
+            priority_1.push(format!("- 认知边界：{p}"));
+        }
+    }
+
+    // Priority 1b: Active grounded agendas (intent/opportunity/action only).
+    for a in view.agendas.iter().filter(|a| {
+        matches!(
+            a.status,
+            TheaterMindAgendaStatus::Intent
+                | TheaterMindAgendaStatus::Opportunity
+                | TheaterMindAgendaStatus::Action
+        ) && !a.intent.trim().is_empty()
+    }) {
+        priority_1.push(format!("- 当前动向：{}", a.intent.trim()));
+    }
+
+    // Priority 1c: Targeted or conditional surviving legacy claims (object exceptions & conditions).
+    let surviving_legacy = surviving_legacy_claims_for_view(view);
+    for c in &surviving_legacy {
+        let is_scoped = c
+            .target_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            || c.conditions
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+        if is_scoped {
+            let mut piece = c.text.trim().to_string();
+            if let Some(cond) = c
+                .conditions
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                piece.push_str(&format!("（条件：{cond}）"));
+            }
+            priority_1.push(format!("- {}：{piece}", c.axis.cue_label_zh()));
+        }
+    }
+
+    // Priority 2: Unified per-axis dynamic ideology OR surviving unscoped legacy claims (strictly zero-jargon).
+    let join_parts = |parts: &[(&str, &str)]| -> String {
+        parts
+            .iter()
+            .filter_map(|(k, v)| {
+                let vt = v.trim();
+                if vt.is_empty() {
+                    None
+                } else if k.is_empty() {
+                    Some(vt.to_string())
+                } else {
+                    Some(format!("{k}{vt}"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("；")
+    };
+
+    for axis in [
+        TheaterMindAxis::Field,
+        TheaterMindAxis::Ontology,
+        TheaterMindAxis::Epistemology,
+        TheaterMindAxis::Teleology,
+    ] {
+        let dynamic_line = match axis {
+            TheaterMindAxis::Field => view.ideology.fieldology.as_ref().and_then(|field| {
+                let s = join_parts(&[
+                    ("", &field.foundation),
+                    ("忌讳与边界：", &field.anchor_or_boundary),
+                    ("当下松动：", &field.fissure_or_tension),
+                ]);
+                (!s.is_empty()).then(|| format!("- 规则与忌讳：{s}"))
+            }),
+            TheaterMindAxis::Ontology => view.ideology.ontology.as_ref().and_then(|onto| {
+                let s = join_parts(&[
+                    ("", &onto.foundation),
+                    ("自我锚点：", &onto.anchor_or_boundary),
+                    ("内在撕扯：", &onto.fissure_or_tension),
+                ]);
+                (!s.is_empty()).then(|| format!("- 在意与执念：{s}"))
+            }),
+            TheaterMindAxis::Epistemology => {
+                view.ideology.epistemology.as_ref().and_then(|epis| {
+                    let s = join_parts(&[
+                        ("", &epis.foundation),
+                        ("自圆其说：", &epis.anchor_or_boundary),
+                        ("容易忽略：", &epis.fissure_or_tension),
+                    ]);
+                    (!s.is_empty()).then(|| format!("- 判断与自欺：{s}"))
+                })
+            }
+            TheaterMindAxis::Teleology => view.ideology.teleology.as_ref().and_then(|tele| {
+                let s = join_parts(&[
+                    ("", &tele.foundation),
+                    ("代价与红线：", &tele.anchor_or_boundary),
+                    ("嘴上与心底拉扯：", &tele.fissure_or_tension),
+                ]);
+                (!s.is_empty()).then(|| format!("- 取舍与暗流：{s}"))
+            }),
+        };
+
+        if let Some(line) = dynamic_line {
+            priority_2.push(line);
+        } else {
+            let unscoped_axis_texts: Vec<String> = surviving_legacy
+                .iter()
+                .filter(|c| {
+                    c.axis == axis
+                        && c.target_id
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
+                        && c.conditions
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
+                })
+                .map(|c| c.text.trim().to_string())
+                .collect();
+            if !unscoped_axis_texts.is_empty() {
+                priority_2.push(format!(
+                    "- {}：{}",
+                    axis.cue_label_zh(),
+                    unscoped_axis_texts.join("；")
+                ));
+            }
+        }
+    }
+
+    // Priority 3: Dedicated Eros (strictly zero-jargon) and avowed/recognized interpretations.
+    if let Some(ref eros) = view.ideology.eros {
+        let s = join_parts(&[
+            ("", &eros.love_vs_lust_split),
+            ("渴望与沉溺：", &eros.desire_vs_jouissance),
+            ("敏感开关：", &eros.intimacy_taboo_and_trigger),
+        ]);
+        if !s.is_empty() {
+            priority_3.push(format!("- 亲密与爱欲：{s}"));
+        }
+    }
+    let avowed_interps: Vec<&str> = view
+        .interpretations
+        .iter()
+        .filter(|i| {
+            !i.director_only
+                && i.awareness != TheaterMindAwarenessKind::ImplicitHypothesis
+                && !i.hypothesis.trim().is_empty()
+        })
+        .map(|i| i.hypothesis.trim())
+        .collect();
+    if !avowed_interps.is_empty() {
+        priority_3.push(format!("- 自述理解：{}", avowed_interps.join("；")));
+    }
+
+    let mut out = Vec::with_capacity(priority_1.len() + priority_2.len() + priority_3.len());
+    out.extend(priority_1);
+    out.extend(priority_2);
+    out.extend(priority_3);
+    out
+}
+
 /// Project bounded acting cues (`<= max_chars` Unicode characters total) for `@D2` injection.
 ///
 /// - NEVER includes `ImplicitHypothesis` / `director_only` analyses, confidence scores,
@@ -3134,7 +4013,33 @@ pub fn project_living_mind_prompt_cues(
     presence_known: bool,
     max_chars: usize,
 ) -> Vec<(String, String)> {
-    if max_chars == 0 {
+    project_living_mind_prompt_cues_with_budgets(
+        journal,
+        ancestor_node_ids,
+        restricted,
+        present_actor_keys,
+        presence_known,
+        max_chars,
+        max_chars.max(DEFAULT_LIVING_MIND_CUE_MAX_TOKENS),
+    )
+}
+
+/// Dual-budget round-robin whole-sentence negation-safe `@D2` cue projection (M12).
+///
+/// Enforces BOTH `max_chars` and `max_tokens` (`estimate_domain_tokens`), distributes cues
+/// round-robin across visible actors so actor #1 cannot starve later onstage actors, merges
+/// dynamic domains with surviving legacy claims per axis, and drops whole clauses whenever
+/// clipping would truncate negation or condition markers.
+pub fn project_living_mind_prompt_cues_with_budgets(
+    journal: &TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    restricted: bool,
+    present_actor_keys: &[String],
+    presence_known: bool,
+    max_chars: usize,
+    max_tokens: usize,
+) -> Vec<(String, String)> {
+    if max_chars == 0 || max_tokens == 0 {
         return Vec::new();
     }
     if restricted && !presence_known {
@@ -3153,9 +4058,15 @@ pub fn project_living_mind_prompt_cues(
     // Player-visible replay: automatically strips `ImplicitHypothesis`, `director_only`, and unconfirmed Events.
     let views = replay_mind_journal_for_path(journal, ancestor_node_ids, None, false);
 
-    let mut result: Vec<(String, String)> = Vec::new();
-    let mut used_chars: usize = 0;
+    struct ActorSlot {
+        header: String,
+        header_chars: usize,
+        header_tokens: usize,
+        pending: VecDeque<String>,
+        emitted: Vec<String>,
+    }
 
+    let mut slots: Vec<ActorSlot> = Vec::new();
     for view in views {
         if restricted {
             let is_present = [view.actor.canonical_name.as_str(), view.actor.actor_id.as_str()]
@@ -3169,204 +4080,256 @@ pub fn project_living_mind_prompt_cues(
                 continue;
             }
         }
-
-        let mut lines: Vec<String> = Vec::new();
-
-        // Primary path: Dynamic Ideological Tension & Eros model (strictly zero-jargon projection).
-        if view.ideology.has_any_content() {
-            let join_parts = |parts: &[(&str, &str)]| -> String {
-                parts
-                    .iter()
-                    .filter_map(|(k, v)| {
-                        let vt = v.trim();
-                        if vt.is_empty() {
-                            None
-                        } else if k.is_empty() {
-                            Some(vt.to_string())
-                        } else {
-                            Some(format!("{k}{vt}"))
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("；")
-            };
-
-            if let Some(ref field) = view.ideology.fieldology {
-                let s = join_parts(&[
-                    ("", &field.foundation),
-                    ("忌讳与边界：", &field.anchor_or_boundary),
-                    ("当下松动：", &field.fissure_or_tension),
-                ]);
-                if !s.is_empty() {
-                    lines.push(format!("- 规则与忌讳：{s}"));
-                }
-            }
-            if let Some(ref onto) = view.ideology.ontology {
-                let s = join_parts(&[
-                    ("", &onto.foundation),
-                    ("自我锚点：", &onto.anchor_or_boundary),
-                    ("内在撕扯：", &onto.fissure_or_tension),
-                ]);
-                if !s.is_empty() {
-                    lines.push(format!("- 在意与执念：{s}"));
-                }
-            }
-            if let Some(ref epis) = view.ideology.epistemology {
-                let s = join_parts(&[
-                    ("", &epis.foundation),
-                    ("自圆其说：", &epis.anchor_or_boundary),
-                    ("容易忽略：", &epis.fissure_or_tension),
-                ]);
-                if !s.is_empty() {
-                    lines.push(format!("- 判断与自欺：{s}"));
-                }
-            }
-            if let Some(ref tele) = view.ideology.teleology {
-                let s = join_parts(&[
-                    ("", &tele.foundation),
-                    ("代价与红线：", &tele.anchor_or_boundary),
-                    ("嘴上与心底拉扯：", &tele.fissure_or_tension),
-                ]);
-                if !s.is_empty() {
-                    lines.push(format!("- 取舍与暗流：{s}"));
-                }
-            }
-            if let Some(ref eros) = view.ideology.eros {
-                let s = join_parts(&[
-                    ("", &eros.love_vs_lust_split),
-                    ("渴望与沉溺：", &eros.desire_vs_jouissance),
-                    ("敏感开关：", &eros.intimacy_taboo_and_trigger),
-                ]);
-                if !s.is_empty() {
-                    lines.push(format!("- 亲密与爱欲：{s}"));
-                }
-            }
-        } else {
-            for axis in [
-                TheaterMindAxis::Field,
-                TheaterMindAxis::Ontology,
-                TheaterMindAxis::Epistemology,
-                TheaterMindAxis::Teleology,
-            ] {
-                let axis_texts: Vec<String> = view
-                    .claims
-                    .iter()
-                    .filter(|c| c.active && c.axis == axis && !c.text.trim().is_empty())
-                    .map(|c| {
-                        let mut piece = c.text.trim().to_string();
-                        if let Some(cond) =
-                            c.conditions.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                        {
-                            piece.push_str(&format!("（条件：{cond}）"));
-                        }
-                        piece
-                    })
-                    .collect();
-                if !axis_texts.is_empty() {
-                    lines.push(format!("- {}：{}", axis.cue_label_zh(), axis_texts.join("；")));
-                }
-            }
-        }
-
-        // Active beliefs: omit `Unaware` unknown-unknowns so we never leak secrets by prohibition.
-        let mut belief_parts: Vec<String> = Vec::new();
-        for b in view.beliefs.iter().filter(|b| b.superseded_by.is_none()) {
-            let detail = b.believed_detail.trim();
-            match b.level {
-                TheaterAwarenessLevel::Known => {
-                    if !detail.is_empty() {
-                        belief_parts.push(format!("已知：{detail}"));
-                    }
-                }
-                TheaterAwarenessLevel::PartiallyInformed => {
-                    let q = b.open_question.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                    match (detail.is_empty(), q) {
-                        (false, Some(q)) => belief_parts.push(format!("线索：{detail}（疑问：{q}）")),
-                        (false, None) => belief_parts.push(format!("部分得知：{detail}")),
-                        (true, Some(q)) => belief_parts.push(format!("疑问：{q}")),
-                        (true, None) => {}
-                    }
-                }
-                TheaterAwarenessLevel::Misled => {
-                    if !detail.is_empty() {
-                        belief_parts.push(format!("误以为：{detail}"));
-                    }
-                }
-                TheaterAwarenessLevel::Unaware => {
-                    // Omit unknown-unknown propositions; only surface a grounded open question if explicitly present.
-                    if let Some(q) = b.open_question.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        belief_parts.push(format!("疑问：{q}"));
-                    }
-                }
-            }
-        }
-        if !belief_parts.is_empty() {
-            lines.push(format!("- 认知边界：{}", belief_parts.join("；")));
-        }
-
-        // Avowed / recognized (non-director-only) interpretations only.
-        let avowed_interps: Vec<&str> = view
-            .interpretations
-            .iter()
-            .filter(|i| {
-                !i.director_only
-                    && i.awareness != TheaterMindAwarenessKind::ImplicitHypothesis
-                    && !i.hypothesis.trim().is_empty()
-            })
-            .map(|i| i.hypothesis.trim())
-            .collect();
-        if !avowed_interps.is_empty() {
-            lines.push(format!("- 自述理解：{}", avowed_interps.join("；")));
-        }
-
-        // Active grounded agendas (intent/opportunity/action only).
-        let active_agendas: Vec<&str> = view
-            .agendas
-            .iter()
-            .filter(|a| {
-                matches!(
-                    a.status,
-                    TheaterMindAgendaStatus::Intent
-                        | TheaterMindAgendaStatus::Opportunity
-                        | TheaterMindAgendaStatus::Action
-                ) && !a.intent.trim().is_empty()
-            })
-            .map(|a| a.intent.trim())
-            .collect();
-        if !active_agendas.is_empty() {
-            lines.push(format!("- 当前动向：{}", active_agendas.join("；")));
-        }
-
-        if lines.is_empty() {
+        let clauses = build_actor_priority_cue_clauses(&view);
+        if clauses.is_empty() {
             continue;
         }
-
         let header = format!("[角色意识 · {}]", view.actor.canonical_name.trim());
         let header_chars = header.chars().count();
-        // Reserve 1 char for newline between header and body when combined by caller.
-        let overhead = header_chars + 1;
-        if used_chars + overhead + 4 > max_chars {
-            break;
+        let header_tokens = estimate_domain_tokens(&header);
+        slots.push(ActorSlot {
+            header,
+            header_chars,
+            header_tokens,
+            pending: VecDeque::from(clauses),
+            emitted: Vec::new(),
+        });
+    }
+
+    if slots.is_empty() {
+        return Vec::new();
+    }
+
+    let total_used_chars = |slots: &[ActorSlot]| -> usize {
+        slots
+            .iter()
+            .filter(|s| !s.emitted.is_empty())
+            .map(|s| {
+                let body_chars: usize = s.emitted.iter().map(|l| l.chars().count()).sum::<usize>()
+                    + s.emitted.len().saturating_sub(1);
+                s.header_chars + 1 + body_chars
+            })
+            .sum()
+    };
+
+    let total_used_tokens = |slots: &[ActorSlot]| -> usize {
+        slots
+            .iter()
+            .filter(|s| !s.emitted.is_empty())
+            .map(|s| {
+                let body = s.emitted.join("\n");
+                estimate_domain_tokens(&format!("{}\n{body}", s.header))
+            })
+            .sum()
+    };
+
+    // Round-robin pass: give every visible actor cue #1 before any actor gets cue #2, etc.
+    loop {
+        let mut made_progress = false;
+        for idx in 0..slots.len() {
+            let cur_chars = total_used_chars(&slots);
+            let cur_tokens = total_used_tokens(&slots);
+            if cur_chars >= max_chars || cur_tokens >= max_tokens {
+                break;
+            }
+            let is_first = slots[idx].emitted.is_empty();
+            let overhead_chars = if is_first {
+                slots[idx].header_chars + 1
+            } else {
+                1 // newline separator
+            };
+            let overhead_tokens = if is_first {
+                slots[idx].header_tokens + 1
+            } else {
+                1
+            };
+            let Some(rem_chars) = max_chars.checked_sub(cur_chars + overhead_chars) else {
+                continue;
+            };
+            let Some(rem_tokens) = max_tokens.checked_sub(cur_tokens + overhead_tokens) else {
+                continue;
+            };
+            if rem_chars < 4 || rem_tokens == 0 {
+                continue;
+            }
+
+            while let Some(candidate) = slots[idx].pending.pop_front() {
+                if let Some(fitted) = fit_cue_clause_negation_safe(
+                    &candidate,
+                    rem_chars,
+                    rem_tokens,
+                    is_first,
+                ) {
+                    slots[idx].emitted.push(fitted);
+                    // Double-check exact combined char & token ceilings after adding.
+                    if total_used_chars(&slots) <= max_chars
+                        && total_used_tokens(&slots) <= max_tokens
+                    {
+                        made_progress = true;
+                        break;
+                    } else {
+                        slots[idx].emitted.pop();
+                    }
+                }
+            }
         }
-        let body_budget = max_chars - used_chars - overhead;
-        let full_body = lines.join("\n");
-        let clipped_body = truncate_unicode_chars(&full_body, body_budget);
-        if clipped_body.trim().is_empty() {
-            break;
-        }
-        let added = overhead + clipped_body.chars().count();
-        used_chars += added;
-        result.push((header, clipped_body));
-        if used_chars >= max_chars {
+        if !made_progress {
             break;
         }
     }
 
-    result
+    slots
+        .into_iter()
+        .filter(|s| !s.emitted.is_empty())
+        .map(|s| (s.header, s.emitted.join("\n")))
+        .collect()
+}
+
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    if haystack.len() < nlen {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if idx + nlen > haystack.len() {
+            break;
+        }
+        if haystack.is_char_boundary(idx + nlen)
+            && haystack[idx..idx + nlen].eq_ignore_ascii_case(needle)
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn rfind_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(haystack.len());
+    }
+    if haystack.len() < nlen {
+        return None;
+    }
+    let mut last = None;
+    for (idx, _) in haystack.char_indices() {
+        if idx + nlen > haystack.len() {
+            break;
+        }
+        if haystack.is_char_boundary(idx + nlen)
+            && haystack[idx..idx + nlen].eq_ignore_ascii_case(needle)
+        {
+            last = Some(idx);
+        }
+    }
+    last
+}
+
+/// Strip leading and trailing reasoning XML blocks (`<think>`, `<thinking>`, `<think_nya>`,
+/// `<thought>`, `<reasoning>`, case-insensitive, including repeated blocks) without touching
+/// JSON payloads or accepting arbitrary freeform prose.
+fn strip_outer_reasoning_xml_blocks(input: &str) -> &str {
+    const REASONING_TAGS: &[&str] = &["thinking", "think_nya", "think", "thought", "reasoning"];
+    let mut s = input.trim().trim_start_matches('\u{feff}').trim();
+
+    loop {
+        let mut stripped_any = false;
+
+        // 1. Strip repeated leading `<tag ...>...</tag>` blocks.
+        if s.starts_with('<') {
+            for &tag in REASONING_TAGS {
+                let prefix_len = 1 + tag.len();
+                if s.len() > prefix_len
+                    && s.is_char_boundary(prefix_len)
+                    && s[1..prefix_len].eq_ignore_ascii_case(tag)
+                {
+                    let next_byte = s.as_bytes()[prefix_len];
+                    if next_byte == b'>' || next_byte.is_ascii_whitespace() {
+                        if let Some(open_end_rel) = s[prefix_len..].find('>') {
+                            let body_start = prefix_len + open_end_rel + 1;
+                            let close_tag = format!("</{tag}>");
+                            if let Some(close_rel) = find_ascii_ci(&s[body_start..], &close_tag) {
+                                let after_close = body_start + close_rel + close_tag.len();
+                                s = s[after_close..].trim().trim_start_matches('\u{feff}').trim();
+                                stripped_any = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Strip repeated trailing `<tag ...>...</tag>` blocks.
+        if !stripped_any && s.ends_with('>') {
+            for &tag in REASONING_TAGS {
+                let close_tag = format!("</{tag}>");
+                if s.len() >= close_tag.len()
+                    && s.is_char_boundary(s.len() - close_tag.len())
+                    && s[s.len() - close_tag.len()..].eq_ignore_ascii_case(&close_tag)
+                {
+                    let before_close = &s[..s.len() - close_tag.len()];
+                    let open_prefix = format!("<{tag}");
+                    if let Some(open_idx) = rfind_ascii_ci(before_close, &open_prefix) {
+                        let after_name = open_idx + open_prefix.len();
+                        if after_name < before_close.len() {
+                            let nb = before_close.as_bytes()[after_name];
+                            if (nb == b'>' || nb.is_ascii_whitespace())
+                                && before_close[after_name..].contains('>')
+                            {
+                                s = before_close[..open_idx]
+                                    .trim()
+                                    .trim_start_matches('\u{feff}')
+                                    .trim();
+                                stripped_any = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !stripped_any {
+            break;
+        }
+    }
+
+    s
+}
+
+fn extract_fenced_json_object(input: &str) -> Option<&str> {
+    // Prefer an explicit ```json fence (case-insensitive), even after a brief preamble.
+    let mut search_from = 0usize;
+    while let Some(rel) = find_ascii_ci(&input[search_from..], "```json") {
+        let fence_start = search_from + rel;
+        let after_marker = &input[fence_start + 7..];
+        let body_start_rel = after_marker
+            .find('\n')
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        let rest = &after_marker[body_start_rel..];
+        if let Some(close_rel) = rest.find("```") {
+            let body = rest[..close_rel]
+                .trim()
+                .trim_start_matches('\u{feff}')
+                .trim();
+            if body.starts_with('{') && body.ends_with('}') {
+                return Some(body);
+            }
+            search_from = fence_start + 7 + body_start_rel + close_rel + 3;
+        } else {
+            break;
+        }
+    }
+    None
 }
 
 fn extract_strict_json_slice(raw: &str) -> Result<&str, String> {
-    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
+    let trimmed = strip_outer_reasoning_xml_blocks(raw);
     if trimmed.is_empty() {
         return Err("empty analyzer response".into());
     }
@@ -3389,6 +4352,9 @@ fn extract_strict_json_slice(raw: &str) -> Result<&str, String> {
     }
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
         return Ok(trimmed);
+    }
+    if let Some(fenced_body) = extract_fenced_json_object(trimmed) {
+        return Ok(fenced_body);
     }
     Err("analyzer response is not a strict JSON object".into())
 }
@@ -3970,6 +4936,7 @@ fn clamp_analyzer_ops_in_place(ops: &mut Vec<TheaterMindDeltaOp>) {
                 failing_premise,
                 shift_summary,
                 evidence_ids,
+                ..
             } => {
                 *tension = tension.normalized();
                 *love_vs_lust_split = clamp_mind_prose(love_vs_lust_split, MAX_MIND_TEXT_CHARS);
@@ -4167,13 +5134,30 @@ fn normalize_living_mind_payload_shapes(root: &mut Value) {
                     }
                 }
             }
+            if matches!(op_obj.get("tension"), Some(Value::Null)) {
+                op_obj.remove("tension");
+            }
             if let Some(tension_obj) = op_obj.get_mut("tension").and_then(Value::as_object_mut) {
                 for enum_key in ["primary", "motion"] {
-                    if let Some(Value::String(s)) = tension_obj.get_mut(enum_key) {
-                        *s = s.trim().to_ascii_lowercase();
+                    match tension_obj.get_mut(enum_key) {
+                        Some(Value::Null) => {
+                            tension_obj.remove(enum_key);
+                        }
+                        Some(Value::String(s)) => {
+                            let lc = s.trim().to_ascii_lowercase();
+                            if lc.is_empty() || lc == "null" {
+                                tension_obj.remove(enum_key);
+                            } else {
+                                *s = lc;
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                let clear_pulling = match tension_obj.get("pulling") {
+                // Preserve key presence for `"pulling"`: absent means "unchanged (preserve)",
+                // whereas explicit `null` / `""` / `"none"` / `"无"` normalizes to `Value::Null`
+                // so patch decoding distinguishes explicit clear from omission.
+                let explicit_clear_pulling = match tension_obj.get("pulling") {
                     Some(Value::Null) => true,
                     Some(Value::String(s)) => {
                         let lc = s.trim().to_ascii_lowercase();
@@ -4181,14 +5165,55 @@ fn normalize_living_mind_payload_shapes(root: &mut Value) {
                     }
                     _ => false,
                 };
-                if clear_pulling {
-                    tension_obj.remove("pulling");
+                if explicit_clear_pulling {
+                    tension_obj.insert("pulling".into(), Value::Null);
                 } else if let Some(Value::String(s)) = tension_obj.get_mut("pulling") {
                     *s = s.trim().to_ascii_lowercase();
                 }
             }
         }
     }
+}
+
+/// Extract partial `TheaterIdeologyTensionPatch` overlays from normalized raw analyzer JSON
+/// BEFORE `serde(default)` runs on `TheaterIdeologyTension`, so omitted or null fields never
+/// silently overwrite existing ideology/eros tension vectors with `Order + Anchored`.
+fn extract_analyzer_tension_patches(
+    root: &Value,
+) -> Result<Vec<Vec<Option<TheaterIdeologyTensionPatch>>>, String> {
+    let actors_arr = root
+        .get("actors")
+        .or_else(|| root.get("deltas"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut per_actor = Vec::with_capacity(actors_arr.len());
+    for actor in actors_arr {
+        let ops_arr = actor
+            .get("ops")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut op_patches = Vec::with_capacity(ops_arr.len());
+        for op in ops_arr {
+            let op_name = op.get("op").and_then(Value::as_str).unwrap_or("");
+            if matches!(op_name, "updateIdeologyDomain" | "updateErosAxis") {
+                let patch = match op.get("tension") {
+                    None | Some(Value::Null) => TheaterIdeologyTensionPatch::default(),
+                    Some(t_val) => {
+                        let raw_patch: RawTensionPatch = serde_json::from_value(t_val.clone())
+                            .map_err(|e| format!("invalid living_mind_four tension patch: {e}"))?;
+                        raw_patch.into()
+                    }
+                };
+                op_patches.push(Some(patch));
+            } else {
+                op_patches.push(None);
+            }
+        }
+        per_actor.push(op_patches);
+    }
+    Ok(per_actor)
 }
 
 /// Strictly parse `living_mind_four` analyzer JSON into per-actor `TheaterMindDelta`s.
@@ -4223,6 +5248,7 @@ pub fn parse_living_mind_analyzer_json(
     }
 
     normalize_living_mind_payload_shapes(&mut root_val);
+    let actor_tension_patches = extract_analyzer_tension_patches(&root_val)?;
 
     let parsed: RawAnalyzerPayload = serde_json::from_value(root_val)
         .map_err(|e| format!("invalid living_mind_four payload schema: {e}"))?;
@@ -4240,6 +5266,17 @@ pub fn parse_living_mind_analyzer_json(
         let actor_id = item.actor_id.trim().to_string();
         if actor_id.is_empty() {
             return Err(format!("actors[{idx}] has empty actorId"));
+        }
+        if let Some(patches) = actor_tension_patches.get(idx) {
+            for (op, patch_opt) in item.ops.iter_mut().zip(patches.iter()) {
+                match op {
+                    TheaterMindDeltaOp::UpdateIdeologyDomain { tension_patch, .. }
+                    | TheaterMindDeltaOp::UpdateErosAxis { tension_patch, .. } => {
+                        *tension_patch = *patch_opt;
+                    }
+                    _ => {}
+                }
+            }
         }
         clamp_analyzer_ops_in_place(&mut item.ops);
         let per_actor_req_id = if total_actors <= 1 {
@@ -6130,9 +7167,16 @@ mod tests {
         assert_eq!(field.tension.primary, TheaterIdeologyPole::Order);
         assert_eq!(field.tension.pulling, Some(TheaterIdeologyPole::Conflict));
         assert_eq!(field.tension.motion, TheaterIdeologyMotion::Sliding);
+        // Batch A (M06) non-core guard: ordinary analyzer update preserves established core `foundation`
+        // while updating local boundary/fissure/tension and recording the sliding shift.
         assert!(
-            field.foundation.contains("表界"),
-            "single active state must supersede prior state without piling up old text"
+            field.foundation.contains("关上门就能消化一切矛盾"),
+            "ordinary analyzer update must preserve established foundation, got: {}",
+            field.foundation
+        );
+        assert!(
+            field.anchor_or_boundary.contains("公开摧毁名分"),
+            "local boundary must still update cleanly"
         );
         assert_eq!(view.ideology.shifts.len(), 1);
         assert_eq!(view.ideology.shifts[0].target_domain, "fieldology");
@@ -6221,6 +7265,7 @@ mod tests {
                         pulling: None,
                         motion: TheaterIdeologyMotion::Rupturing,
                     },
+                    tension_patch: None,
                     foundation: "试图覆盖锁定域".into(),
                     anchor_or_boundary: String::new(),
                     fissure_or_tension: String::new(),
@@ -6303,5 +7348,500 @@ mod tests {
             }
             other => panic!("expected UpdateIdeologyDomain, got {other:?}"),
         }
+
+        // 8. Director explicit EditIdeologyDomain CAN still revise core foundation & primary pole.
+        let edit_res = apply_director_review_action(
+            &mut journal,
+            &path,
+            "n2",
+            "actor_haitang",
+            post_lock_view.revision,
+            "fieldology",
+            TheaterMindReviewAction::EditIdeologyDomain,
+            Some(
+                r#"{"tension":{"primary":"conflict","pulling":"order","motion":"sliding"},"field1":"导演确认后的双轨表界基底","field2":"新边界","field3":"新裂隙"}"#
+                    .into(),
+            ),
+            None,
+            true,
+            "living_mind_four",
+        );
+        assert!(edit_res.applied);
+        let edited_field = edit_res
+            .actor_view
+            .unwrap()
+            .ideology
+            .fieldology
+            .unwrap();
+        assert_eq!(edited_field.tension.primary, TheaterIdeologyPole::Conflict);
+        assert_eq!(edited_field.foundation, "导演确认后的双轨表界基底");
+    }
+
+    #[test]
+    fn batch_a_m01_m02_m03_m04_m06_m12_regression_suite() {
+        // --- M01: Patch-before-default preserves omitted/null/blank slots & tension + merges core evidence ---
+        let mut journal = sample_journal_with_actor("actor_lin", "林晚");
+        journal.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_2".into(),
+            kind: "turn".into(),
+            source_id: "n2".into(),
+            source_revision: "1".into(),
+            node_id: Some("n2".into()),
+            scope: "scene".into(),
+            owner: "scene".into(),
+            excerpt: "第二幕雨夜对话".into(),
+            invalidated: false,
+        });
+        journal.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_sibling".into(),
+            kind: "turn".into(),
+            source_id: "n_sib".into(),
+            source_revision: "1".into(),
+            node_id: Some("n_sib".into()),
+            scope: "scene".into(),
+            owner: "scene".into(),
+            excerpt: "平行分支证据".into(),
+            invalidated: false,
+        });
+        let path = vec!["n1".to_string(), "n2".to_string()];
+
+        // Establish ontology (Center -> Void, Oscillating) and eros (Center -> Conflict, Sliding).
+        let seed_raw = r#"{
+            "schemaVersion": 1,
+            "actors": [{
+                "actorId": "actor_lin",
+                "baseRevision": 0,
+                "ops": [
+                    {
+                        "op": "updateIdeologyDomain",
+                        "axis": "ontology",
+                        "tension": { "primary": "center", "pulling": "void", "motion": "oscillating" },
+                        "foundation": "唯一承诺不可置换",
+                        "anchorOrBoundary": "自尊与契约支点",
+                        "fissureOrTension": "旧裂隙",
+                        "causalLoop": "先稳住自身中心，再试探对方真意",
+                        "evidenceIds": ["ev_1"]
+                    },
+                    {
+                        "op": "updateErosAxis",
+                        "tension": { "primary": "center", "pulling": "conflict", "motion": "sliding" },
+                        "loveVsLustSplit": "把真心与身体切开",
+                        "desireVsJouissance": "既要偏爱又怕沉溺",
+                        "intimacyTabooAndTrigger": "最忌被当成替代品",
+                        "evidenceIds": ["ev_1"]
+                    }
+                ]
+            }]
+        }"#;
+        let seed_deltas = parse_living_mind_analyzer_json(seed_raw, "n1", "req_m01_seed", None)
+            .expect("seed json");
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path, "n1", None, &[], seed_deltas[0].clone()),
+            Ok(true)
+        );
+
+        // Partial patch omitting `tension`, `foundation`, `anchorOrBoundary`, and sending `null`/`"  "` for Eros.
+        let patch_raw = r#"{
+            "schemaVersion": 1,
+            "actors": [{
+                "actorId": "actor_lin",
+                "baseRevision": 1,
+                "ops": [
+                    {
+                        "op": "updateIdeologyDomain",
+                        "axis": "ontology",
+                        "foundation": null,
+                        "anchorOrBoundary": "   ",
+                        "fissureOrTension": "雨夜失约让裂隙加深",
+                        "evidenceIds": ["ev_2"]
+                    },
+                    {
+                        "op": "updateErosAxis",
+                        "tension": { "motion": "rupturing" },
+                        "loveVsLustSplit": null,
+                        "desireVsJouissance": "",
+                        "intimacyTabooAndTrigger": "听到替代品一词当场僵住",
+                        "evidenceIds": ["ev_2"]
+                    }
+                ]
+            }]
+        }"#;
+        let patch_deltas = parse_living_mind_analyzer_json(patch_raw, "n2", "req_m01_patch", None)
+            .expect("partial patch json");
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path, "n2", None, &[], patch_deltas[0].clone()),
+            Ok(true)
+        );
+        let v_m01 = replay_mind_journal_for_path(&journal, &path, Some("actor_lin"), true)
+            .into_iter()
+            .next()
+            .unwrap();
+        let onto = v_m01.ideology.ontology.as_ref().unwrap();
+        assert_eq!(onto.tension.primary, TheaterIdeologyPole::Center);
+        assert_eq!(onto.tension.pulling, Some(TheaterIdeologyPole::Void));
+        assert_eq!(onto.tension.motion, TheaterIdeologyMotion::Oscillating);
+        assert_eq!(onto.foundation, "唯一承诺不可置换");
+        assert_eq!(onto.anchor_or_boundary, "自尊与契约支点");
+        assert_eq!(onto.fissure_or_tension, "雨夜失约让裂隙加深");
+        assert_eq!(onto.evidence_ids, vec!["ev_1".to_string(), "ev_2".to_string()]);
+        let eros = v_m01.ideology.eros.as_ref().unwrap();
+        assert_eq!(eros.tension.primary, TheaterIdeologyPole::Center);
+        assert_eq!(eros.tension.pulling, Some(TheaterIdeologyPole::Conflict));
+        assert_eq!(eros.tension.motion, TheaterIdeologyMotion::Rupturing);
+        assert_eq!(eros.love_vs_lust_split, "把真心与身体切开");
+        assert_eq!(eros.desire_vs_jouissance, "既要偏爱又怕沉溺");
+        assert_eq!(eros.intimacy_taboo_and_trigger, "听到替代品一词当场僵住");
+        assert_eq!(eros.evidence_ids, vec!["ev_1".to_string(), "ev_2".to_string()]);
+
+        // --- M06: Non-core guard rejects pure core rewrite / primary flip with no valid local delta ---
+        let pure_core_flip_raw = r#"{
+            "schemaVersion": 1,
+            "actors": [{
+                "actorId": "actor_lin",
+                "baseRevision": 2,
+                "ops": [{
+                    "op": "updateIdeologyDomain",
+                    "axis": "ontology",
+                    "tension": { "primary": "void" },
+                    "foundation": "试图直接推翻本体基底",
+                    "evidenceIds": ["ev_2"]
+                }]
+            }]
+        }"#;
+        let flip_deltas =
+            parse_living_mind_analyzer_json(pure_core_flip_raw, "n2", "req_m06_flip", None)
+                .expect("flip json");
+        let flip_err = validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            flip_deltas[0].clone(),
+        )
+        .expect_err("ordinary analyzer update must reject pure core foundation/primary rewrite");
+        assert!(flip_err.contains("director/Event confirmation"));
+
+        // --- M02: Lock check runs BEFORE causal_loop mutation ---
+        let lock_res = apply_director_review_action(
+            &mut journal,
+            &path,
+            "n2",
+            "actor_lin",
+            v_m01.revision,
+            "ontology",
+            TheaterMindReviewAction::LockIdeologyDomain,
+            None,
+            None,
+            true,
+            "living_mind_four",
+        );
+        assert!(lock_res.applied);
+        let locked_rev = lock_res.actor_revision;
+        let bypass_loop_raw = format!(
+            r#"{{"schemaVersion":1,"actors":[{{"actorId":"actor_lin","baseRevision":{locked_rev},"ops":[{{"op":"updateIdeologyDomain","axis":"ontology","fissureOrTension":"试图改写","causalLoop":"恶意覆写锁定的因果环","evidenceIds":["ev_2"]}}]}}]}}"#
+        );
+        let bypass_deltas =
+            parse_living_mind_analyzer_json(&bypass_loop_raw, "n2", "req_m02_bypass", None)
+                .expect("bypass json");
+        let bypass_err = validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            bypass_deltas[0].clone(),
+        )
+        .expect_err("locked domain must reject causalLoop overwrite");
+        assert!(bypass_err.contains("manually locked"));
+        let v_after_lock = replay_mind_journal_for_path(&journal, &path, Some("actor_lin"), true)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(
+            v_after_lock.ideology.causal_loop,
+            "先稳住自身中心，再试探对方真意"
+        );
+
+        // --- M04: Reject empty evidenceIds, off-branch sibling evidence, and post-trim omitted evidence ---
+        let empty_ev_raw = format!(
+            r#"{{"schemaVersion":1,"actors":[{{"actorId":"actor_lin","baseRevision":{locked_rev},"ops":[{{"op":"updateIdeologyDomain","axis":"fieldology","foundation":"现实规则","evidenceIds":[]}}]}}]}}"#
+        );
+        let empty_ev_deltas =
+            parse_living_mind_analyzer_json(&empty_ev_raw, "n2", "req_m04_empty", None).unwrap();
+        assert!(validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            empty_ev_deltas[0].clone(),
+        )
+        .unwrap_err()
+        .contains("at least one valid evidenceId"));
+
+        let sib_ev_raw = format!(
+            r#"{{"schemaVersion":1,"actors":[{{"actorId":"actor_lin","baseRevision":{locked_rev},"ops":[{{"op":"updateIdeologyDomain","axis":"fieldology","foundation":"现实规则","evidenceIds":["ev_sibling"]}}]}}]}}"#
+        );
+        let sib_ev_deltas =
+            parse_living_mind_analyzer_json(&sib_ev_raw, "n2", "req_m04_sib", None).unwrap();
+        assert!(validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            sib_ev_deltas[0].clone(),
+        )
+        .unwrap_err()
+        .contains("off-branch"));
+
+        let trimmed_raw = format!(
+            r#"{{"schemaVersion":1,"actors":[{{"actorId":"actor_lin","baseRevision":{locked_rev},"ops":[{{"op":"updateIdeologyDomain","axis":"fieldology","foundation":"现实规则","evidenceIds":["ev_2"]}}]}}]}}"#
+        );
+        let trimmed_deltas =
+            parse_living_mind_analyzer_json(&trimmed_raw, "n2", "req_m04_trim", None).unwrap();
+        let allowed_only_ev1: HashSet<String> = ["ev_1".to_string()].into_iter().collect();
+        assert!(validate_and_apply_analyzer_delta_with_citable_evidence(
+            &mut journal,
+            &path,
+            "n2",
+            None,
+            &[],
+            Some(&allowed_only_ev1),
+            trimmed_deltas[0].clone(),
+        )
+        .unwrap_err()
+        .contains("post-trim citable"));
+
+        // --- M03: Single Eros entry must NEVER suppress surviving legacy claims ---
+        let mut mixed_j = sample_journal_with_actor("actor_mix", "沈清");
+        let mix_path = vec!["n1".to_string()];
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut mixed_j,
+                &mix_path,
+                "n1",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d_mix_legacy".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_mix".into(),
+                    base_revision: 0,
+                    revision: 0,
+                    ops: vec![
+                        TheaterMindDeltaOp::RecordObservation {
+                            claim_id: "c_legacy_field".into(),
+                            axis: TheaterMindAxis::Field,
+                            target_id: None,
+                            conditions: None,
+                            text: "账房规矩由契约决定".into(),
+                            basis: "card".into(),
+                            evidence_ids: vec!["ev_1".into()],
+                            stability: TheaterMindStabilityKind::Habitual,
+                            resistance_factors: vec![],
+                        },
+                        TheaterMindDeltaOp::UpdateErosAxis {
+                            tension: TheaterIdeologyTension {
+                                primary: TheaterIdeologyPole::Center,
+                                pulling: None,
+                                motion: TheaterIdeologyMotion::Anchored,
+                            },
+                            tension_patch: None,
+                            love_vs_lust_split: "只对特定一人破例".into(),
+                            desire_vs_jouissance: String::new(),
+                            intimacy_taboo_and_trigger: String::new(),
+                            failing_premise: None,
+                            shift_summary: None,
+                            evidence_ids: vec!["ev_1".into()],
+                        },
+                    ],
+                    request_id: "req_mix_1".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 1,
+                },
+            ),
+            Ok(true)
+        );
+        let mix_view = replay_mind_journal_for_path(&mixed_j, &mix_path, Some("actor_mix"), true)
+            .into_iter()
+            .next()
+            .unwrap();
+        let surviving = surviving_legacy_claims_for_view(&mix_view);
+        assert_eq!(surviving.len(), 1);
+        assert_eq!(surviving[0].id, "c_legacy_field");
+        let mix_cues = project_living_mind_prompt_cues_with_budgets(
+            &mixed_j,
+            &mix_path,
+            false,
+            &[],
+            true,
+            1_400,
+            2_048,
+        );
+        assert_eq!(mix_cues.len(), 1);
+        assert!(mix_cues[0].1.contains("账房规矩由契约决定"));
+        assert!(mix_cues[0].1.contains("只对特定一人破例"));
+
+        // --- M12: Round-robin across actors + whole-sentence negation/condition drop + token cap ---
+        let mut rr_j = TheaterMindJournal::default();
+        rr_j.evidence.push(TheaterMindEvidenceRef {
+            id: "ev_rr".into(),
+            kind: "turn".into(),
+            source_id: "n1".into(),
+            source_revision: "1".into(),
+            node_id: Some("n1".into()),
+            scope: "scene".into(),
+            owner: "scene".into(),
+            excerpt: "双人对峙".into(),
+            invalidated: false,
+        });
+        for (aid, name, claim1, claim2) in [
+            (
+                "actor_1",
+                "甲角",
+                "绝对不会交出账本钥匙，除非长老亲自到场签押确认并当面解除旧契约。".to_string(),
+                "平日习惯先核对印章再开口".to_string(),
+            ),
+            (
+                "actor_2",
+                "乙角",
+                "正在暗中核对库房回执".to_string(),
+                "担心账目外泄牵连家眷".to_string(),
+            ),
+        ] {
+            rr_j.actors.push(TheaterMindActorRef {
+                actor_id: aid.into(),
+                author_entity_id: None,
+                canonical_name: name.into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some("n1".into()),
+            });
+            assert_eq!(
+                validate_and_apply_analyzer_delta(
+                    &mut rr_j,
+                    &mix_path,
+                    "n1",
+                    None,
+                    &[],
+                    TheaterMindDelta {
+                        id: format!("d_rr_{aid}"),
+                        node_id: "n1".into(),
+                        actor_id: aid.into(),
+                        base_revision: 0,
+                        revision: 0,
+                        ops: vec![
+                            TheaterMindDeltaOp::RecordObservation {
+                                claim_id: format!("c1_{aid}"),
+                                axis: TheaterMindAxis::Field,
+                                target_id: None,
+                                conditions: None,
+                                text: claim1,
+                                basis: "scene".into(),
+                                evidence_ids: vec!["ev_rr".into()],
+                                stability: TheaterMindStabilityKind::Habitual,
+                                resistance_factors: vec![],
+                            },
+                            TheaterMindDeltaOp::RecordObservation {
+                                claim_id: format!("c2_{aid}"),
+                                axis: TheaterMindAxis::Ontology,
+                                target_id: None,
+                                conditions: None,
+                                text: claim2,
+                                basis: "scene".into(),
+                                evidence_ids: vec!["ev_rr".into()],
+                                stability: TheaterMindStabilityKind::Habitual,
+                                resistance_factors: vec![],
+                            },
+                        ],
+                        request_id: format!("req_rr_{aid}"),
+                        origin: "analyzer".into(),
+                        source_fingerprint: None,
+                        created_at: 1,
+                    },
+                ),
+                Ok(true)
+            );
+        }
+
+        // Tight token cap (55 tokens): must give BOTH actors cue #1 round-robin, strictly respect
+        // token ceiling, and NEVER clip the `绝对不会...除非...` clause mid-sentence!
+        let rr_cues = project_living_mind_prompt_cues_with_budgets(
+            &rr_j,
+            &mix_path,
+            false,
+            &[],
+            true,
+            1_400,
+            55,
+        );
+        let rr_tokens: usize = rr_cues
+            .iter()
+            .map(|(h, b)| estimate_domain_tokens(&format!("{h}\n{b}")))
+            .sum();
+        assert!(rr_tokens <= 55, "projected tokens {rr_tokens} exceeded cap 55");
+        assert_eq!(rr_cues.len(), 2, "round-robin must include both actors before second cues");
+        for (_, body) in &rr_cues {
+            if body.contains("绝对不会交出账本钥匙") {
+                assert!(
+                    body.contains("除非长老亲自到场签押确认"),
+                    "negation/condition clause must never be clipped mid-sentence: {body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extract_strict_json_strips_reasoning_xml_blocks_and_fences_while_rejecting_free_prose() {
+        let payload = r#"{"schemaVersion": 1, "actors": [{"actorId": "actor_elaina", "baseRevision": 0, "ops": []}]}"#;
+
+        // 1. `<think_nya>...</think_nya>\n```json\n{...}\n```` (Meowssiah / SPreset leak)
+        let with_think_nya_fence = format!(
+            "<think_nya>\n先核对本轮证据，保持严格 JSON 输出。\n</think_nya>\n```json\n{payload}\n```"
+        );
+        let d1 = parse_living_mind_analyzer_json(&with_think_nya_fence, "n1", "req_tn1", None)
+            .expect("<think_nya> + ```json fence must parse cleanly");
+        assert_eq!(d1.len(), 1);
+        assert_eq!(d1[0].actor_id, "actor_elaina");
+
+        // 2. Repeated mixed-case `<THINK>...</THINK><reasoning>...</reasoning>\n{...}` + trailing `<thought>...</thought>`
+        let with_think_bare = format!(
+            "<THINK>分析阶段一</THINK>\n<Reasoning>分析阶段二</Reasoning>\n{payload}\n<thought>尾注</thought>"
+        );
+        let d2 = parse_living_mind_analyzer_json(&with_think_bare, "n1", "req_tn2", None)
+            .expect("leading/trailing reasoning XML blocks around bare JSON object must parse cleanly");
+        assert_eq!(d2.len(), 1);
+
+        // 3. Short preamble + ```json fence still extracts cleanly.
+        let with_preamble_fence = format!("分析结果如下：\n```JSON\n{payload}\n```");
+        let d3 = parse_living_mind_analyzer_json(&with_preamble_fence, "n1", "req_tn3", None)
+            .expect("short preamble + ```json fence must parse cleanly");
+        assert_eq!(d3.len(), 1);
+
+        // 4. Negative controls: pure prose, reasoning-only, and bare prose around unfenced `{...}` MUST still return Err!
+        assert!(parse_living_mind_analyzer_json(
+            "<think_nya>这是一段自由发挥的小说正文，没有输出任何 JSON。</think_nya>\n她合上账本，轻轻叹了口气。",
+            "n1",
+            "req_tn_neg1",
+            None
+        )
+        .is_err());
+        assert!(parse_living_mind_analyzer_json(
+            "<think_nya>只有思考没有结果</think_nya>",
+            "n1",
+            "req_tn_neg2",
+            None
+        )
+        .is_err());
+        assert!(parse_living_mind_analyzer_json(
+            &format!("前面夹带自由正文 {payload} 后面夹带自由正文"),
+            "n1",
+            "req_tn_neg3",
+            None
+        )
+        .is_err());
     }
 }

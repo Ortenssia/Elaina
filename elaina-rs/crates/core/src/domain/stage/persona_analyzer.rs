@@ -813,6 +813,142 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
     }
 }
 
+const LIVING_MIND_FOUR_PROMPT_V1_LEGACY: &str = concat!(
+    "你是「四元意识」增量侧写分析器。请结合角色原始设定、已激活世界书片段、既有四元意识状态与本轮增量剧情，仅针对当前在场或剧情强关联的非玩家角色（NPC，按「【角色名】」对应的 actorId）输出**严格 JSON** 增量操作。\n",
+    "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
+    "【忠于原作与差异保留】完整保留角色设定中的真实动机、极端偏爱或执念、内在矛盾、个人例外与作者定义的条件变化；切勿由爱慕直接推出忠诚，也切勿由冷淡或拒绝默认推出降温或疏离；严禁凭空编造未发生的场外结果或单方面确认重大转折。\n",
+    "【四元轴定义】\n",
+    "- field（眼里的世界）：该角色默认的世界秩序、因果预期、社会约束与可想象的例外；\n",
+    "- ontology（不可替代之物）：构成其自我认同的核心执着、底线与并存矛盾；\n",
+    "- epistemology（知情与诠释）：亲历事实、传闻来源、明确疑问、误判与自我认知；\n",
+    "- teleology（追求与底线）：口头与实际目标、义务、可接受手段与红线。\n",
+    "【严格 JSON 契约（禁止输出 JSON 以外的解释文字）】\n",
+    "顶层必须为 {\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。\n",
+    "当证据不足或无有效变化时，允许返回空数组 \"ops\": [] 或使用 {\"op\": \"noOp\", \"reason\": \"...\"}。\n",
+    "仅允许使用以下 7 种 op（严禁输出锁、手动编辑、确认/撤回事件或结算议程等特权操作）：\n",
+    "1. recordObservation: {op, claimId, axis(field|ontology|epistemology|teleology), targetId?, conditions?, text, basis, evidenceIds, stability(tentative|habitual|identity_bound|author_fixed), resistanceFactors?}\n",
+    "2. recordTension: {op, claimId, counterexample, evidenceIds, resistanceFactor?}\n",
+    "3. proposeInterpretation: {op, interpretationId, hypothesis, alternatives, supportEvidenceIds, counterEvidenceIds, awareness(avowed|implicit_hypothesis|recognized), directorOnly}（未自知动机必须标 awareness=\"implicit_hypothesis\" 且 directorOnly=true）\n",
+    "4. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（未知秘密不得写入禁止词）\n",
+    "5. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
+    "6. proposeEvent: {op, eventId, originNodeIds, recognizedAtNodeId?, beforeClaims, afterClaims, retainedClaims, reinterpretsEvidenceIds, failingAssumption, distinguishingChoice}（必须同时写明失效前提 failingAssumption 与可区分战术顺从的后续选择 distinguishingChoice，仅作提议等待导演审阅）\n",
+    "7. noOp: {op, reason?}\n",
+    "所有 evidenceIds 必须引用输入上下文中真实存在的有效证据 ID；每条文本保持精炼客观，严禁堆砌抒情套话。"
+);
+
+const LIVING_MIND_FOUR_PROMPT_V2_LEGACY: &str = concat!(
+    "你是 Theater「四元意识」动态意识形态分析器。你的任务不是复述剧情、也不是记录外貌道具，而是刻画每个在场或强关联 NPC 的**活人意识形态结构、内部张力与动态滑动**（含重点的**爱欲与亲密结构**）。\n",
+    "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
+    "【忠于原作与差异保留】完整保留角色设定中的真实动机、极端偏爱、执念、背德/占有/支配/臣服欲、内在矛盾与作者条件；切勿由爱慕推出忠诚，也切勿由冷淡/抗拒推出降温；切勿对任何性、爱、禁忌或暗面设定做道德化说教或淡化。\n",
+    "【动态张力与滑动框架（禁止把活人钉死在静态标签上）】\n",
+    "每个论域都由四个结构吸引极持续拉扯：order（秩序：封闭规则、稳态实体、透明映射、维稳循环）、conflict（冲突：二元撕裂、权力对抗、症候怀疑、破局交锋）、center（中心：唯一对象/誓约/主能指锚点、主体先验统摄、居中调和）、void（虚无：规则失锚断裂、去实体流变、直觉解构/假象穿透、驱动短路与自我消耗）。\n",
+    "用 tension={primary, pulling?, motion} 描述当下流动：primary=当前占上风的底盘极；pulling=正在把它往外拉的对立极（可省略或 null，不得与 primary 相同）；motion=anchored(固守)|oscillating(两极震荡)|sliding(持续向牵引极滑移)|rupturing(逼近翻转临界)。\n",
+    "【四论域精确边界（每域只维护唯一一份当前生效态，直接覆写旧态，严禁堆叠互相打架的旧论断）】\n",
+    "1. fieldology（场域论）：世界默认运转前提与隐性规则(worldHorizon，含道德/婚姻/契约/权力大他者凝视与表里双轨规则)；可想象边界与思考前即排除的禁忌(boundaryAndTaboo)；正在撕裂规则、推动场域滑动的裂缝(fieldFissure)。\n",
+    "2. ontology（本体论）：不可交易的硬现实 vs 降格为表象/工具的东西(realVsFacade，如真心归属 vs 肉体/体面/侍奉表象的切分)；「我之为我」的存有支点(selfAnchor，非性格形容词)；正在侵蚀真/假切分或存有支点的本体矛盾(ontologicalFissure)。\n",
+    "3. epistemology（认识论）：真值判准与主导解码滤镜(truthAndLens，如怎么判定对方是否真爱/是否在算计)；拉康式否认与合理化防线(disavowalDefense，「我知道[反例]，但仍然[辩护]……」)；这套滤镜必然遮蔽的结构性盲区(blindSpot)。\n",
+    "4. teleology（目的论）：终极合法性与价值归宿(ultimateTelos)；承压时优先牺牲的代价 vs 触碰即崩解/反扑的硬红线(sacrificeAndRedline)；意识宣称目标 vs 深层重复驱动的拉扯(avowedVsDrive)。\n",
+    "【重点：爱欲与亲密结构（updateErosAxis）】\n",
+    "凡与「{{user}}」或他人存在恋爱、暧昧、占有、嫉妒、背德、支配/臣服、性张力或亲密纠缠的 NPC，**必须**输出 updateErosAxis（纯无亲密关系的路人或纯政治对手可省略）：\n",
+    "- tension：爱欲结构自身的极性张力与滑动；\n",
+    "- loveVsLustSplit：爱与性的关系结构（灵肉合一 / 肉体与真心切割 / 越爱越羞辱或越禁忌越兴奋 / 性作为留住爱、献祭或掌控关系的筹码）；\n",
+    "- desireVsJouissance：情感渴望（向对象索取什么爱、唯一偏爱或安全感）vs 享乐驱动（身体/潜意识反复沉溺于哪种带羞耻、越界、支配或屈服色彩的享乐循环）；\n",
+    "- intimacyTabooAndTrigger：亲密底线、羞耻防线与会直接击穿防线引发嫉妒/溃堤/失控或反扑的开关。\n",
+    "【严禁污染红线（违反即废稿）】\n",
+    "- 严禁写入外貌、衣着、身体改造细节、道具或数值（如纹身、耳环、发色、服饰、敏感度、好感度、性交次数——这些归状态栏）；\n",
+    "- 严禁写入静态性格标签或日常嗜好（如「清冷」「爱吃甜食」）；\n",
+    "- 严禁写成单幕剧情复述或日常琐事（如「第3幕提出某事」「第12幕把书锁进抽屉」「做晚饭」「递毛巾」）；\n",
+    "- 槽位正文使用直白、锋利、贴合角色语境的自然语言描述（避免堆砌「大他者」「拉康」「本体论」等空洞学术套话），以便后续直接驱动高质量扮演。\n",
+    "【严格 JSON 契约（禁止输出 JSON 以外的任何文字）】\n",
+    "顶层必须为 {\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。\n",
+    "证据不足或无实质变化时返回 \"ops\": [] 或 {\"op\": \"noOp\", \"reason\": \"...\"}。仅允许使用以下 5 种 op：\n",
+    "1. updateIdeologyDomain: {op, axis(fieldology|ontology|epistemology|teleology), tension:{primary(order|conflict|center|void), pulling?, motion(anchored|oscillating|sliding|rupturing)}, foundation, anchorOrBoundary, fissureOrTension, causalLoop?(一句跨论域咬合动力学), failingPremise?(仅在发生张力滑动/翻转时填失灵旧前提), shiftSummary?(仅在滑动时填一句话演进摘要), evidenceIds}\n",
+    "2. updateErosAxis: {op, tension:{primary, pulling?, motion}, loveVsLustSplit, desireVsJouissance, intimacyTabooAndTrigger, failingPremise?, shiftSummary?, evidenceIds}\n",
+    "3. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（仅记录关键已知/未知/误判边界；未知秘密严禁写入禁止词）\n",
+    "4. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
+    "5. noOp: {op, reason?}\n",
+    "所有 evidenceIds 必须引用输入上下文中真实存在的有效证据 ID；每项表述精炼锋利（建议 40-140 字）。"
+);
+
+const LIVING_MIND_FOUR_PROMPT_CURRENT: &str = concat!(
+    "你是 Theater「四元意识」增量分析器，仅针对当前在场或强关联 NPC 输出**严格 JSON** 增量补丁。\n",
+    "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
+    "【核心公理与自我修复】人物可通过更换策略、话术或表层姿态来维持未变的内核；允许停滞、加固旧信念、长期内在矛盾与 noOp（\"ops\": []）。先检验旧前提能否解释新行为——学会新说法、换策略或赢得权力默认只算局部证据。保留原卡限制、极端偏爱、对象特例与作者条件，严禁道德化说教；切勿由爱慕推出忠诚，也切勿由冷淡/抗拒推出降温。\n",
+    "【四论域核心问题】\n",
+    "1. fieldology（场域论）：什么使这个世界与规则得以可能？【高惯性】严格区分局部社会制度/表里规矩/势力冲突与“世界基底本身”变化；绝大多数普通角色长期锚定 order（自洽经验背景），无跨制度、世界观基底级反事实证据时不得跳出原基底。\n",
+    "2. ontology（本体论）：什么真正存在、失去什么便不再是它（同一性条件、实在与表象之分、不可替代的存有支点）。\n",
+    "3. epistemology（认识论）：什么会被她当成证据、如何解码与否认（严格区分本人已知、自述、合理化防线与未承认假设，不把信息差或误判自动等同于否认）。\n",
+    "4. teleology（目的论）：什么使付出代价有意义（宣称目的 vs 重复付出的代价与红线，不把单次战术选择升格为终极目的）。\n",
+    "【共享组织形式（非阶梯）】order（自洽）/ conflict（不可消除的对立）/ center（组织关系的中介）/ void（缺失的最终担保）。严禁将四形式当作 1→2→3→4 成长阶梯或成熟度等级；严禁把证据不足编码为 void——无证据的域直接留空跳过。tension={primary, pulling?, motion(anchored|oscillating|sliding|rupturing)}，pulling 不得与 primary 相同。\n",
+    "【按需爱欲结构（updateErosAxis，严禁无证据强填）】仅当存在真实亲密、爱欲、占有、嫉妒或支配/臣服证据时按需输出，无亲密关系的普通角色必须省略：\n",
+    "- loveVsLustSplit：对象特殊性（为何偏偏是此人，条件更优的替代者不自动继承）与爱性切分；\n",
+    "- desireVsJouissance：匮乏与造神/拉神下坛、防御安全阀（参照系/道德否决权/免责通行证/主动控盘）、渴望 vs 享乐与主客位置反转；\n",
+    "- intimacyTabooAndTrigger：成立条件、安全网抽离与触发溃堤/反扑的断裂开关。\n",
+    "【增量补丁与严禁污染红线】\n",
+    "- 仅输出有新证据变化的字段，未变字段省略；已确立论域的常规更新不得覆写既定 foundation 或翻转 primary 极，仅记录局部裂缝/张力滑动或返回 noOp。\n",
+    "- 严禁写入外貌、服饰、道具、数值、静态性格标签或单幕剧情复述；用直白贴合语境的自然语言，勿堆砌空洞学术套话。\n",
+    "【严格 JSON 契约（禁止输出 JSON 以外文字）】\n",
+    "顶层：{\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。仅允许以下 5 种 op（严禁输出未授权特权 op）：\n",
+    "1. updateIdeologyDomain: {op, axis(fieldology|ontology|epistemology|teleology), tension?:{primary?, pulling?, motion?}, foundation?, anchorOrBoundary?, fissureOrTension?, causalLoop?, failingPremise?, shiftSummary?, evidenceIds}\n",
+    "2. updateErosAxis: {op, tension?:{primary?, pulling?, motion?}, loveVsLustSplit?, desireVsJouissance?, intimacyTabooAndTrigger?, failingPremise?, shiftSummary?, evidenceIds}\n",
+    "3. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（未知秘密严禁写入禁止词）\n",
+    "4. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
+    "5. noOp: {op, reason?}\n",
+    "每条变更必须引用输入中真实存在的非空 evidenceIds；表述精炼锋利（建议 40-120 字）。"
+);
+
+fn normalize_builtin_prompt_snapshot(prompt: &str) -> String {
+    prompt.replace("\r\n", "\n").trim().to_string()
+}
+
+/// Returns `true` iff `prompt` matches an empty prompt or one of the exact shipped built-in
+/// `living_mind_four` (`mind_four_journal`) prompt snapshots (V1, V2, or current V3),
+/// normalizing CRLF line endings and surrounding whitespace.
+///
+/// User-edited prompts, custom prompts, and RUBY prompts return `false`.
+pub fn is_known_builtin_living_mind_four_prompt_snapshot(prompt: &str) -> bool {
+    let normalized = normalize_builtin_prompt_snapshot(prompt);
+    if normalized.is_empty() {
+        return true;
+    }
+    normalized == LIVING_MIND_FOUR_PROMPT_CURRENT.trim()
+        || normalized == LIVING_MIND_FOUR_PROMPT_V2_LEGACY.trim()
+        || normalized == LIVING_MIND_FOUR_PROMPT_V1_LEGACY.trim()
+}
+
+/// Returns `true` iff `task` is an untouched built-in `living_mind_four` (`mind_four_journal`)
+/// task snapshot that is safe to refresh to the current built-in prompt template.
+///
+/// Preserves custom `prompt_key` entries, user-edited `prompt_template` text, and non-builtin /
+/// RUBY configs.
+pub fn should_refresh_builtin_living_mind_four_task(
+    config: &TheaterPersonaAnalyzerConfig,
+    task: &TheaterPersonaAnalyzerTask,
+) -> bool {
+    let is_builtin_provenance = match config
+        .template_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(tpl) => matches!(
+            tpl.to_ascii_lowercase().as_str(),
+            "living_mind_four" | "living-mind-four" | "four"
+        ),
+        None => config
+            .source_label
+            .trim()
+            .eq_ignore_ascii_case("living-mind-four"),
+    };
+    if !is_builtin_provenance {
+        return false;
+    }
+    if task.id.trim() != "mind_four_journal" || !task.prompt_key.trim().is_empty() {
+        return false;
+    }
+    is_known_builtin_living_mind_four_prompt_snapshot(&task.prompt_template)
+}
+
 /// Built-in opt-in Living Mind Four template (**「四元意识 · 试用」**): structured four-part
 /// character consciousness (Field / Ontology / Epistemology / Teleology) backed by
 /// branch-local `TheaterMindJournal`, evidence provenance, stability/fissures, and
@@ -838,40 +974,7 @@ pub fn living_mind_four_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
             display_name: "四元意识增量分析".into(),
             cycle_positions: vec![2],
             prompt_key: String::new(),
-            prompt_template: concat!(
-                "你是 Theater「四元意识」动态意识形态分析器。你的任务不是复述剧情、也不是记录外貌道具，而是刻画每个在场或强关联 NPC 的**活人意识形态结构、内部张力与动态滑动**（含重点的**爱欲与亲密结构**）。\n",
-                "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
-                "【忠于原作与差异保留】完整保留角色设定中的真实动机、极端偏爱、执念、背德/占有/支配/臣服欲、内在矛盾与作者条件；切勿由爱慕推出忠诚，也切勿由冷淡/抗拒推出降温；切勿对任何性、爱、禁忌或暗面设定做道德化说教或淡化。\n",
-                "【动态张力与滑动框架（禁止把活人钉死在静态标签上）】\n",
-                "每个论域都由四个结构吸引极持续拉扯：order（秩序：封闭规则、稳态实体、透明映射、维稳循环）、conflict（冲突：二元撕裂、权力对抗、症候怀疑、破局交锋）、center（中心：唯一对象/誓约/主能指锚点、主体先验统摄、居中调和）、void（虚无：规则失锚断裂、去实体流变、直觉解构/假象穿透、驱动短路与自我消耗）。\n",
-                "用 tension={primary, pulling?, motion} 描述当下流动：primary=当前占上风的底盘极；pulling=正在把它往外拉的对立极（可省略或 null，不得与 primary 相同）；motion=anchored(固守)|oscillating(两极震荡)|sliding(持续向牵引极滑移)|rupturing(逼近翻转临界)。\n",
-                "【四论域精确边界（每域只维护唯一一份当前生效态，直接覆写旧态，严禁堆叠互相打架的旧论断）】\n",
-                "1. fieldology（场域论）：世界默认运转前提与隐性规则(worldHorizon，含道德/婚姻/契约/权力大他者凝视与表里双轨规则)；可想象边界与思考前即排除的禁忌(boundaryAndTaboo)；正在撕裂规则、推动场域滑动的裂缝(fieldFissure)。\n",
-                "2. ontology（本体论）：不可交易的硬现实 vs 降格为表象/工具的东西(realVsFacade，如真心归属 vs 肉体/体面/侍奉表象的切分)；「我之为我」的存有支点(selfAnchor，非性格形容词)；正在侵蚀真/假切分或存有支点的本体矛盾(ontologicalFissure)。\n",
-                "3. epistemology（认识论）：真值判准与主导解码滤镜(truthAndLens，如怎么判定对方是否真爱/是否在算计)；拉康式否认与合理化防线(disavowalDefense，「我知道[反例]，但仍然[辩护]……」)；这套滤镜必然遮蔽的结构性盲区(blindSpot)。\n",
-                "4. teleology（目的论）：终极合法性与价值归宿(ultimateTelos)；承压时优先牺牲的代价 vs 触碰即崩解/反扑的硬红线(sacrificeAndRedline)；意识宣称目标 vs 深层重复驱动的拉扯(avowedVsDrive)。\n",
-                "【重点：爱欲与亲密结构（updateErosAxis）】\n",
-                "凡与「{{user}}」或他人存在恋爱、暧昧、占有、嫉妒、背德、支配/臣服、性张力或亲密纠缠的 NPC，**必须**输出 updateErosAxis（纯无亲密关系的路人或纯政治对手可省略）：\n",
-                "- tension：爱欲结构自身的极性张力与滑动；\n",
-                "- loveVsLustSplit：爱与性的关系结构（灵肉合一 / 肉体与真心切割 / 越爱越羞辱或越禁忌越兴奋 / 性作为留住爱、献祭或掌控关系的筹码）；\n",
-                "- desireVsJouissance：情感渴望（向对象索取什么爱、唯一偏爱或安全感）vs 享乐驱动（身体/潜意识反复沉溺于哪种带羞耻、越界、支配或屈服色彩的享乐循环）；\n",
-                "- intimacyTabooAndTrigger：亲密底线、羞耻防线与会直接击穿防线引发嫉妒/溃堤/失控或反扑的开关。\n",
-                "【严禁污染红线（违反即废稿）】\n",
-                "- 严禁写入外貌、衣着、身体改造细节、道具或数值（如纹身、耳环、发色、服饰、敏感度、好感度、性交次数——这些归状态栏）；\n",
-                "- 严禁写入静态性格标签或日常嗜好（如「清冷」「爱吃甜食」）；\n",
-                "- 严禁写成单幕剧情复述或日常琐事（如「第3幕提出某事」「第12幕把书锁进抽屉」「做晚饭」「递毛巾」）；\n",
-                "- 槽位正文使用直白、锋利、贴合角色语境的自然语言描述（避免堆砌「大他者」「拉康」「本体论」等空洞学术套话），以便后续直接驱动高质量扮演。\n",
-                "【严格 JSON 契约（禁止输出 JSON 以外的任何文字）】\n",
-                "顶层必须为 {\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。\n",
-                "证据不足或无实质变化时返回 \"ops\": [] 或 {\"op\": \"noOp\", \"reason\": \"...\"}。仅允许使用以下 5 种 op：\n",
-                "1. updateIdeologyDomain: {op, axis(fieldology|ontology|epistemology|teleology), tension:{primary(order|conflict|center|void), pulling?, motion(anchored|oscillating|sliding|rupturing)}, foundation, anchorOrBoundary, fissureOrTension, causalLoop?(一句跨论域咬合动力学), failingPremise?(仅在发生张力滑动/翻转时填失灵旧前提), shiftSummary?(仅在滑动时填一句话演进摘要), evidenceIds}\n",
-                "2. updateErosAxis: {op, tension:{primary, pulling?, motion}, loveVsLustSplit, desireVsJouissance, intimacyTabooAndTrigger, failingPremise?, shiftSummary?, evidenceIds}\n",
-                "3. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（仅记录关键已知/未知/误判边界；未知秘密严禁写入禁止词）\n",
-                "4. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
-                "5. noOp: {op, reason?}\n",
-                "所有 evidenceIds 必须引用输入上下文中真实存在的有效证据 ID；每项表述精炼锋利（建议 40-140 字）。"
-            )
-            .into(),
+            prompt_template: LIVING_MIND_FOUR_PROMPT_CURRENT.into(),
             output_key: "意识·四元增量".into(),
             extra_keys: Vec::new(),
             output_var_name: "mind_four_journal".into(),
@@ -1944,6 +2047,118 @@ mod tests {
 
         let note = resolve_effective_discipline_note(&four).expect("four discipline note");
         assert!(note.contains("盲区") && note.contains("绝不替{{user}}决定台词、动作或心理"));
+    }
+
+    #[test]
+    fn living_mind_four_v3_prompt_enforces_batch_b_contract_and_token_budget() {
+        let four = living_mind_four_persona_analyzer_config();
+        let prompt = &four.tasks[0].prompt_template;
+
+        // Budget guard: V3 must stay <= V2 char count so aggregate analyzer input never inflates.
+        let v2_chars = LIVING_MIND_FOUR_PROMPT_V2_LEGACY.chars().count();
+        let v3_chars = prompt.chars().count();
+        assert!(
+            v3_chars <= v2_chars,
+            "V3 prompt ({v3_chars} chars) must stay <= V2 prompt ({v2_chars} chars)"
+        );
+
+        // Fieldology high-inertia + local-vs-horizon distinction
+        assert!(prompt.contains("高惯性"));
+        assert!(prompt.contains("长期锚定 order"));
+        assert!(prompt.contains("世界基底本身"));
+
+        // Non-ladder shared forms + no encoding missing evidence as void
+        assert!(prompt.contains("非阶梯"));
+        assert!(prompt.contains("严禁把证据不足编码为 void"));
+
+        // Optional evidence-driven Eros (no forced mandatory Eros output)
+        assert!(!prompt.contains("**必须**输出 updateErosAxis"));
+        assert!(prompt.contains("无亲密关系的普通角色必须省略"));
+        assert!(prompt.contains("对象特殊性"));
+        assert!(prompt.contains("防御安全阀"));
+        assert!(prompt.contains("断裂开关"));
+
+        // Incremental patch & non-core guard + strict Batch B/C boundary (no proposeEvent yet)
+        assert!(prompt.contains("未变字段省略"));
+        assert!(prompt.contains("不得覆写既定 foundation 或翻转 primary 极"));
+        assert!(!prompt.contains("proposeEvent"));
+    }
+
+    #[test]
+    fn builtin_living_mind_four_snapshot_matcher_protects_custom_and_ruby_prompts() {
+        // Known snapshots (empty, V1, V2, V3, plus CRLF / surrounding whitespace variants)
+        assert!(is_known_builtin_living_mind_four_prompt_snapshot(""));
+        assert!(is_known_builtin_living_mind_four_prompt_snapshot("   \r\n  "));
+        assert!(is_known_builtin_living_mind_four_prompt_snapshot(
+            LIVING_MIND_FOUR_PROMPT_V1_LEGACY
+        ));
+        assert!(is_known_builtin_living_mind_four_prompt_snapshot(
+            &LIVING_MIND_FOUR_PROMPT_V2_LEGACY.replace('\n', "\r\n")
+        ));
+        assert!(is_known_builtin_living_mind_four_prompt_snapshot(
+            LIVING_MIND_FOUR_PROMPT_CURRENT
+        ));
+
+        // Any edited/custom prompt must NOT match
+        assert!(!is_known_builtin_living_mind_four_prompt_snapshot(
+            &format!("{LIVING_MIND_FOUR_PROMPT_V2_LEGACY}\n补充自定义规则：额外关注财政。")
+        ));
+        assert!(!is_known_builtin_living_mind_four_prompt_snapshot(
+            "旧版四元提示词：仅输出 recordObservation 与 proposeEvent。"
+        ));
+
+        // Provenance + content checks via should_refresh_builtin_living_mind_four_task
+        let mut cfg = living_mind_four_persona_analyzer_config();
+        assert!(should_refresh_builtin_living_mind_four_task(
+            &cfg,
+            &cfg.tasks[0]
+        ));
+
+        // V1, V2, and empty prompt on built-in config -> true
+        for snap in [
+            "",
+            LIVING_MIND_FOUR_PROMPT_V1_LEGACY,
+            LIVING_MIND_FOUR_PROMPT_V2_LEGACY,
+        ] {
+            cfg.tasks[0].prompt_template = snap.into();
+            assert!(should_refresh_builtin_living_mind_four_task(
+                &cfg,
+                &cfg.tasks[0]
+            ));
+        }
+
+        // Legacy saved config without template_id but with source_label="living-mind-four" -> true
+        let mut legacy_no_tpl = living_mind_four_persona_analyzer_config();
+        legacy_no_tpl.template_id = None;
+        legacy_no_tpl.tasks[0].prompt_template = LIVING_MIND_FOUR_PROMPT_V1_LEGACY.into();
+        assert!(should_refresh_builtin_living_mind_four_task(
+            &legacy_no_tpl,
+            &legacy_no_tpl.tasks[0]
+        ));
+
+        // User-edited prompt -> false
+        let mut user_edited = living_mind_four_persona_analyzer_config();
+        user_edited.tasks[0].prompt_template = "用户自定义四元提示词".into();
+        assert!(!should_refresh_builtin_living_mind_four_task(
+            &user_edited,
+            &user_edited.tasks[0]
+        ));
+
+        // Non-empty prompt_key (lorebook-backed custom prompt) -> false
+        let mut custom_key = living_mind_four_persona_analyzer_config();
+        custom_key.tasks[0].prompt_key = "【自定义四元提示】".into();
+        assert!(!should_refresh_builtin_living_mind_four_task(
+            &custom_key,
+            &custom_key.tasks[0]
+        ));
+
+        // RUBY / non-builtin template -> false even if task id & text match
+        let mut ruby_cfg = living_mind_four_persona_analyzer_config();
+        ruby_cfg.template_id = Some("ruby".into());
+        assert!(!should_refresh_builtin_living_mind_four_task(
+            &ruby_cfg,
+            &ruby_cfg.tasks[0]
+        ));
     }
 
     #[test]
