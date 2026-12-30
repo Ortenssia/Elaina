@@ -254,6 +254,7 @@ mod tests {
             api_key: key.into(),
             api_keys: Vec::new(),
             api_key_strategy: Default::default(),
+            auto_prune_exhausted_keys: false,
             timeout_seconds: 31,
             max_tokens: 4096,
             temperature: 0.5,

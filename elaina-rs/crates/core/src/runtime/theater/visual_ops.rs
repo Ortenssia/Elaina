@@ -321,6 +321,7 @@ impl TheaterManager {
                     api_key: String::new(),
                     api_keys: Vec::new(),
                     api_key_strategy: Default::default(),
+                    auto_prune_exhausted_keys: false,
                     timeout_seconds: 240,
                     max_tokens: 1024,
                     temperature: 0.0,

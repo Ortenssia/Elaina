@@ -106,6 +106,7 @@ fn client(url: String, api: Api) -> OpenAiCompatClient {
             api_key: "fixture-secret".into(),
             api_keys: Vec::new(),
             api_key_strategy: Default::default(),
+        auto_prune_exhausted_keys: false,
             timeout_seconds: 5,
             max_tokens: 4096,
             temperature: 0.7,

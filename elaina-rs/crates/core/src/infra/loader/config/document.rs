@@ -300,6 +300,7 @@ mod image_route_tests {
                 api_key: "sk-test".into(),
                 api_keys: vec!["sk-backup-1".into(), "sk-backup-2".into()],
                 api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::RoundRobin,
+                auto_prune_exhausted_keys: false,
                 timeout_seconds: 30,
                 max_tokens: 2048,
                 temperature: 0.8,

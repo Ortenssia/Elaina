@@ -68,6 +68,8 @@ export interface ProviderConfig {
   api_keys?: string[];
   /** Multi-key scheduling strategy (`failover` default, or `round_robin`). */
   api_key_strategy?: ApiKeyRotationStrategy;
+  /** When true, permanently prune a key from this provider after 3 consecutive quota-exhausted failures. */
+  auto_prune_exhausted_keys?: boolean;
   timeout_seconds: number;
   max_tokens: number;
   temperature: number;

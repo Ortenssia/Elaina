@@ -580,3 +580,14 @@ Remaining risks/follow-up:
 
 Commit:
 - `fix(models): preserve manual entries across live refreshes`
+
+## Update: Auto-Prune Exhausted One-Time API Keys in Key Pool (Completed)
+
+- **Scope** — Support disposable one-time-quota API key pools (such as Ortensia / New-API relays) by adding per-provider opt-in `auto_prune_exhausted_keys: bool` on `ProviderConfig`, explicit quota-exhaustion classification (`pre_consume_token_quota_failed`, `token quota is not enough`, `insufficient_quota`, etc., excluding transient RPM/TPM rate limits and 5xx overload), per-key consecutive quota strike tracking (threshold `3`, reset on any success), automatic persisted removal from `setting.yaml` (promoting backup key #2 to primary if primary is pruned) + live `RuntimeConfig` refresh without logging secrets, and a toggle in `ProviderKeyPoolEditor`.
+- **Affected surfaces** — `crates/core/src/infra/loader/config.rs`, `crates/core/src/infra/providers/{key_pool.rs, openai_compat_client.rs, client_factory.rs}`, `crates/core/src/runtime/mod.rs`, `Web/src/Service/tts.ts`, `Web/src/UI/Settings/{ProviderKeyPoolEditor.tsx, SettingsTabGeneral.tsx, ProviderSetupWindow.tsx}` plus test `ProviderConfig` literals.
+- **Result** — **PASS**:
+  - Changed: Added `auto_prune_exhausted_keys: bool` + `prune_api_key` / `prune_exhausted_api_key_in_config` in `config.rs`; added `is_quota_exhausted_error`, `record_quota_exhausted_strike` (`threshold = 3`, reset on success), in-memory `pruned_keys` skipping, and `register_key_prune_handler` in `key_pool.rs`; wired `OpenAiCompatClient` + `client_factory.rs` + `AppRuntime::new_with_root` serialized VFS persistence; added `● 耗尽自动移除` toggle to `ProviderKeyPoolEditor.tsx`.
+  - Verified: `infra::providers::key_pool` PASS (incl. Ortensia `pre_consume_token_quota_failed` classification, transient rate-limit exclusion, strike reset on success, and 3-strike prune), `infra::providers::client_factory` PASS, `infra::loader::config` 16/16 PASS, `Web npm run build` (`tsc` + 14 gates incl. `check:core-boundaries`, `check:settings-boundary`, `check:model-catalog`, `check:docs` + Vite dist) PASS.
+  - Real-run result: Verified via unit tests and Debug desktop binary build; live Ortensia multi-key 3-strike pruning awaits user playtest with `auto_prune_exhausted_keys: true` enabled locally.
+  - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
+  - Commit: `feat(providers): auto-prune exhausted one-time API keys after repeated quota failures`.

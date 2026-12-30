@@ -18,6 +18,7 @@ fn config_clients_fingerprint(config: &RuntimeConfig) -> u64 {
             p.api_key.hash(&mut hasher);
             p.api_keys.hash(&mut hasher);
             std::mem::discriminant(&p.api_key_strategy).hash(&mut hasher);
+            p.auto_prune_exhausted_keys.hash(&mut hasher);
             std::mem::discriminant(&p.api_type).hash(&mut hasher);
             p.timeout_seconds.hash(&mut hasher);
             p.max_tokens.hash(&mut hasher);
@@ -83,6 +84,7 @@ pub fn build_clients_for_providers(
                     provider.temperature,
                 )
                 .with_api_keys(provider.api_keys.clone(), provider.api_key_strategy)
+                .with_auto_prune_exhausted_keys(provider.auto_prune_exhausted_keys)
                 .with_api_type(provider.api_type)
                 .with_model_parameters(provider.model_parameters.clone())
                 .with_request_context_budget(None, 4096),
@@ -111,6 +113,7 @@ pub fn build_client_for_provider(
             provider.temperature,
         )
         .with_api_keys(provider.api_keys.clone(), provider.api_key_strategy)
+        .with_auto_prune_exhausted_keys(provider.auto_prune_exhausted_keys)
         .with_api_type(provider.api_type)
         .with_model_parameters(provider.model_parameters.clone())
         .with_request_context_budget(
@@ -183,6 +186,7 @@ mod tests {
                 api_key: "first-key".into(),
                 api_keys: Vec::new(),
                 api_key_strategy: Default::default(),
+                auto_prune_exhausted_keys: false,
                 timeout_seconds: 5,
                 max_tokens: 20,
                 temperature: 0.5,
@@ -233,6 +237,7 @@ mod tests {
                 api_key: "new-key".into(),
                 api_keys: Vec::new(),
                 api_key_strategy: Default::default(),
+                auto_prune_exhausted_keys: false,
                 timeout_seconds: 5,
                 max_tokens: 20,
                 temperature: 0.5,
@@ -315,6 +320,7 @@ mod tests {
                 api_key: "rate-limited-key".into(),
                 api_keys: vec!["healthy-backup-key".into()],
                 api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::Failover,
+                auto_prune_exhausted_keys: false,
                 timeout_seconds: 5,
                 max_tokens: 20,
                 temperature: 0.5,
@@ -367,6 +373,7 @@ mod tests {
                 api_key: "sk-test".into(),
                 api_keys: Vec::new(),
                 api_key_strategy: Default::default(),
+                auto_prune_exhausted_keys: false,
                 timeout_seconds: 60,
                 max_tokens: 1200,
                 temperature: 0.5,

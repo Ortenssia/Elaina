@@ -707,6 +707,7 @@ mod settei_ext_tests {
                 api_key: String::new(),
                 api_keys: Vec::new(),
                 api_key_strategy: Default::default(),
+                auto_prune_exhausted_keys: false,
                 timeout_seconds: 5,
                 model_parameters: Default::default(),
                 enabled_models: Vec::new(),

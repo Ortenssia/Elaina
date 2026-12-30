@@ -283,6 +283,7 @@ fn make_loopback_config(addr: SocketAddr) -> RuntimeConfig {
             api_key: "loopback-test-key".into(),
             api_keys: Vec::new(),
             api_key_strategy: Default::default(),
+            auto_prune_exhausted_keys: false,
             timeout_seconds: 15,
             model_parameters: Default::default(),
             enabled_models: Vec::new(),

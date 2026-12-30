@@ -131,11 +131,15 @@ export default function ProviderSetupWindow() {
                 primaryKey={config.api_key}
                 extraKeys={config.api_keys}
                 strategy={config.api_key_strategy}
+                autoPruneExhausted={Boolean(config.auto_prune_exhausted_keys)}
                 inputClassName={settingsInput}
                 variant="dark"
                 onChangePrimaryKey={(api_key) => setConfig({ ...config, api_key })}
                 onChangeExtraKeys={(api_keys) => setConfig({ ...config, api_keys })}
                 onChangeStrategy={(api_key_strategy) => setConfig({ ...config, api_key_strategy })}
+                onChangeAutoPruneExhausted={(auto_prune_exhausted_keys) =>
+                  setConfig({ ...config, auto_prune_exhausted_keys })
+                }
               />
             </div>
             <p className="text-[10px] text-[var(--elaina-text-muted)]">启用模型后，可在「星仪调律 → 对话预算」分别调整每个模型的请求参数。</p>

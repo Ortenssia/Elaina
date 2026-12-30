@@ -85,6 +85,7 @@ async fn handbook_protocol_saves_rejects_remote_writes_and_deduplicates_jobs() {
             api_key: String::new(),
             api_keys: Vec::new(),
             api_key_strategy: Default::default(),
+            auto_prune_exhausted_keys: false,
             timeout_seconds: 5,
             model_parameters: Default::default(),
             enabled_models: Vec::new(),

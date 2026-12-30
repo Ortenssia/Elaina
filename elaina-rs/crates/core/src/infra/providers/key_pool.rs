@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -8,13 +8,33 @@ use crate::infra::loader::config::ApiKeyRotationStrategy;
 
 use super::openai_compat_client::protocol;
 
+/// Number of consecutive quota-exhausted failures before an opt-in provider permanently
+/// prunes the exhausted key from its persisted pool.
+pub const DEFAULT_EXHAUSTED_KEY_PRUNE_THRESHOLD: u32 = 3;
+
+/// Callback invoked when a key reaches the consecutive quota-exhaustion prune threshold.
+/// Arguments: `(base_url, exhausted_key, redacted_reason, strike_count)`.
+pub type KeyPruneHandler = Arc<dyn Fn(String, String, String, u32) + Send + Sync>;
+
 #[derive(Default)]
 struct KeyPoolState {
     rr_cursors: HashMap<String, usize>,
     cooldowns: HashMap<String, Instant>,
+    quota_strikes: HashMap<String, u32>,
+    pruned_keys: HashSet<String>,
+    prune_handler: Option<KeyPruneHandler>,
 }
 
 static POOL_STATE: LazyLock<Mutex<KeyPoolState>> = LazyLock::new(|| Mutex::new(KeyPoolState::default()));
+
+/// Registers the runtime persistence callback invoked whenever a key reaches the
+/// consecutive quota-exhaustion threshold on an `auto_prune_exhausted_keys` provider.
+pub fn register_key_prune_handler(handler: KeyPruneHandler) {
+    let mut guard = POOL_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.prune_handler = Some(handler);
+}
 
 fn normalized_pool_scope(base_url: &str) -> String {
     base_url.trim().trim_end_matches('/').to_ascii_lowercase()
@@ -80,11 +100,16 @@ pub fn ordered_candidates(
 
     let mut healthy = Vec::with_capacity(keys.len());
     let mut cooling: Vec<(Instant, usize, String)> = Vec::new();
+    let mut pruned_tail: Vec<(usize, String)> = Vec::new();
 
     for offset in 0..keys.len() {
         let idx = (start + offset) % keys.len();
         let key = &keys[idx];
         let fp = key_fingerprint(base_url, key);
+        if guard.pruned_keys.contains(&fp) {
+            pruned_tail.push((idx + 1, key.clone()));
+            continue;
+        }
         if let Some(&until) = guard.cooldowns.get(&fp) {
             if until > now {
                 cooling.push((until, idx + 1, key.clone()));
@@ -96,6 +121,10 @@ pub fn ordered_candidates(
 
     cooling.sort_by_key(|(until, _, _)| *until);
     healthy.extend(cooling.into_iter().map(|(_, slot, key)| (slot, key)));
+    // Only keep pruned keys at the tail if literally every key in a stale cached client was pruned.
+    if healthy.is_empty() {
+        healthy.extend(pruned_tail);
+    }
     healthy
 }
 
@@ -139,6 +168,84 @@ pub fn mark_key_succeeded(base_url: &str, key: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.cooldowns.remove(&fp);
+    guard.quota_strikes.remove(&fp);
+    guard.pruned_keys.remove(&fp);
+}
+
+/// Returns `true` when an HTTP failure explicitly indicates finite token/balance quota
+/// exhaustion (as opposed to transient RPM/TPM rate limits or 5xx upstream overload).
+pub fn is_quota_exhausted_error(status: Option<u16>, error_body: &str) -> bool {
+    if !matches!(status, Some(402 | 403 | 429)) {
+        return false;
+    }
+    let lower = error_body.to_ascii_lowercase();
+    const QUOTA_MARKERS: &[&str] = &[
+        "pre_consume_token_quota_failed",
+        "token quota is not enough",
+        "quota is not enough",
+        "token remain quota",
+        "remain quota",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "billing_hard_limit_reached",
+        "insufficient balance",
+        "balance is not enough",
+        "out of credits",
+        "credit balance is too low",
+        "额度不足",
+        "余额不足",
+        "令牌额度已用尽",
+        "额度已用尽",
+    ];
+    QUOTA_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Records one consecutive quota-exhausted failure for `(base_url, key)`.
+/// Once strikes reach `threshold` (at least 1), marks the key pruned in memory and fires
+/// any registered persistence handler outside the pool mutex.
+/// Returns `(current_strikes, pruned_now)`.
+pub fn record_quota_exhausted_strike(
+    base_url: &str,
+    key: &str,
+    threshold: u32,
+    redacted_reason: &str,
+) -> (u32, bool) {
+    let trimmed_key = key.trim();
+    if trimmed_key.is_empty() {
+        return (0, false);
+    }
+    let limit = threshold.max(1);
+    let fp = key_fingerprint(base_url, trimmed_key);
+    let (strikes, pruned_now, handler) = {
+        let mut guard = POOL_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.pruned_keys.contains(&fp) {
+            return (limit, false);
+        }
+        let entry = guard.quota_strikes.entry(fp.clone()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        let count = *entry;
+        if count >= limit {
+            guard.quota_strikes.remove(&fp);
+            guard.cooldowns.remove(&fp);
+            guard.pruned_keys.insert(fp);
+            (count, true, guard.prune_handler.clone())
+        } else {
+            (count, false, None)
+        }
+    };
+    if pruned_now {
+        if let Some(cb) = handler {
+            cb(
+                base_url.to_string(),
+                trimmed_key.to_string(),
+                redacted_reason.to_string(),
+                strikes,
+            );
+        }
+    }
+    (strikes, pruned_now)
 }
 
 /// Redacts every key in the pool (plus any resolved dynamic secret such as a Vertex OAuth token).
@@ -165,6 +272,9 @@ pub(crate) fn clear_pool_state_for_test(base_url: &str) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.rr_cursors.remove(&scope);
     guard.cooldowns.clear();
+    guard.quota_strikes.clear();
+    guard.pruned_keys.clear();
+    guard.prune_handler = None;
 }
 
 #[cfg(test)]
@@ -266,5 +376,74 @@ mod tests {
             reqwest::StatusCode::from_u16(429).unwrap(),
             false
         ));
+    }
+
+    #[test]
+    fn quota_exhaustion_classifier_matches_ortensia_and_ignores_transient_rate_limits() {
+        let ortensia_err = r#"Streaming theater chat provider returned HTTP 403 Forbidden: {"error":{"message":"token quota is not enough, token remain quota: 🔥0.118550, need quota: 🔥0.650000","type":"new_api_error","param":"","code":"pre_consume_token_quota_failed"}}"#;
+        assert!(is_quota_exhausted_error(Some(403), ortensia_err));
+        assert!(is_quota_exhausted_error(
+            Some(429),
+            r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#
+        ));
+        assert!(is_quota_exhausted_error(Some(402), "账户余额不足"));
+
+        // Transient rate limits & 5xx overload must NEVER trigger permanent key pruning.
+        assert!(!is_quota_exhausted_error(
+            Some(429),
+            r#"{"error":{"code":"rate_limit_exceeded","message":"Too many requests per minute"}}"#
+        ));
+        assert!(!is_quota_exhausted_error(
+            Some(503),
+            "token quota is not enough"
+        ));
+        assert!(!is_quota_exhausted_error(
+            Some(400),
+            "token quota is not enough"
+        ));
+    }
+
+    #[test]
+    fn repeated_quota_strikes_prune_key_and_reset_on_success() {
+        let url = "https://unit-test.prune.invalid/v1";
+        clear_pool_state_for_test(url);
+
+        let pruned_events: Arc<Mutex<Vec<(String, u32)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&pruned_events);
+        register_key_prune_handler(Arc::new(move |_base, key, _reason, strikes| {
+            sink.lock().unwrap().push((key, strikes));
+        }));
+
+        // Two strikes then success resets the counter cleanly.
+        assert_eq!(
+            record_quota_exhausted_strike(url, "sk-one", 3, "quota low"),
+            (1, false)
+        );
+        assert_eq!(
+            record_quota_exhausted_strike(url, "sk-one", 3, "quota low"),
+            (2, false)
+        );
+        mark_key_succeeded(url, "sk-one");
+        assert_eq!(
+            record_quota_exhausted_strike(url, "sk-one", 3, "quota low"),
+            (1, false)
+        );
+        assert_eq!(
+            record_quota_exhausted_strike(url, "sk-one", 3, "quota low"),
+            (2, false)
+        );
+        // Third consecutive strike triggers permanent prune and skips it in candidate order.
+        assert_eq!(
+            record_quota_exhausted_strike(url, "sk-one", 3, "pre_consume_token_quota_failed"),
+            (3, true)
+        );
+        assert_eq!(
+            pruned_events.lock().unwrap().as_slice(),
+            &[("sk-one".to_string(), 3)]
+        );
+
+        let keys = vec!["sk-one".to_string(), "sk-two".to_string()];
+        let candidates = ordered_candidates(url, &keys, ApiKeyRotationStrategy::Failover);
+        assert_eq!(candidates, vec![(2, "sk-two".to_string())]);
     }
 }

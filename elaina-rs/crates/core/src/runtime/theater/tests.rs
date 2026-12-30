@@ -5090,6 +5090,7 @@ fn consciousness_fallback_client_selection_and_partial_delta_persistence() {
         api_key: "sk-test-key".into(),
         api_keys: Vec::new(),
         api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::Failover,
+        auto_prune_exhausted_keys: false,
         timeout_seconds: 30,
         max_tokens: 1024,
         temperature: 0.5,

@@ -31,6 +31,10 @@ impl ApiKeyRotationStrategy {
     }
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -47,6 +51,10 @@ pub struct ProviderConfig {
     pub api_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "ApiKeyRotationStrategy::is_default")]
     pub api_key_strategy: ApiKeyRotationStrategy,
+    /// When enabled (e.g. for disposable one-time-quota relays), permanently prune a key from
+    /// this provider's persisted pool after repeated consecutive quota-exhausted failures.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_prune_exhausted_keys: bool,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u32,
     #[serde(default = "default_max_tokens")]
@@ -84,6 +92,68 @@ impl ProviderConfig {
             .find(|s| !s.is_empty())
             .unwrap_or("")
     }
+
+    /// Removes `exhausted_key` from `api_key` and `api_keys`, promoting the first remaining
+    /// backup key into `api_key` when the primary key was removed. Returns `true` if modified.
+    pub fn prune_api_key(&mut self, exhausted_key: &str) -> bool {
+        let target = exhausted_key.trim();
+        if target.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let before_len = self.api_keys.len();
+        self.api_keys.retain(|k| k.trim() != target);
+        if self.api_keys.len() != before_len {
+            changed = true;
+        }
+        if self.api_key.trim() == target {
+            changed = true;
+            if let Some(pos) = self.api_keys.iter().position(|k| !k.trim().is_empty()) {
+                self.api_key = self.api_keys.remove(pos).trim().to_string();
+            } else {
+                self.api_key.clear();
+            }
+        }
+        changed
+    }
+}
+
+/// Remove `exhausted_key` from every provider matching `base_url` that has
+/// `auto_prune_exhausted_keys == true`. Returns `(provider_name, remaining_key_count)` for each
+/// mutated provider (never returning plaintext secrets).
+pub fn prune_exhausted_api_key_in_config(
+    config: &mut RuntimeConfig,
+    base_url: &str,
+    exhausted_key: &str,
+) -> Vec<(String, usize)> {
+    let target_scope = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let target_key = exhausted_key.trim();
+    if target_scope.is_empty() || target_key.is_empty() {
+        return Vec::new();
+    }
+    let mut updated = Vec::new();
+    let mut names: Vec<String> = config.providers.keys().cloned().collect();
+    names.sort();
+    for name in names {
+        if let Some(provider) = config.providers.get_mut(&name) {
+            if !provider.auto_prune_exhausted_keys {
+                continue;
+            }
+            let scope = provider
+                .base_url
+                .trim()
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            if scope != target_scope {
+                continue;
+            }
+            if provider.prune_api_key(target_key) {
+                let remaining = provider.effective_api_keys().len();
+                updated.push((name, remaining));
+            }
+        }
+    }
+    updated
 }
 
 fn default_timeout() -> u32 {
@@ -1095,5 +1165,57 @@ mod model_role_tests {
         assert!(config.role_is_assigned(ModelRole::Memory));
         assert!(!config.role_is_assigned(ModelRole::Agent));
         assert_eq!(ModelRole::Narrative.route_key(), "narrative_primary");
+    }
+
+    #[test]
+    fn prune_exhausted_api_key_promotes_backup_and_respects_opt_in_flag() {
+        use super::{prune_exhausted_api_key_in_config, ApiKeyRotationStrategy, ProviderApiType, ProviderConfig};
+        let mut config = RuntimeConfig::default();
+        config.providers.insert(
+            "Ortensia".into(),
+            ProviderConfig {
+                model_parameters: Default::default(),
+                enabled_models: Vec::new(),
+                api_type: ProviderApiType::OpenaiChat,
+                base_url: "https://ortensia.example/v1/".into(),
+                api_key: "sk-dead".into(),
+                api_keys: vec!["sk-alive-2".into(), "sk-alive-3".into()],
+                api_key_strategy: ApiKeyRotationStrategy::Failover,
+                auto_prune_exhausted_keys: true,
+                timeout_seconds: 60,
+                max_tokens: 4096,
+                temperature: 0.7,
+            },
+        );
+        config.providers.insert(
+            "ProtectedMain".into(),
+            ProviderConfig {
+                model_parameters: Default::default(),
+                enabled_models: Vec::new(),
+                api_type: ProviderApiType::OpenaiChat,
+                base_url: "https://ortensia.example/v1".into(),
+                api_key: "sk-dead".into(),
+                api_keys: vec!["sk-keep".into()],
+                api_key_strategy: ApiKeyRotationStrategy::Failover,
+                auto_prune_exhausted_keys: false,
+                timeout_seconds: 60,
+                max_tokens: 4096,
+                temperature: 0.7,
+            },
+        );
+
+        let updated = prune_exhausted_api_key_in_config(
+            &mut config,
+            "https://ortensia.example/v1",
+            "sk-dead",
+        );
+        assert_eq!(updated, vec![("Ortensia".to_string(), 2)]);
+        let ort = config.providers.get("Ortensia").unwrap();
+        assert_eq!(ort.api_key, "sk-alive-2");
+        assert_eq!(ort.api_keys, vec!["sk-alive-3".to_string()]);
+        // Provider without `auto_prune_exhausted_keys` must remain untouched.
+        let prot = config.providers.get("ProtectedMain").unwrap();
+        assert_eq!(prot.api_key, "sk-dead");
+        assert_eq!(prot.api_keys, vec!["sk-keep".to_string()]);
     }
 }

@@ -371,6 +371,7 @@ fn mock_sidecar_runtime_config(base_url: String) -> RuntimeConfig {
             api_key: "sk-phase5-mock".to_string(),
             api_keys: Vec::new(),
             api_key_strategy: ApiKeyRotationStrategy::Failover,
+            auto_prune_exhausted_keys: false,
             timeout_seconds: 15,
             max_tokens: 2048,
             temperature: 0.2,

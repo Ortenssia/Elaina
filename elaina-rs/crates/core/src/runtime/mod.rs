@@ -247,6 +247,73 @@ impl AppRuntime {
             presence: Mutex::new(crate::engine::presence::PresenceEngine::new()),
             theater: Arc::new(theater::TheaterManager::new(project_root)),
         };
+
+        // Wire persisted auto-pruning of exhausted one-time-quota API keys for providers that
+        // opt into `auto_prune_exhausted_keys`. Uses the shared config write lock and VFS saver.
+        {
+            let config_arc = Arc::clone(&runtime.config);
+            let vfs_arc = Arc::clone(&runtime.vfs_mount);
+            let config_dir = project_root.join("Config");
+            crate::infra::providers::key_pool::register_key_prune_handler(Arc::new(
+                move |base_url, exhausted_key, _reason, strikes| {
+                    let config_arc = Arc::clone(&config_arc);
+                    let vfs_arc = Arc::clone(&vfs_arc);
+                    let config_dir = config_dir.clone();
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            let _guard =
+                                crate::infra::loader::config::runtime_config_write_lock()
+                                    .lock()
+                                    .await;
+                            let mut current = match crate::infra::loader::config::load_runtime_config(
+                                &config_dir,
+                            ) {
+                                Ok(cfg) => cfg,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        "auto-prune exhausted key: failed to load setting.yaml: {err}"
+                                    );
+                                    return;
+                                }
+                            };
+                            let updated_providers =
+                                crate::infra::loader::config::prune_exhausted_api_key_in_config(
+                                    &mut current,
+                                    &base_url,
+                                    &exhausted_key,
+                                );
+                            if updated_providers.is_empty() {
+                                return;
+                            }
+                            if let Err(err) =
+                                crate::infra::loader::config::save_runtime_config_vfs(
+                                    &vfs_arc, &current,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    "auto-prune exhausted key: failed to persist setting.yaml: {err}"
+                                );
+                                return;
+                            }
+                            match config_arc.write() {
+                                Ok(mut live) => *live = current,
+                                Err(poisoned) => *poisoned.into_inner() = current,
+                            }
+                            for (provider_name, remaining) in updated_providers {
+                                tracing::warn!(
+                                    provider = %provider_name,
+                                    strikes,
+                                    remaining_keys = remaining,
+                                    "permanently pruned exhausted API key from provider pool"
+                                );
+                            }
+                        });
+                    }
+                },
+            ));
+        }
+
         // Chat, resources, drawing and the hub are composed when PostgreSQL
         // Workbench storage is attached.
         runtime

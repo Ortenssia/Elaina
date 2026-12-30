@@ -185,6 +185,7 @@ pub struct OpenAiCompatClient {
     api_key: String,
     api_keys: Vec<String>,
     api_key_strategy: ApiKeyRotationStrategy,
+    auto_prune_exhausted_keys: bool,
     max_tokens: u32,
     temperature: f64,
     context_window_tokens: Option<u32>,
@@ -208,6 +209,7 @@ impl OpenAiCompatClient {
             api_key: api_key.trim().to_string(),
             api_keys: Vec::new(),
             api_key_strategy: ApiKeyRotationStrategy::Failover,
+            auto_prune_exhausted_keys: false,
             max_tokens,
             temperature,
             context_window_tokens: None,
@@ -223,6 +225,11 @@ impl OpenAiCompatClient {
     ) -> Self {
         self.api_keys = api_keys;
         self.api_key_strategy = strategy;
+        self
+    }
+
+    pub fn with_auto_prune_exhausted_keys(mut self, enabled: bool) -> Self {
+        self.auto_prune_exhausted_keys = enabled;
         self
     }
 
@@ -461,6 +468,25 @@ impl OpenAiCompatClient {
                 .response_or_provider_error(response, operation, &pool, resolved_secret.as_deref())
                 .await
                 .unwrap_err();
+            if self.auto_prune_exhausted_keys {
+                let err_text = err.to_string();
+                if key_pool::is_quota_exhausted_error(Some(status.as_u16()), &err_text) {
+                    let (strikes, pruned) = key_pool::record_quota_exhausted_strike(
+                        &self.base_url,
+                        &candidate_key,
+                        key_pool::DEFAULT_EXHAUSTED_KEY_PRUNE_THRESHOLD,
+                        &err_text,
+                    );
+                    if pruned {
+                        tracing::warn!(
+                            slot,
+                            total,
+                            strikes,
+                            "{operation} key #{slot}/{total} reached quota exhaustion threshold; pruned from pool"
+                        );
+                    }
+                }
+            }
             if key_pool::is_key_failover_status(status, true) {
                 key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(status.as_u16()));
                 if has_next {
@@ -1202,6 +1228,25 @@ impl OpenAiCompatClient {
                 .response_or_provider_error(response, operation, &pool, resolved_secret.as_deref())
                 .await
                 .unwrap_err();
+            if self.auto_prune_exhausted_keys {
+                let err_text = err.to_string();
+                if key_pool::is_quota_exhausted_error(Some(status.as_u16()), &err_text) {
+                    let (strikes, pruned) = key_pool::record_quota_exhausted_strike(
+                        &self.base_url,
+                        &candidate_key,
+                        key_pool::DEFAULT_EXHAUSTED_KEY_PRUNE_THRESHOLD,
+                        &err_text,
+                    );
+                    if pruned {
+                        tracing::warn!(
+                            slot,
+                            total,
+                            strikes,
+                            "{operation} key #{slot}/{total} reached quota exhaustion threshold; pruned from pool"
+                        );
+                    }
+                }
+            }
             if key_pool::is_key_failover_status(status, true) {
                 key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(status.as_u16()));
                 if has_next {

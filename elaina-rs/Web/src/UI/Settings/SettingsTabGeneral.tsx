@@ -1123,12 +1123,16 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     primaryKey={provider.api_key}
                     extraKeys={provider.api_keys}
                     strategy={provider.api_key_strategy}
+                    autoPruneExhausted={Boolean(provider.auto_prune_exhausted_keys)}
                     inputClassName={modelInputClass}
                     variant="parchment"
                     onChangePrimaryKey={(api_key) => onUpdateProvider(name, { api_key })}
                     onChangeExtraKeys={(api_keys) => onUpdateProvider(name, { api_keys })}
                     onChangeStrategy={(api_key_strategy) =>
                       onUpdateProvider(name, { api_key_strategy })
+                    }
+                    onChangeAutoPruneExhausted={(auto_prune_exhausted_keys) =>
+                      onUpdateProvider(name, { auto_prune_exhausted_keys })
                     }
                   />
 

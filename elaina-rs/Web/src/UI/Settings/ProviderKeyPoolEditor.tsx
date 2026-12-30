@@ -6,11 +6,13 @@ interface ProviderKeyPoolEditorProps {
   primaryKey: string;
   extraKeys?: string[];
   strategy?: ApiKeyRotationStrategy;
+  autoPruneExhausted?: boolean;
   inputClassName: string;
   variant?: "parchment" | "dark";
   onChangePrimaryKey?: (next: string) => void;
   onChangeExtraKeys: (next: string[]) => void;
   onChangeStrategy: (next: ApiKeyRotationStrategy) => void;
+  onChangeAutoPruneExhausted?: (next: boolean) => void;
 }
 
 export const ProviderKeyPoolEditor: React.FC<ProviderKeyPoolEditorProps> = ({
@@ -18,11 +20,13 @@ export const ProviderKeyPoolEditor: React.FC<ProviderKeyPoolEditorProps> = ({
   primaryKey,
   extraKeys = [],
   strategy = "failover",
+  autoPruneExhausted = false,
   inputClassName,
   variant = "parchment",
   onChangePrimaryKey,
   onChangeExtraKeys,
   onChangeStrategy,
+  onChangeAutoPruneExhausted,
 }) => {
   const [revealedIdx, setRevealedIdx] = useState<Record<number, boolean>>({});
   const [batchOpen, setBatchOpen] = useState(false);
@@ -121,6 +125,22 @@ export const ProviderKeyPoolEditor: React.FC<ProviderKeyPoolEditorProps> = ({
             >
               密钥池 · {effectiveCount} 条
             </span>
+          )}
+          {onChangeAutoPruneExhausted && (
+            <button
+              type="button"
+              onClick={() => onChangeAutoPruneExhausted(!autoPruneExhausted)}
+              className={`rounded-md border px-2 py-0.5 text-[10.5px] cursor-pointer transition-colors ${
+                autoPruneExhausted
+                  ? isDark
+                    ? "border-amber-400/60 bg-amber-500/20 text-amber-200 font-medium"
+                    : "border-[#9E3B49]/55 bg-[#F8E7E2] text-[#7A2A34] font-medium"
+                  : idleStratBtn
+              }`}
+              title="适用于一次性有限额度密钥池（如 Ortensia）：同一密钥连续 3 次返回额度耗尽（token quota is not enough 等）时，自动从配置中移除并顺位切换下一条；可充值主密钥请勿开启"
+            >
+              {autoPruneExhausted ? "● 耗尽自动移除" : "○ 耗尽自动移除"}
+            </button>
           )}
         </div>
 
