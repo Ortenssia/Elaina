@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   theaterApi,
   type TheaterCharacterCard,
@@ -37,6 +37,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   contextMenu: TheaterContextMenuState | null;
   currentBeat: TheaterStageBeat | null;
   currentBeatsLength: number;
+  currentNodeHasChildren?: boolean;
   currentStoryNode: TheaterStoryNode | null;
   deletingChapter: boolean;
   directorPopoverOpen: boolean;
@@ -49,6 +50,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   galleryOpen: boolean;
   handleAdjustFontSize: (delta: 1 | -1 | "reset") => void;
   handleContinueCurrentPage: () => Promise<void>;
+  handleQuickDeleteCurrentPage?: (nodeId: string, mode: "single" | "prune") => Promise<void> | void;
   handleRegenerateCurrentPage: () => Promise<void>;
   handleSaveEditCurrentPage: () => Promise<void>;
   handleStartEditCurrentPage: () => void;
@@ -149,6 +151,12 @@ export interface UseTheaterKeyboardShortcutsParams {
  * and single-key reading navigation when focus is outside inputs/modals.
  */
 export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams): void {
+  const doubleTapDeleteRef = useRef<{ nodeId: string; at: number } | null>(null);
+
+  useEffect(() => {
+    doubleTapDeleteRef.current = null;
+  }, [p.currentStoryNode?.id]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -362,6 +370,12 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
           }
           return;
         }
+        if (doubleTapDeleteRef.current) {
+          doubleTapDeleteRef.current = null;
+          e.preventDefault();
+          p.showNotice("已取消快捷删除");
+          return;
+        }
         return;
       }
 
@@ -554,6 +568,36 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
           e.preventDefault();
           void p.handleContinueCurrentPage();
         }
+      } else if (!e.shiftKey && (e.key === "d" || e.key === "D")) {
+        if (e.repeat) return;
+        if (p.sending || p.deletingChapter || !p.currentStoryNode) return;
+        e.preventDefault();
+        if (p.storyNodesLength <= 1) {
+          p.showNotice("至少保留一页开篇章节，无法删除整篇唯一节点");
+          return;
+        }
+        const now = Date.now();
+        const nodeId = p.currentStoryNode.id;
+        const entry = p.chapterIndexEntries[p.activePageIndex];
+        const pageNumber = entry?.pageNumber ?? p.activePageIndex + 1;
+        const armed = doubleTapDeleteRef.current;
+        if (armed && armed.nodeId === nodeId && now - armed.at <= 2400) {
+          doubleTapDeleteRef.current = null;
+          if (p.handleQuickDeleteCurrentPage) {
+            void p.handleQuickDeleteCurrentPage(nodeId, "single");
+          } else if (entry) {
+            p.requestDeleteChapter(entry);
+          }
+        } else {
+          doubleTapDeleteRef.current = { nodeId, at: now };
+          const hasChildren =
+            p.currentNodeHasChildren ?? p.activePageIndex < p.totalPages - 1;
+          p.showNotice(
+            hasChildren
+              ? `再按一次 D 键仅删第 ${pageNumber} 幕（保留后续章节）`
+              : `再按一次 D 键删除第 ${pageNumber} 幕`,
+          );
+        }
       } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
         p.setVoiceOn((v) => {
@@ -614,6 +658,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
     p.contextMenu,
     p.currentBeat,
     p.currentBeatsLength,
+    p.currentNodeHasChildren,
     p.currentStoryNode,
     p.deletingChapter,
     p.directorPopoverOpen,
@@ -625,6 +670,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
     p.flipToPreviousPage,
     p.handleAdjustFontSize,
     p.handleContinueCurrentPage,
+    p.handleQuickDeleteCurrentPage,
     p.handleRegenerateCurrentPage,
     p.handleSaveEditCurrentPage,
     p.handleStartEditCurrentPage,

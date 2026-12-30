@@ -885,7 +885,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                         if (entry) onRequestDeleteChapter(entry);
                       }}
                       className="theater-marginalia-btn text-[11px] hover:!text-[#9E3B49]"
-                      title="删除本页章节（支持仅删此章或连同后续剪除，快捷键 Shift+Delete）"
+                      title="删除本页章节（连按两次 D 快捷仅删本页，或 Shift+Delete 打开删除选项）"
                     >
                       删除
                     </button>

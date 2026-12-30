@@ -4515,6 +4515,9 @@ export default function TheaterWindow() {
     contextMenu,
     currentBeat,
     currentBeatsLength: currentBeats.length,
+    currentNodeHasChildren: currentStoryNode
+      ? storyNodes.some((n) => n.parentId === currentStoryNode.id)
+      : false,
     currentStoryNode,
     deletingChapter,
     directorPopoverOpen,
@@ -4527,6 +4530,7 @@ export default function TheaterWindow() {
     galleryOpen,
     handleAdjustFontSize,
     handleContinueCurrentPage,
+    handleQuickDeleteCurrentPage: handleDeleteTreeNode,
     handleRegenerateCurrentPage,
     handleSaveEditCurrentPage,
     handleStartEditCurrentPage,

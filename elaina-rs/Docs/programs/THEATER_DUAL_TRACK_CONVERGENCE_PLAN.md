@@ -89,3 +89,18 @@ Converge the shared frontend infrastructure beneath TavernCompat (`tavern_compat
 - **Startup sync result**: deployed Debug-only atomically (`Startup/elaina-tauri-debug.exe`, 76.23 MB, SHA-256 `BC0C07F318F097DECE19791B62920DED6E4E2664656EE267FF009B317174D7A7`, prior copy archived to `Startup/.backup/elaina-tauri-debug.previous.exe`; Release `Startup/elaina-tauri.exe` intentionally untouched per user direction).
 - **Problems encountered**: None.
 - **Commit**: `fix(theater): keep native options in sparks and add StageDog script-host compatibility`
+
+### Update: Branch Tree Fork Clarity & Double-Tap `D` Quick Page Delete (Completed)
+
+- **Scope**:
+  1. **Separate true story forks from dead reroll drafts in `TheaterBranchTree`**: Extract pure layout/classification logic into `Web/src/UI/Theater/theaterBranchTreeLayout.ts` so identical-`userInput` leaf reroll drafts (`重演` swipes without descendants and not on the active path) are folded by default rather than creating spurious parallel dashed lanes across the entire tree; mark genuine fork points (`isForkPoint`, `forkBranchCount`) and branch starts (`isBranchStart`, `forkedFromDepth`), recycle finished SVG lanes, add readable `第 N 幕` headers, `仅看分叉点` filter, `定位分叉点` cycler, `重演草稿` toggle, and inline `+N 重演稿` expand/collapse per chapter.
+  2. **Double-tap `D` quick single-page delete**: Bind single-key `D` (outside inputs/modals, guarded against key-repeat `e.repeat` and single-node root) in `useTheaterKeyboardShortcuts.ts` so the first press arms a 2.4s confirmation toast and the second press immediately calls `handleDeleteTreeNode(nodeId, "single")` to remove only the current page without pruning subsequent chapters; update shortcut help (`TheaterInteractionOverlays.tsx`) and chapter delete tooltip (`TheaterChapterBar.tsx`).
+- **Affected surfaces**: `Web/src/UI/Theater/{theaterBranchTreeLayout.ts,TheaterBranchTree.tsx,TheaterWindow.tsx,TheaterChapterBar.tsx,TheaterInteractionOverlays.tsx,hooks/useTheaterKeyboardShortcuts.ts}`, `Web/scripts/check-theater-stage.mjs`.
+- **Result**:
+  - Changed: Created `theaterBranchTreeLayout.ts` (reroll-draft vs true-fork classifier + interval-based SVG lane recycler); upgraded `TheaterBranchTree.tsx` with `第 N 幕` labels, `⑂ 分叉点 · N线` / `支线 i/N` / clickable `自第X幕分叉` badges, `剧情脉络` / `⑂ 仅看分叉点` filter, `定位分叉点` cycler, `重演稿已折叠` toggle, and inline `+N 重演稿` expanders; wired double-tap `D` single-page delete in `useTheaterKeyboardShortcuts.ts` + `TheaterWindow.tsx` and updated help/tooltips in `TheaterInteractionOverlays.tsx` / `TheaterChapterBar.tsx`; added Block 67 tests in `check-theater-stage.mjs`.
+  - Verified: `npm --prefix elaina-rs/Web run build` (`tsc`, all 14+ gates incl. `check:docs` [254 links / 58 files], `check:core-boundaries`, `check:theater-unit` [incl. Block 67], Vite dist) and Debug `cargo build -p elaina-tauri` (17.04s) — **PASS**.
+  - Real-run result: Verified via Block 67 executable branch-layout unit tests and Debug desktop compilation; visual appearance in Nocturne/Parchment themes and live interactive `D` double-tap feel await user desktop verification.
+  - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
+  - Problems encountered: None.
+  - Remaining risks/follow-up: Dead reroll drafts are folded by default and recoverable via `重演稿已折叠` or per-chapter `+N 重演稿`; live multi-theme visual check remains for user confirmation.
+  - Commit: `feat(theater): separate true story forks from reroll drafts and add double-tap D page delete`
