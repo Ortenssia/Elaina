@@ -2347,6 +2347,18 @@ async fn call_universal_llm_streaming_with_timeout(
     .await
 }
 
+fn is_non_retryable_sidecar_primary_error(err: &AppError) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("402")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("insufficient balance")
+        || lower.contains("payment required")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("余额不足")
+}
+
 fn validate_universal_sidecar_output(raw: &str) -> Result<String> {
     let sanitized = sanitize_output(raw, SanitizeProfile::SidecarStructured);
     if let Some(err_kind) = sanitized.proxy_error {
@@ -2533,7 +2545,7 @@ impl TheaterManager {
         messages: &[Value],
         sampling: &crate::domain::stage::SamplingParams,
     ) -> Result<String> {
-        let mut last_err: Option<AppError> = None;
+        let mut primary_err: Option<AppError> = None;
         for attempt in 1..=2 {
             match call_universal_llm_streaming_with_timeout(
                 primary_client,
@@ -2546,16 +2558,29 @@ impl TheaterManager {
             {
                 Ok(clean) => return Ok(clean),
                 Err(err) => {
+                    let skip_retry = is_non_retryable_sidecar_primary_error(&err);
                     tracing::warn!(
                         provider = %primary_provider,
                         model = %primary_model,
                         attempt,
+                        skip_retry,
                         "Universal world state sidecar primary attempt failed: {err}"
                     );
-                    last_err = Some(err);
+                    primary_err = Some(AppError::Other(format!(
+                        "通用世界状态推演调用失败（{primary_provider} · {primary_model}）：{err}"
+                    )));
+                    if skip_retry {
+                        break;
+                    }
                 }
             }
         }
+
+        let primary_err = primary_err.unwrap_or_else(|| {
+            AppError::Other(format!(
+                "通用世界状态推演请求失败（{primary_provider} · {primary_model}）。"
+            ))
+        });
 
         if let Some((fb_client, fb_provider, fb_model)) =
             Self::resolve_fallback_analyzer_client_and_model(
@@ -2582,18 +2607,20 @@ impl TheaterManager {
             .and_then(|raw| validate_universal_sidecar_output(&raw))
             {
                 Ok(clean) => return Ok(clean),
-                Err(err) => {
+                Err(fb_err) => {
                     tracing::warn!(
                         fallback_provider = %fb_provider,
                         fallback_model = %fb_model,
-                        "Universal world state sidecar fallback attempt failed: {err}"
+                        "Universal world state sidecar fallback attempt failed: {fb_err}"
                     );
-                    last_err = Some(err);
+                    return Err(AppError::Other(format!(
+                        "{primary_err}；备用路线回退同样失败（{fb_provider} · {fb_model}）：{fb_err}"
+                    )));
                 }
             }
         }
 
-        Err(last_err.unwrap_or_else(|| AppError::Other("通用世界状态推演请求失败。".into())))
+        Err(primary_err)
     }
 
     /// Public wrapper for applying a `TheaterUniversalStatePatch` against a launch-time
@@ -4361,5 +4388,18 @@ mod runtime_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn non_retryable_sidecar_error_detector_matches_billing_and_auth_failures() {
+        assert!(is_non_retryable_sidecar_primary_error(&AppError::Other(
+            "HTTP 402 Payment Required: Insufficient Balance".into()
+        )));
+        assert!(is_non_retryable_sidecar_primary_error(&AppError::Other(
+            "403 Forbidden".into()
+        )));
+        assert!(!is_non_retryable_sidecar_primary_error(&AppError::Other(
+            "request timed out after 30s".into()
+        )));
     }
 }

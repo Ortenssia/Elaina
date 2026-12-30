@@ -347,3 +347,42 @@ Track source, actor, target, condition, resistance, counterevidence and access i
 - **Problems encountered**: Live screenshot on prior Debug binary reproduced `Meowssiah` `<think_nya>` leakage + strict JSON rejection; resolved at both prompt-sanitization and parser reasoning-XML stripping layers.
 - **Remaining risks/follow-up**: Batch C (typed `proposeEvent.changes` + director confirmation flow), Batch D (directed per-target Eros), and Batch E (sync/cross-client/blind A/B evaluation) follow in subsequent increments.
 - **Commit**: `feat(theater): implement four-mind Batch A+B patch-safe ingestion, semantics, and sidecar preset framing`
+
+---
+
+### Increment I — Sidecar Routing Fix, Multi-Turn Sidecar Framing Unlock & Composer Input History (Completed)
+
+- **Scope**:
+  1. **Primary Sidecar Routing & Uniform Failover (`runtime/theater/{memory_ops.rs, world_laws_ops.rs, universal_state.rs}`)**: Remove `config.reason_backup` hijacking from primary `resolve_sidecar_client_and_model` so "follow active chapter model" genuinely routes to `active_primary_route` (reserving `reason_backup` strictly for failover), and wire uniform sidecar failover on HTTP `402`/`403`/`429`/`5xx` or empty/safety refusal across `extract_memory_tables`, `summarize_session`, `archive_batch_for_leaf`, `consolidate_chronicles`, `world_laws_ops.rs`, and `universal_state.rs`.
+  2. **Multi-Turn Sidecar Framing Consent Handshake (`runtime/theater/helpers.rs`)**: Upgrade `SidecarPresetFraming` / `apply_sidecar_preset_framing` to preserve paired `user`/`assistant` consent handshakes from presets (e.g. `TRANS-AM`) and append a concise, idempotent, non-roleplay fictional-archive `user`/`assistant` confirmation pair for non-disabled presets lacking one (`Meowssiah`, `Hemini`, built-ins) while strictly honoring explicit `"none"` as empty and preserving trailing `user` role + strict JSON/chronicle output format.
+  3. **Composer Input History & Honest Summary Model Label (`Web/src/UI/Theater/{TheaterQuillComposer.tsx, TheaterWindow.tsx, overlays/TheaterNotesDrawer.tsx}`)**: Add console-style `ArrowUp`/`ArrowDown` sent-message history navigation (multi-line caret-safe, draft-preserving, IME & autocomplete-guarded, session-scoped) in `TheaterQuillComposer.tsx` wired from `TheaterWindow.tsx`, and make the summary-model selector label in `TheaterNotesDrawer.tsx` accurately reflect any active global `memory_primary` override.
+- **Affected surfaces**: `crates/core/src/runtime/theater/{memory_ops.rs, helpers.rs, world_laws_ops.rs, universal_state.rs}`, `Web/src/UI/Theater/{TheaterQuillComposer.tsx, TheaterWindow.tsx, overlays/TheaterNotesDrawer.tsx}`, `Docs/programs/THEATER_CONSCIOUSNESS_PLAN.md`.
+- **Path/OS compatibility check**: Portable Rust and TypeScript/React logic with zero hard-coded paths; shared identically across desktop and mobile WebViews.
+- **Implementation steps**:
+  1. Fix primary sidecar routing (`active_primary_route`) and add uniform failover across memory, world-laws, and universal-state sidecars.
+  2. Upgrade `SidecarPresetFraming` with structured, idempotent `user`/`assistant` consent pairs while honoring explicit `"none"` opt-out.
+  3. Implement `TheaterQuillComposer` `ArrowUp`/`ArrowDown` input history (wired from `TheaterWindow`) and honest `TheaterNotesDrawer` summary-model label.
+  4. Run Rust, Web, and Playwright verification gates and deploy Debug-only binary.
+- **Verification**:
+  - `cargo test -p elaina-core --lib runtime::theater`
+  - `cargo test -p elaina-core --test theater_preset_compat`
+  - `cargo check --workspace`
+  - `cargo check -p elaina-theater-android`
+  - `npm --prefix E:\Elaina\elaina-rs\Web run build`
+  - `npm --prefix E:\Elaina\elaina-rs\Web run check:theater-compat`
+- **Real-run plan**: Offline unit, integration, and Playwright tests plus Debug desktop build; live provider refusal behavior on `gemini-4-hydrogen` / `Ortensia` awaits interactive user playtest.
+- **Startup sync plan**: Debug-only deploy to `Startup/elaina-tauri-debug.exe` after verification (Release `Startup/elaina-tauri.exe` untouched).
+- **Rollback/follow-up risks**: Zero persisted schema or wire-format changes; reverting code cleanly restores prior routing, framing, and composer behavior.
+
+#### Result Record
+
+- **Changed**:
+  - `runtime/theater/{memory_ops.rs, world_laws_ops.rs, universal_state.rs}`: removed `config.reason_backup` hijacking from primary sidecar resolution (`resolve_sidecar_client_and_model` and `resolve_card_only_sidecar_client_and_model`) so "follow active chapter model" routes genuinely to the active primary model and reserves `reason_backup` strictly for failover; added unified `chat_sidecar_once_with_failover` wired across `extract_memory_tables`, `summarize_session`, `archive_batch_for_leaf`, `consolidate_chronicles`, and `distill_world_laws`, plus non-retryable billing/auth short-circuit failover and explicit `(provider · model)` attribution in `universal_state.rs`.
+  - `runtime/theater/helpers.rs`: added `SidecarPresetFraming.consent_turns` preserving paired `user`/`assistant` consent blocks (e.g. `TRANS-AM`) and injecting a concise, idempotent, non-roleplay fictional-archive `user`/`assistant` confirmation pair for non-disabled presets lacking one (`Meowssiah`, `Hemini`, built-ins) while strictly honoring explicit `"none"` as empty.
+  - `Web/src/UI/Theater/{TheaterQuillComposer.tsx, TheaterWindow.tsx, overlays/TheaterNotesDrawer.tsx}`: added console-style `ArrowUp`/`ArrowDown` session-scoped sent-message history navigation (multi-line caret-safe, draft-preserving, IME and autocomplete-guarded) and made the summary-model selector default label reflect any configured global `memory_primary`.
+- **Verified**: `runtime::theater` 230/230, `theater_preset_compat` 11/11, `theater_long_rp_regression` 20/20, `cargo check --workspace` / `--no-default-features` / `elaina-theater-android` PASS (0 warnings in `elaina-core`), `Web npm run build` (14 gates + Vite) PASS, `npm run check:theater-compat` (unit/budget `142.7 KB / 700 KB` + Playwright A–N/M2/P/Q) PASS, `check:docs` 254/58 PASS, `git diff --check` PASS.
+- **Real-run result**: Deterministic Rust unit/loopback-402 failover/integration tests, Playwright UI suite, and Debug desktop build verified; live provider acceptance on `gemini-4-hydrogen` / `Ortensia` and interactive composer keyboard feel await user playtest.
+- **Startup sync result**: Debug-only atomic deploy completed to `Startup/elaina-tauri-debug.exe` (`81,208,320` bytes, SHA-256 `3FC906425AF9621D0858F9E2FA2747AE7BF0B4352207C22D4F725B83D9B877C4`; Release `Startup/elaina-tauri.exe` untouched).
+- **Problems encountered**: None (coordinated `SidecarPresetFraming.consent_turns` message-layout update cleanly across `helpers.rs` and `memory_ops.rs` tests).
+- **Remaining risks/follow-up**: Provider-level safety policies on external cloud endpoints can still vary by prompt/turn; Batch C/D/E remain scheduled next.
+- **Commit**: `fix(theater): stop sidecar reason_backup hijack, add multi-turn unlock framing, and add composer history`

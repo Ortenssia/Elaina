@@ -174,7 +174,7 @@ fn collect_card_world_laws_snapshot(
     })
 }
 
-fn resolve_card_only_sidecar_client_and_model(
+pub(super) fn resolve_card_only_sidecar_client_and_model(
     config: &RuntimeConfig,
 ) -> Result<(
     crate::infra::providers::openai_compat_client::OpenAiCompatClient,
@@ -192,21 +192,33 @@ fn resolve_card_only_sidecar_client_and_model(
     }
 
     let (default_prov, default_model) = resolve_theater_default_route(config);
-    if config.reason_backup.is_enabled() {
-        let p = config.reason_backup.provider.trim();
-        let m = config.reason_backup.model.trim();
-        if !(p == default_prov && m == default_model) {
-            if let Some(client) = clients.get(p).cloned() {
-                return Ok((client, p.to_string(), m.to_string()));
-            }
-        }
-    }
-
     let client = clients
         .get(default_prov)
         .cloned()
         .ok_or_else(|| AppError::Config("请先在设置中配置可用推理模型或专用副模型。".into()))?;
     Ok((client, default_prov.to_string(), default_model.to_string()))
+}
+
+pub(super) fn resolve_card_only_fallback_sidecar_client_and_model(
+    config: &RuntimeConfig,
+    failed_provider: &str,
+    failed_model: &str,
+) -> Option<(
+    crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+    String,
+    String,
+)> {
+    let clients = build_clients(config);
+    if config.reason_backup.is_enabled() {
+        let p = config.reason_backup.provider.trim();
+        let m = config.reason_backup.model.trim();
+        if !p.is_empty() && !m.is_empty() && !(p == failed_provider && m == failed_model) {
+            if let Some(client) = clients.get(p).cloned() {
+                return Some((client, p.to_string(), m.to_string()));
+            }
+        }
+    }
+    None
 }
 
 impl TheaterManager {
@@ -390,11 +402,6 @@ impl TheaterManager {
             (snapshot, effective_tier)
         };
 
-        let (client, provider_name, model_name) = match snapshot.session.as_ref() {
-            Some(session) => Self::resolve_sidecar_client_and_model(session, None, config)?,
-            None => resolve_card_only_sidecar_client_and_model(config)?,
-        };
-
         let profile = effective_tier.profile();
         let (mut messages, preview) = build_world_laws_distillation_request_with_budget(
             &snapshot.card,
@@ -403,24 +410,26 @@ impl TheaterManager {
         );
         apply_sidecar_preset_framing(&mut messages, &snapshot.preset_framing);
 
-        let thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.2),
             max_tokens: Some(profile.world_distill_output_tokens),
             ..Default::default()
         };
 
-        let raw_reply = client
-            .chat_raw_messages_once(&model_name, &messages, Some(&sampling), thinking)
-            .await?;
-
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarStructured);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message_for("世界规律提炼")));
-        }
+        let (cleaned_reply, provider_name, model_name) = Self::chat_sidecar_once_with_failover(
+            snapshot.session.as_ref(),
+            config,
+            None,
+            &messages,
+            &sampling,
+            SanitizeProfile::SidecarStructured,
+            "世界规律提炼",
+            true,
+        )
+        .await?;
 
         let parsed_laws =
-            parse_world_laws_distillation_json(&sanitized.clean_text, &snapshot.valid_source_ids)
+            parse_world_laws_distillation_json(&cleaned_reply, &snapshot.valid_source_ids)
                 .map_err(|err| AppError::Parse(format!("世界规律提炼结果解析失败：{err}")))?;
         let generated_count = parsed_laws.len();
 
@@ -464,5 +473,46 @@ impl TheaterManager {
             "preview": preview,
             "budgetTier": effective_tier,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_only_sidecar_route_follows_default_primary_and_reserves_reason_backup_for_failover() {
+        let mut cfg = RuntimeConfig::default();
+        for (name, url, key, models) in [
+            ("Ortensia", "https://primary.example/v1", "k1", vec!["gemini-4-hydrogen"]),
+            ("DeepSeek", "https://api.deepseek.com", "k2", vec!["deepseek-v4-pro"]),
+        ] {
+            let pcfg: crate::infra::loader::config::ProviderConfig = serde_json::from_value(json!({
+                "base_url": url,
+                "api_key": key,
+                "enabled_models": models
+            }))
+            .unwrap();
+            cfg.providers.insert(name.into(), pcfg);
+        }
+        cfg.reason_primary.provider = "Ortensia".into();
+        cfg.reason_primary.model = "gemini-4-hydrogen".into();
+        cfg.reason_backup.provider = "DeepSeek".into();
+        cfg.reason_backup.model = "deepseek-v4-pro".into();
+
+        // Without memory_primary, card-only sidecar follows theater default primary (NOT reason_backup).
+        let (_, prov, model) = resolve_card_only_sidecar_client_and_model(&cfg).unwrap();
+        assert_eq!(prov, "Ortensia");
+        assert_eq!(model, "gemini-4-hydrogen");
+
+        // On primary failure, card-only failover yields reason_backup.
+        let (_, fb_prov, fb_model) = resolve_card_only_fallback_sidecar_client_and_model(
+            &cfg,
+            "Ortensia",
+            "gemini-4-hydrogen",
+        )
+        .expect("reason_backup should act as card-only failover");
+        assert_eq!(fb_prov, "DeepSeek");
+        assert_eq!(fb_model, "deepseek-v4-pro");
     }
 }

@@ -247,6 +247,7 @@ export interface TheaterQuillComposerProps {
   displayedPageNumber?: number;
   totalPages?: number;
   onReturnToContinuePoint?: () => void;
+  sentHistory?: readonly string[];
   onSubmitText: (text: string, attachments?: string[]) => void | Promise<void>;
   onStop?: () => void;
 }
@@ -275,6 +276,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   displayedPageNumber = 1,
   totalPages = 1,
   onReturnToContinuePoint,
+  sentHistory,
   onSubmitText,
   onStop,
 }: TheaterQuillComposerProps) {
@@ -297,6 +299,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   const [attachments, setAttachments] = useState<PendingAttachmentItem[]>([]);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [localSentHistory, setLocalSentHistory] = useState<string[]>([]);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -305,6 +308,33 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   const flickStartYRef = useRef<number | null>(null);
   const lastRestoredDraftIdRef = useRef<number>(0);
   const attachmentNoticeTimerRef = useRef<number | null>(null);
+
+  // Console-style ↑/↓ sent-message history navigation refs (session-scoped)
+  const historyIdxRef = useRef<number | null>(null);
+  const historyDraftSnapshotRef = useRef<string>("");
+  const recalledTextRef = useRef<string | null>(null);
+
+  const resetHistoryBrowse = useCallback(() => {
+    historyIdxRef.current = null;
+    historyDraftSnapshotRef.current = "";
+    recalledTextRef.current = null;
+  }, []);
+
+  const mergedSentHistory = useMemo(() => {
+    const out: string[] = [];
+    const pushDedup = (raw: string | null | undefined) => {
+      const trimmed = raw?.trim();
+      if (!trimmed) return;
+      if (out.length === 0 || out[out.length - 1] !== trimmed) {
+        out.push(trimmed);
+      }
+    };
+    if (sentHistory) {
+      for (const item of sentHistory) pushDedup(item);
+    }
+    for (const item of localSentHistory) pushDedup(item);
+    return out.length > 200 ? out.slice(-200) : out;
+  }, [sentHistory, localSentHistory]);
 
   // Per-session draft persistence refs (prevents cross-session draft leaks)
   const inputTextRef = useRef<string>(inputText);
@@ -342,7 +372,9 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
     setAttachments([]);
     setAttachmentNotice(null);
     setDismissedAutocompleteSig(null);
-  }, [sessionId]);
+    setLocalSentHistory([]);
+    resetHistoryBrowse();
+  }, [sessionId, resetHistoryBrowse]);
 
   // Debounced per-session draft save (~250ms)
   useEffect(() => {
@@ -407,6 +439,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
     });
     setCaretIndex(nextLength);
     setDismissedAutocompleteSig(null);
+    resetHistoryBrowse();
     window.setTimeout(() => {
       const ta = textareaRef.current;
       if (!ta) return;
@@ -414,7 +447,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
       const end = ta.value.length;
       ta.setSelectionRange(end, end);
     }, 0);
-  }, [restoreDraft]);
+  }, [restoreDraft, resetHistoryBrowse]);
 
   useEffect(() => {
     if (!focusNonce) return;
@@ -689,6 +722,14 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
         draftTimerRef.current = null;
       }
       writeStoredDraft(getDraftStorageKey(sessionId), "");
+      if (content) {
+        setLocalSentHistory((prev) => {
+          if (prev.length > 0 && prev[prev.length - 1] === content) return prev;
+          const next = [...prev, content];
+          return next.length > 100 ? next.slice(-100) : next;
+        });
+      }
+      resetHistoryBrowse();
       inputTextRef.current = "";
       setInputText("");
       setCaretIndex(0);
@@ -698,7 +739,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
 
       void onSubmitText(content, outgoingAttachments.length > 0 ? outgoingAttachments : undefined);
     },
-    [disabled, sending, inputText, attachments, modernStage, sessionId, onSubmitText],
+    [disabled, sending, inputText, attachments, modernStage, sessionId, onSubmitText, resetHistoryBrowse],
   );
 
   const quillRotation = quillScribbling
@@ -1084,6 +1125,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             onChange={(e) => {
               const nextVal = e.target.value;
               const nextCaret = e.target.selectionStart ?? nextVal.length;
+              resetHistoryBrowse();
               inputTextRef.current = nextVal;
               setInputText(nextVal);
               setCaretIndex(nextCaret);
@@ -1135,6 +1177,91 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                   e.stopPropagation();
                   setDismissedAutocompleteSig(autocomplete.sig);
                   return;
+                }
+              }
+
+              // Console-style ↑/↓ sent-message history navigation (caret-safe, draft-preserving)
+              if (
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.shiftKey &&
+                (e.key === "ArrowUp" || e.key === "ArrowDown")
+              ) {
+                const ta = e.currentTarget;
+                const selStart = ta.selectionStart ?? inputText.length;
+                const selEnd = ta.selectionEnd ?? inputText.length;
+                const isCollapsed = selStart === selEnd;
+
+                if (e.key === "ArrowUp" && mergedSentHistory.length > 0 && isCollapsed) {
+                  const canRecallPrev =
+                    inputText.length === 0 ||
+                    !inputText.slice(0, selStart).includes("\n") ||
+                    (historyIdxRef.current !== null &&
+                      inputText === recalledTextRef.current &&
+                      selStart === inputText.length);
+                  if (canRecallPrev) {
+                    e.preventDefault();
+                    let nextIdx: number;
+                    if (historyIdxRef.current === null) {
+                      historyDraftSnapshotRef.current = inputText;
+                      nextIdx = mergedSentHistory.length - 1;
+                    } else {
+                      const clamped = Math.min(historyIdxRef.current, mergedSentHistory.length - 1);
+                      nextIdx = Math.max(0, clamped - 1);
+                    }
+                    const nextVal = mergedSentHistory[nextIdx] ?? "";
+                    historyIdxRef.current = nextIdx;
+                    recalledTextRef.current = nextVal;
+                    inputTextRef.current = nextVal;
+                    setInputText(nextVal);
+                    setCaretIndex(nextVal.length);
+                    setDismissedAutocompleteSig(null);
+                    requestAnimationFrame(() => {
+                      const el = textareaRef.current;
+                      if (!el) return;
+                      const end = el.value.length;
+                      el.setSelectionRange(end, end);
+                      setCaretIndex(end);
+                      if (!modernStage) syncQuillToCaret(false);
+                    });
+                    return;
+                  }
+                } else if (
+                  e.key === "ArrowDown" &&
+                  historyIdxRef.current !== null &&
+                  isCollapsed
+                ) {
+                  const canStepNext =
+                    !inputText.slice(selEnd).includes("\n") ||
+                    inputText === recalledTextRef.current;
+                  if (canStepNext) {
+                    e.preventDefault();
+                    const curIdx = historyIdxRef.current;
+                    let nextVal: string;
+                    if (curIdx < mergedSentHistory.length - 1) {
+                      const nextIdx = curIdx + 1;
+                      nextVal = mergedSentHistory[nextIdx] ?? "";
+                      historyIdxRef.current = nextIdx;
+                      recalledTextRef.current = nextVal;
+                    } else {
+                      nextVal = historyDraftSnapshotRef.current;
+                      resetHistoryBrowse();
+                    }
+                    inputTextRef.current = nextVal;
+                    setInputText(nextVal);
+                    setCaretIndex(nextVal.length);
+                    setDismissedAutocompleteSig(null);
+                    requestAnimationFrame(() => {
+                      const el = textareaRef.current;
+                      if (!el) return;
+                      const end = el.value.length;
+                      el.setSelectionRange(end, end);
+                      setCaretIndex(end);
+                      if (!modernStage) syncQuillToCaret(false);
+                    });
+                    return;
+                  }
                 }
               }
 

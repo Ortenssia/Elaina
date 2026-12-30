@@ -5581,6 +5581,19 @@ export default function TheaterWindow() {
     return sparksErrorByKey[key] ?? null;
   }, [latestStageTurnId, sparksStyleHint, sparksErrorByKey]);
 
+  const composerSentHistory = useMemo(() => {
+    const out: string[] = [];
+    for (const turn of activeSession?.turns ?? []) {
+      if (turn.role !== "user") continue;
+      const text = turn.userInput?.trim();
+      if (!text) continue;
+      if (out.length === 0 || out[out.length - 1] !== text) {
+        out.push(text);
+      }
+    }
+    return out;
+  }, [activeSession?.turns]);
+
   const composerFooterLeft = useMemo(
     () => (
       <TheaterComposerToolbar
@@ -6913,6 +6926,7 @@ export default function TheaterWindow() {
                   : "蘸墨写下你的话语或行动……"
             }
             footerLeft={composerFooterLeft}
+            sentHistory={composerSentHistory}
             onSubmitText={handleComposerSubmit}
             onStop={() => void handleStopGeneration()}
           />

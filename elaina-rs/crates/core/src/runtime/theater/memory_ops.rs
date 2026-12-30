@@ -1401,7 +1401,6 @@ impl TheaterManager {
             None
         };
 
-        let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
         let mut messages = build_branch_memory_table_backfill_messages(
             &base_tables,
             &excerpts,
@@ -1417,25 +1416,20 @@ impl TheaterManager {
         );
         append_consciousness_memory_table_boundary_note(&mut messages, &session);
         apply_sidecar_preset_framing(&mut messages, &preset_framing);
-        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut ledger_sampling = crate::domain::stage::SamplingParams::default();
         ledger_sampling.temperature = Some(0.25);
         ledger_sampling.max_tokens = Some(if chronicles_context.is_some() { 3072 } else { 2048 });
-        let raw_reply = client
-            .chat_raw_messages_once(
-                &model_name,
-                &messages,
-                Some(&ledger_sampling),
-                summary_thinking,
-            )
-            .await?;
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarStructured);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(
-                err_kind.sidecar_message_for("记忆表格"),
-            ));
-        }
-        let cleaned_reply = sanitized.clean_text;
+        let (cleaned_reply, _used_provider, _used_model) = Self::chat_sidecar_once_with_failover(
+            Some(&session),
+            config,
+            None,
+            &messages,
+            &ledger_sampling,
+            SanitizeProfile::SidecarStructured,
+            "记忆表格",
+            true,
+        )
+        .await?;
 
         // Replay delta ops inside the catalog lock against the LATEST branch memory tables
         // so manual edits or concurrent turns submitted while Sidecar ran are never clobbered.
@@ -2077,8 +2071,6 @@ impl TheaterManager {
             return Err(AppError::Parse("当前篇章尚无对话记录可供提炼摘要。".into()));
         }
 
-        let (client, effective_model) = Self::resolve_summary_client_and_model(&session, config)?;
-
         // Collect recent active transcript up to ~18,000 chars with status blocks stripped
         // so repeated status panels never distort or bloat the summary.
         let mut transcript_parts: Vec<String> = Vec::new();
@@ -2130,7 +2122,6 @@ impl TheaterManager {
         user_payload.push_str("## 当前剧情对话记录\n");
         user_payload.push_str(&transcript_parts.join("\n\n"));
 
-        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &effective_model);
         let mut summary_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
@@ -2141,24 +2132,17 @@ impl TheaterManager {
             max_tokens: Some(3072),
             ..Default::default()
         };
-        let raw_reply = client
-            .chat_raw_messages_once(
-                &effective_model,
-                &summary_messages,
-                Some(&summary_sampling),
-                summary_thinking,
-            )
-            .await?;
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(
-                err_kind.sidecar_message_for("剧情摘要"),
-            ));
-        }
-        let final_summary = sanitized.clean_text.trim().to_string();
-        if final_summary.is_empty() {
-            return Err(AppError::Other("模型返回了空的前情提要，请稍后重试。".into()));
-        }
+        let (final_summary, _used_provider, _used_model) = Self::chat_sidecar_once_with_failover(
+            Some(&session),
+            config,
+            None,
+            &summary_messages,
+            &summary_sampling,
+            SanitizeProfile::SidecarPlainText,
+            "剧情摘要",
+            true,
+        )
+        .await?;
 
         // Pin the generated summary to `captured_leaf_id` from before the LLM await so switching
         // branches mid-summarization never overwrites another branch's summary.
@@ -2232,8 +2216,10 @@ impl TheaterManager {
     /// 1. Explicit task-level override `(provider, model)`
     /// 2. Session dedicated sidecar (`session.compaction.summary_provider` / `summary_model`)
     /// 3. Global dedicated sidecar (`config.memory_primary`)
-    /// 4. Global backup model (`config.reason_backup`) when distinct from active primary RP route
-    /// 5. Active primary RP route (only when no dedicated sidecar is configured anywhere)
+    /// 4. Active primary RP route (only when no dedicated sidecar is configured anywhere)
+    ///
+    /// Note: `config.reason_backup` is strictly reserved for failover in
+    /// `resolve_fallback_analyzer_client_and_model` and never hijacks primary sidecar routing.
     pub(super) fn resolve_sidecar_client_and_model(
         session: &TheaterSession,
         task_override: Option<(Option<&str>, Option<&str>)>,
@@ -2304,16 +2290,6 @@ impl TheaterManager {
 
         let (active_primary_prov, active_primary_model) =
             Self::resolve_active_primary_route(session, config);
-        if config.reason_backup.is_enabled() {
-            let p = config.reason_backup.provider.trim();
-            let m = config.reason_backup.model.trim();
-            if !(p == active_primary_prov && m == active_primary_model) {
-                if let Some(client) = clients.get(p).cloned() {
-                    return Ok((client, p.to_string(), m.to_string()));
-                }
-            }
-        }
-
         let client = clients
             .get(&active_primary_prov)
             .cloned()
@@ -2328,6 +2304,147 @@ impl TheaterManager {
         let (client, _provider, model) =
             Self::resolve_sidecar_client_and_model(session, None, config)?;
         Ok((client, model))
+    }
+
+    /// Unified one-shot sidecar LLM executor with automatic single-hop failover.
+    ///
+    /// Executes the primary sidecar route (or card-only route when `session` is `None`).
+    /// On HTTP/transport failure, proxy/safety sanitization failure, or empty output
+    /// (when `require_non_empty` is true), attempts one failover call via
+    /// `resolve_fallback_analyzer_client_and_model` (or card-only `reason_backup`),
+    /// recomputing `sidecar_thinking_mode_for` for the fallback client/model.
+    ///
+    /// Returns `(cleaned_text, used_provider, used_model)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn chat_sidecar_once_with_failover(
+        session: Option<&TheaterSession>,
+        config: &RuntimeConfig,
+        task_override: Option<(Option<&str>, Option<&str>)>,
+        messages: &[Value],
+        sampling: &crate::domain::stage::SamplingParams,
+        profile: SanitizeProfile,
+        task_label: &str,
+        require_non_empty: bool,
+    ) -> Result<(String, String, String)> {
+        let (primary_client, primary_provider, primary_model) = match session {
+            Some(sess) => Self::resolve_sidecar_client_and_model(sess, task_override, config)?,
+            None => super::world_laws_ops::resolve_card_only_sidecar_client_and_model(config)?,
+        };
+
+        #[allow(clippy::too_many_arguments)]
+        async fn run_sidecar_attempt(
+            client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+            provider: &str,
+            model: &str,
+            messages: &[Value],
+            sampling: &crate::domain::stage::SamplingParams,
+            profile: SanitizeProfile,
+            task_label: &str,
+            require_non_empty: bool,
+        ) -> Result<String> {
+            let thinking = sidecar_thinking_mode_for(client.api_type(), model);
+            let raw_reply = client
+                .chat_raw_messages_once(model, messages, Some(sampling), thinking)
+                .await
+                .map_err(|err| {
+                    AppError::Other(format!(
+                        "{task_label}调用失败（{provider} · {model}）：{err}"
+                    ))
+                })?;
+            let sanitized = sanitize_output(&raw_reply.content, profile);
+            if let Some(err_kind) = sanitized.proxy_error {
+                return Err(AppError::Other(format!(
+                    "{}（{provider} · {model}）",
+                    err_kind.sidecar_message_for(task_label)
+                )));
+            }
+            let clean = if matches!(profile, SanitizeProfile::SidecarPlainText) {
+                sanitized.clean_text.trim().to_string()
+            } else {
+                sanitized.clean_text
+            };
+            if require_non_empty && clean.trim().is_empty() {
+                return Err(AppError::Other(format!(
+                    "{task_label}模型返回了空内容（{provider} · {model}），请稍后重试。"
+                )));
+            }
+            Ok(clean)
+        }
+
+        match run_sidecar_attempt(
+            &primary_client,
+            &primary_provider,
+            &primary_model,
+            messages,
+            sampling,
+            profile,
+            task_label,
+            require_non_empty,
+        )
+        .await
+        {
+            Ok(clean) => Ok((clean, primary_provider, primary_model)),
+            Err(primary_err) => {
+                tracing::warn!(
+                    task = task_label,
+                    provider = %primary_provider,
+                    model = %primary_model,
+                    "Sidecar primary attempt failed: {primary_err}"
+                );
+                let fallback = match session {
+                    Some(sess) => Self::resolve_fallback_analyzer_client_and_model(
+                        sess,
+                        config,
+                        &primary_provider,
+                        &primary_model,
+                    ),
+                    None => {
+                        super::world_laws_ops::resolve_card_only_fallback_sidecar_client_and_model(
+                            config,
+                            &primary_provider,
+                            &primary_model,
+                        )
+                    }
+                };
+                if let Some((fb_client, fb_provider, fb_model)) = fallback {
+                    tracing::warn!(
+                        task = task_label,
+                        primary_provider = %primary_provider,
+                        primary_model = %primary_model,
+                        fallback_provider = %fb_provider,
+                        fallback_model = %fb_model,
+                        "Sidecar switching to fallback provider/model"
+                    );
+                    match run_sidecar_attempt(
+                        &fb_client,
+                        &fb_provider,
+                        &fb_model,
+                        messages,
+                        sampling,
+                        profile,
+                        task_label,
+                        require_non_empty,
+                    )
+                    .await
+                    {
+                        Ok(clean) => Ok((clean, fb_provider, fb_model)),
+                        Err(fb_err) => {
+                            tracing::warn!(
+                                task = task_label,
+                                fallback_provider = %fb_provider,
+                                fallback_model = %fb_model,
+                                "Sidecar fallback attempt failed: {fb_err}"
+                            );
+                            Err(AppError::Other(format!(
+                                "{primary_err}；备用路线回退同样失败：{fb_err}"
+                            )))
+                        }
+                    }
+                } else {
+                    Err(primary_err)
+                }
+            }
+        }
     }
 
     /// Batch-archive the oldest unarchived chapters along the active story branch into a
@@ -2476,7 +2593,6 @@ impl TheaterManager {
             transcript_parts.push(block);
         }
         let transcript = transcript_parts.join("\n\n");
-        let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
         let default_sys_prompt = ARCHIVE_CHRONICLE_BATCH_SYS_PROMPT;
         let sys_prompt = session
             .compaction
@@ -2497,7 +2613,6 @@ impl TheaterManager {
                 "待归档区间：第 {start_chapter}–{end_chapter} 幕（共 {take_count} 幕）\n\n{prior_reference}\n\n## 本阶段原始剧情记录\n{transcript}"
             )
         };
-        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut archive_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
@@ -2508,24 +2623,17 @@ impl TheaterManager {
             max_tokens: Some(3072),
             ..Default::default()
         };
-        let raw_reply = client
-            .chat_raw_messages_once(
-                &model_name,
-                &archive_messages,
-                Some(&archive_sampling),
-                summary_thinking,
-            )
-            .await?;
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(
-                err_kind.sidecar_message_for("编年史归档"),
-            ));
-        }
-        let content = sanitized.clean_text.trim().to_string();
-        if content.is_empty() {
-            return Err(AppError::Other("摘要模型返回了空内容，请稍后重试。".into()));
-        }
+        let (content, _used_provider, _used_model) = Self::chat_sidecar_once_with_failover(
+            Some(&session),
+            config,
+            None,
+            &archive_messages,
+            &archive_sampling,
+            SanitizeProfile::SidecarPlainText,
+            "编年史归档",
+            true,
+        )
+        .await?;
 
         let now = Utc::now().to_rfc3339();
         let entry = TheaterChronicleEntry {
@@ -2705,9 +2813,7 @@ impl TheaterManager {
             .collect::<Vec<_>>()
             .join("\n\n");
 
-        let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
         let sys_prompt = CONSOLIDATE_CHRONICLES_SYS_PROMPT;
-        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut consolidate_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": source_text }),
@@ -2718,24 +2824,17 @@ impl TheaterManager {
             max_tokens: Some(3584),
             ..Default::default()
         };
-        let raw_reply = client
-            .chat_raw_messages_once(
-                &model_name,
-                &consolidate_messages,
-                Some(&consolidate_sampling),
-                summary_thinking,
-            )
-            .await?;
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(
-                err_kind.sidecar_message_for("编年史大总结"),
-            ));
-        }
-        let content = sanitized.clean_text.trim().to_string();
-        if content.is_empty() {
-            return Err(AppError::Other("大总结模型返回了空内容，请稍后重试。".into()));
-        }
+        let (content, _used_provider, _used_model) = Self::chat_sidecar_once_with_failover(
+            Some(&session),
+            config,
+            None,
+            &consolidate_messages,
+            &consolidate_sampling,
+            SanitizeProfile::SidecarPlainText,
+            "编年史大总结",
+            true,
+        )
+        .await?;
 
         let now = Utc::now().to_rfc3339();
         let grand_entry = TheaterChronicleEntry {
@@ -3215,6 +3314,7 @@ mod tests {
             preset_name: Some("测试预设".into()),
             system_framing: "虚构创作授权文本".into(),
             framing_block_count: 1,
+            ..Default::default()
         };
         let msgs = build_impersonate_messages(
             Some("客厅"),
@@ -3225,9 +3325,9 @@ mod tests {
             Some("故意把钥匙收进衣袋，反问她刚才去了哪里"),
             &framing,
         );
-        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs.len(), 4);
         let sys = msgs[0]["content"].as_str().unwrap_or("");
-        let usr = msgs[1]["content"].as_str().unwrap_or("");
+        let usr = msgs.last().and_then(|m| m["content"].as_str()).unwrap_or("");
         assert!(sys.contains("虚构创作授权文本"));
         assert!(sys.contains("测试预设"));
         assert!(usr.contains("她停下脚步看向你"));
@@ -3305,6 +3405,217 @@ mod tests {
             "sidecar failover must NEVER touch active primary RP model or unrelated providers when dedicated sidecar is configured"
         );
 
+        // 4. When session summary_provider is empty AND global memory_primary is disabled,
+        //    primary sidecar MUST follow active primary RP route (`Ortensia / gemini-4-hydrogen`),
+        //    NEVER hijacked by `config.reason_backup` (`DeepSeek / deepseek-v4-pro`);
+        //    while `reason_backup` remains strictly reserved for failover!
+        cfg.memory_primary.provider.clear();
+        cfg.memory_primary.model.clear();
+        cfg.reason_backup.provider = "DeepSeek".into();
+        cfg.reason_backup.model = "deepseek-v4-pro".into();
+        let (_, primary_follow_prov, primary_follow_model) =
+            TheaterManager::resolve_sidecar_client_and_model(&sess, None, &cfg).unwrap();
+        assert_eq!(
+            primary_follow_prov, "Ortensia",
+            "reason_backup must never hijack primary sidecar resolution when memory_primary is disabled"
+        );
+        assert_eq!(primary_follow_model, "gemini-4-hydrogen");
+
+        let (_, fb_from_primary_prov, fb_from_primary_model) =
+            TheaterManager::resolve_fallback_analyzer_client_and_model(
+                &sess,
+                &cfg,
+                "Ortensia",
+                "gemini-4-hydrogen",
+            )
+            .expect("reason_backup must still serve as failover when active primary fails");
+        assert_eq!(fb_from_primary_prov, "DeepSeek");
+        assert_eq!(fb_from_primary_model, "deepseek-v4-pro");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn read_full_http_request(stream: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 1024];
+        let mut header_end: Option<usize> = None;
+        let mut content_length: usize = 0;
+        loop {
+            let n = match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if buf.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_sidecar_once_with_failover_recovers_from_primary_http_402() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_addr = primary_listener.local_addr().unwrap();
+        let backup_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backup_addr = backup_listener.local_addr().unwrap();
+
+        let primary_hits = Arc::new(AtomicUsize::new(0));
+        let backup_hits = Arc::new(AtomicUsize::new(0));
+
+        let primary_hits_srv = Arc::clone(&primary_hits);
+        let primary_task = tokio::spawn(async move {
+            // Handle 2 sequential requests (first triggers failover, second verifies no-fallback error naming).
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = primary_listener.accept().await else {
+                    break;
+                };
+                primary_hits_srv.fetch_add(1, Ordering::SeqCst);
+                read_full_http_request(&mut socket).await;
+                let body = r#"{"error":{"message":"Insufficient Balance","type":"insufficient_balance"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let backup_hits_srv = Arc::clone(&backup_hits);
+        let backup_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = backup_listener.accept().await {
+                backup_hits_srv.fetch_add(1, Ordering::SeqCst);
+                read_full_http_request(&mut socket).await;
+                let body = json!({
+                    "id": "chatcmpl-backup-ok",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "备用路线成功接管并生成剧情摘要。"
+                        },
+                        "finish_reason": "stop"
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let mut cfg = RuntimeConfig::default();
+        let primary_cfg: crate::infra::loader::config::ProviderConfig = serde_json::from_value(json!({
+            "base_url": format!("http://127.0.0.1:{}/v1", primary_addr.port()),
+            "api_key": "test-primary-key",
+            "enabled_models": ["primary-402-model"]
+        }))
+        .unwrap();
+        let backup_cfg: crate::infra::loader::config::ProviderConfig = serde_json::from_value(json!({
+            "base_url": format!("http://127.0.0.1:{}/v1", backup_addr.port()),
+            "api_key": "test-backup-key",
+            "enabled_models": ["backup-ok-model"]
+        }))
+        .unwrap();
+        cfg.providers.insert("PrimaryBroke".into(), primary_cfg);
+        cfg.providers.insert("BackupHealthy".into(), backup_cfg);
+        cfg.reason_primary.provider = "PrimaryBroke".into();
+        cfg.reason_primary.model = "primary-402-model".into();
+        cfg.reason_backup.provider = "BackupHealthy".into();
+        cfg.reason_backup.model = "backup-ok-model".into();
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_sidecar_402_failover_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mgr = TheaterManager::new(&root);
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+        let messages = vec![
+            json!({ "role": "system", "content": "提炼摘要。" }),
+            json!({ "role": "user", "content": "主角推开旅店大门。" }),
+        ];
+        let sampling = crate::domain::stage::SamplingParams {
+            temperature: Some(0.2),
+            max_tokens: Some(128),
+            ..Default::default()
+        };
+
+        // 1. Primary returns HTTP 402 -> fails over seamlessly to BackupHealthy/backup-ok-model.
+        let (clean, used_prov, used_model) = TheaterManager::chat_sidecar_once_with_failover(
+            Some(&sess),
+            &cfg,
+            None,
+            &messages,
+            &sampling,
+            SanitizeProfile::SidecarPlainText,
+            "剧情摘要",
+            true,
+        )
+        .await
+        .expect("primary HTTP 402 should fail over to healthy backup route");
+        assert_eq!(clean, "备用路线成功接管并生成剧情摘要。");
+        assert_eq!(used_prov, "BackupHealthy");
+        assert_eq!(used_model, "backup-ok-model");
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(backup_hits.load(Ordering::SeqCst), 1);
+
+        // 2. When no fallback exists, error clearly names the failing (provider · model).
+        cfg.reason_backup.provider.clear();
+        cfg.reason_backup.model.clear();
+        cfg.providers.remove("BackupHealthy");
+        let err = TheaterManager::chat_sidecar_once_with_failover(
+            Some(&sess),
+            &cfg,
+            None,
+            &messages,
+            &sampling,
+            SanitizeProfile::SidecarPlainText,
+            "剧情摘要",
+            true,
+        )
+        .await
+        .expect_err("without fallback, HTTP 402 must surface clear provider/model error");
+        let err_msg = err.to_string();
+        assert!(
+            err_msg.contains("PrimaryBroke") && err_msg.contains("primary-402-model"),
+            "error should explicitly name failing provider and model: {err_msg}"
+        );
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 2);
+
+        let _ = primary_task.await;
+        let _ = backup_task.await;
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -3962,8 +4273,8 @@ mod chronicle_backfill_tests {
             Some("意外转折"),
             &framing,
         );
-        assert_eq!(msgs.len(), 2);
-        let usr = msgs[1]["content"].as_str().unwrap_or("");
+        assert_eq!(msgs.len(), 4);
+        let usr = msgs.last().and_then(|m| m["content"].as_str()).unwrap_or("");
         assert!(
             usr.contains("三声急促的敲门声") && usr.contains("楼下大厅出事了"),
             "latest turn must be tail-sliced so the cliffhanger/door knock survives"
@@ -4060,8 +4371,9 @@ mod chronicle_backfill_tests {
             None,
             &framing,
         );
+        assert_eq!(msgs.len(), 4);
         let sys = msgs[0]["content"].as_str().unwrap_or("");
-        let usr = msgs[1]["content"].as_str().unwrap_or("");
+        let usr = msgs.last().and_then(|m| m["content"].as_str()).unwrap_or("");
 
         assert!(
             sys.contains("严格防全知边界")

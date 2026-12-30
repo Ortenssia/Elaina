@@ -156,6 +156,9 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   onShowNotice,
 }) => {
   const canUseTts = useTheaterSessionStore(selectCanUseTts);
+  const globalMemoryRoute = useTheaterSessionStore(
+    (s) => s.runtimeConfig?.memory_primary ?? null,
+  );
   const [castSectionOpen, setCastSectionOpen] = useState(false);
   const [savingCast, setSavingCast] = useState(false);
   const [newSpeakerName, setNewSpeakerName] = useState("");
@@ -822,7 +825,10 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                 options={[
                   {
                     value: "",
-                    label: `跟随当前篇章主模型（${effectiveModel || "默认"}）`,
+                    label:
+                      globalMemoryRoute?.provider?.trim() && globalMemoryRoute?.model?.trim()
+                        ? `跟随全局记忆模型（${globalMemoryRoute.provider.trim()} · ${globalMemoryRoute.model.trim()}）`
+                        : `跟随当前篇章主模型（${effectiveModel || "默认"}）`,
                   },
                 ]}
                 groups={availableModelGroups.map((g) => ({
