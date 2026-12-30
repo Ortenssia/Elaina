@@ -192,3 +192,105 @@ Future gates from the Rust workspace include `cargo check --workspace`, core dom
   - Real-run result: Verified via automated Rust/Web harnesses and Debug build; live visual and LLM adherence on real romance/status-bar cards awaits user playtest.
   - Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`, SHA-256 verified; Release untouched).
   - Commit: `feat(theater): converge memory channels (Single Source of Truth) and normalize living_mind_four payload shapes`.
+
+## Evidence, structural change and directed attachment
+
+### Design record
+
+- Scope: specify the opt-in four-domain refactor and its acceptance criteria. Documentation only.
+- Affected surfaces: stage journal, analyzer and prompt projection, director review, session compatibility and tests.
+- Path/OS compatibility check: use shared Rust rules and portable fixtures. Check desktop and Android readers before enabling new writes.
+- Implementation steps: audit current contracts, specify evidence, Event and relationship semantics, sequence bounded changes and tests.
+- Verification: run `npm --prefix Web run check:docs`, diff checks and offline example checks.
+- Real-run plan: no client or provider invocation for this design. Functional work requires Debug replay and persisted-state checks.
+- Startup sync plan: not applicable to documentation.
+- Rollback/follow-up risks: revert this section independently. Guard old saves, overclassification, projection loss and token growth during implementation.
+
+### Runtime contract for the refactor
+
+This proposal builds on the shipped dynamic domains and journal. Preserve the opt-in template and wire names.
+The four shared forms describe organization. They have no numeric priority, maturity rank or inevitable direction.
+Leave unsupported axes absent. Distinguish an unknown interpretation from an actor who experiences a lack of closure.
+Track source, actor, target, condition, resistance, counterevidence and access independently of the primary form.
+
+| Axis and test | Order | Conflict | Center | Void |
+|---|---|---|---|---|
+| Field. What makes a world possible across institutions? | Self-consistent background | Irreducibly opposed backgrounds | Mediation constitutes the horizon | No prior guarantee closes the horizon |
+| Ontology. What survives substitution as the same being? | Stable identity criterion | Incompatible criteria remain binding | Recognition or another principle mediates identity | No final ground exhausts identity |
+| Epistemology. What could count as evidence for this subject? | A stable route from appearance to truth | Appearance and truth structurally diverge | A standpoint organizes admissible evidence | Inquiry encounters a limit within its own standpoint |
+| Teleology. What makes a cost meaningful? | A determinate completion | Ends that cannot both be discharged | A principle orders several ends | Action or repetition without final assurance |
+
+- Treat institutions, testimony, objectives and tactics as local first. Ask whether the old premise still explains the action.
+- Record how counterexamples are absorbed, denied, left unresolved or used to strengthen an old commitment. Keep contrary evidence.
+- Age, harm and agency cannot force conversion. A singular event may suffice. Preserve extreme attachments and authored exceptions.
+- Separate known information, questions, absent access and possible unacknowledged assumptions. Keep alternatives and implicit motives director-only.
+- Preserve independent NPC concerns. Existing agenda, world, ledger and authored script owners settle facts. A suggested action settles nothing.
+
+### Ingestion and effective state
+
+1. In `domain/stage/living_mind.rs` decode analyzer patches before serde defaults. A missing value, null or blank preserves the field.
+   Director clears are explicit. Validate locks before causal-loop changes. Preserve old replay semantics by normalizing new writes to complete deltas.
+2. In `runtime/theater/persona_analyzer.rs` replace append-order selection of the first 24 evidence rows.
+   Reserve 8 for covered nodes, 8 for anchors and relationships, 4 for counterexamples or pending proposals and 4 for author sources. Reuse spare slots.
+   Require nonempty evidence for analyzer mutations. Validate actual post-trim IDs, source revision, subject access and active ancestry.
+3. Use one effective view for director, next analysis and RP with separate visibility filters. A single Eros entry currently suppresses the legacy claim path.
+   Resolve by axis, target and explicit supersession. Keep surviving claims and conditions. Remove no evidence by semantic guesswork.
+4. Check expected actor revision, current leaf, source fingerprints, locks and sync conflicts again at commit. Deduplicate by source revision and operation.
+   Apply per actor atomically. Keep skipped ranges pending until normal scheduling. Cancellation, stale results and partial saves cannot advance coverage.
+5. In `domain/stage/persona_analyzer.rs` shorten the built-in prompt to four questions, shared forms, allowed changes and evidence rules.
+   Allow no-op and incremental updates. Version known built-in snapshots by provenance and content. Preserve custom keys, edited templates and RUBY.
+   Keep SPreset framing, authored worldbook order, script ownership and configured injection depth. No recursive activation through generated cues.
+
+### Event and directed Eros
+
+- Restore `proposeEvent` to the built-in vocabulary. The old confirmation path synthesizes ontology claims that the active dynamic view can miss.
+  Keep old events readable. Extend proposals with optional typed changes bound to an axis or a directed target, slot, expected revision and new value.
+  Bind old values, revisions and locks from trusted state. Require the failed assumption, retained commitments, reinterpretation and a discriminating choice.
+- Only director confirmation changes existing foundations, primary form or relationship invariants in the pilot. Keep author-defined facts authoritative.
+  A fluctuation is independent of a confirmed transformation. Reject attempts to write the proposed change via ordinary deltas in the same batch.
+  Reuse `theater_review_mind_change` and the existing status enum. Pending proposals remain outside player projection.
+- Preserve origin, optional recognition and effective leaf. Confirm at most two linked core edits atomically. Reject duplicate or stale decisions.
+  Withdrawal appends compensation for still-owned fields. Later edits require review. Never rewrite the original event or previously narrated actions.
+- Extend `updateErosAxis` by stable directed target. A player can be a target only. Keep old unscoped summaries separate until identified.
+  Record only evidenced slots for specificity, fantasy, defense, desire versus costly repetition and conditions for continuity or rupture.
+  Preserve authored distinctions in the old fields. Separate reported speech and behavior from unacknowledged motives. Avoid mandatory Eros writes.
+  Replacement of a benefactor cannot transfer affection. A changed condition does not force a scripted reaction or a reciprocal edge.
+- Reuse `DirectorMindJournalSection.tsx` with optional vocabulary, provenance, competing readings, target selector and review controls.
+  Never expose offstage secrets, director hypotheses or player profiling. Preserve privacy across history, IPC, prompt diagnostics and exports.
+
+### Delivery and acceptance
+
+- A and B (3–5 person-days) protect patches, evidence, mixed reads and complete sentence selection, then revise the built-in prompt.
+  Retain the old wire format initially. Defer new proposal writes until typed confirmation is available.
+- C (3–4 days) joins typed Event decisions to effective state. D (2–3 days) reuses this mechanism for directed relationships.
+  E (2–3 days) checks sync, import/export, legacy readers, presets and long runs. Total estimate 10–15 days assuming existing review and sync surfaces suffice.
+  Start with isolated copies. Ship compatible readers first. Block lossy old-client writes at a controlled boundary or keep the pilot isolated.
+  Disable new writes first for rollback. Retain version-aware readers, backups and source journals. Disabling the feature stops analysis and projection.
+- Keep episodic facts at their existing D1 path. At configured consciousness depth prefer complete, scoped beliefs, current plans and object exceptions.
+  Give each relevant actor one opportunity before second cues. Drop a clause whole when negation or conditions would be clipped.
+  Invalidate prepared requests on scope, ancestry or revision changes. Neither interpretation nor generated lore can overwrite an invitation.
+- One joint call per due cycle, no per-actor requests, repair requests or extra calls for events, relationships and review.
+  Preserve the resolved schedule. The built-in cycle is two and the budget profile fields are four, four and two. Trace actual invocations.
+  Keep existing profile ceilings. Enforce remaining headroom and both projection character and token caps after framing. Label estimates.
+  Target at most three detailed actors, two related edges each and one proposal per batch. Rotate deferred work without a catch-up loop.
+  For 100 eligible turns at 8,000 input, 800 output per analysis and 240 cue tokens per turn, cycles two and four yield
+  424,000/40,000 and 224,000/20,000 input/output respectively. These are examples. Compare provider usage and cache cost separately.
+- Require regressions for missing fields, locked causal loops, new evidence beyond row 24, old claims plus one Eros edge, invitation continuity,
+  replacement and asymmetry, secret suppression, no forced conversion in 100 turns, partial edits, stale responses and same-base sync conflict.
+  Origin 7, recognition 91 and confirmation 92 must leave a fork at 88 untouched. Compare all three consumers before and after withdrawal.
+  Require unchanged disabled prompts, zero incremental requests and at most 5% aggregate estimated analyzer input growth at fixed scheduling.
+- During implementation run `cargo test -p elaina-core living_mind`, `cargo test -p elaina-core persona_analyzer`,
+  `cargo test -p elaina-core --test theater_long_rp_regression`, `cargo test -p elaina-core --test theater_preset_compat`,
+  `cargo check --workspace` and `npm --prefix Web run build`, followed by Debug replay, persisted-state and platform checks.
+  Stop rollout for any leaked secret, cross-branch effect, lost author constraint or duplicate request. Budget blind provider comparisons separately.
+
+### Design verification result
+
+- Changed: documented the shared forms, patch protection, targeted Event and Eros semantics, compatibility gates and rollout estimates.
+- Verified: `npm --prefix Web run check:docs` passed (254 links in 58 files). `git diff --check` passed.
+- Verified: local design examples passed JSON, table, anchor and budget arithmetic checks. Offline headless Edge exercised the three illustrative branches at 1440, 390 and 320 px.
+- Real-run result: not applicable to documentation. No client, live model or save mutation.
+- Startup sync result: not applicable.
+- Problems encountered: the sandboxed headless launch failed. The offline host run passed.
+- Remaining risks/follow-up: validate actual costs, non-flattening behavior, event replay and mixed-version saves during implementation.
+- Commit: `docs(theater): plan evidence-based four-domain consciousness, Event and directed Eros`.
